@@ -288,6 +288,8 @@ for(const [provider,backend] of [['claude','code'],['claude','cowork'],['deepsee
   await page.getByRole('button',{name:'引用宿主机项目文件',exact:true}).click();
   const picker=page.locator('.host-file-picker'),list=picker.locator('.wb-file-list'),search=picker.getByRole('searchbox');
   await expect(list.locator('.wb-file')).toHaveCount(60);
+  // Measure the search after the picker's entrance transform finishes.
+  await picker.evaluate(async node=>{await Promise.all(node.getAnimations().map(animation=>animation.finished));});
   const before=await search.boundingBox();
   await list.locator('.wb-file').first().hover();await page.mouse.wheel(0,450);
   await expect.poll(()=>list.evaluate(node=>node.scrollTop)).toBeGreaterThan(100);

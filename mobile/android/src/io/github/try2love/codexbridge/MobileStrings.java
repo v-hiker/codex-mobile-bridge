@@ -84,6 +84,7 @@ final class MobileStrings {
   values.put("任务通知","Task notifications");
   values.put("通知来源","Notification sources");
         values.put("连接中…","Connecting…");
+        values.put("正在局域网搜索此电脑…","Searching local network for this computer…");
         values.put("当前信道不可达，请手动切换连接信道","Current channel is unreachable. Choose another channel.");
         values.put("移除此电脑","Remove this computer");
         values.put("管理这台电脑","Manage this computer");

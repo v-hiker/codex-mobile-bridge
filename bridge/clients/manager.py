@@ -3689,15 +3689,19 @@ class DesktopSessions:
         provider, enabled = value.get('provider'), value.get('enabled')
         confirmations = {'requestId', 'confirmed', 'tasksConfirmed'}
         if provider == 'codex' and value.get('initializeDesktop') is True:
-            allowed = {'action', 'provider', 'enabled', 'initializeDesktop', 'acknowledgeUnavailable'} | confirmations
+            allowed = {'action', 'provider', 'enabled', 'initializeDesktop', 'acknowledgeUnavailable', 'forceDesktop', 'forceConfirmed'} | confirmations
             if (startup or self.instance is not None or not self.gateway_running or not self.enabled('codex')
                     or enabled is not True or not confirmations <= set(value) or set(value) - allowed):
                 raise ValueError('Codex 初始化请求无效')
+            if ('forceDesktop' in value or 'forceConfirmed' in value) and (
+                    value.get('forceDesktop') is not True or value.get('forceConfirmed') is not True
+                    or 'acknowledgeUnavailable' in value or sys.platform not in ('darwin', 'win32', 'linux')):
+                raise ValueError('后台强制结束请求无效')
             accounts = getattr(self.bridge, 'accounts', None)
             if accounts is None:
                 raise ValueError('Codex 原生连接初始化不可用')
             accounts.control({'action': 'initializeDesktopRuntime', **{
-                key: value[key] for key in confirmations | {'acknowledgeUnavailable'} if key in value}})
+                key: value[key] for key in confirmations | {'acknowledgeUnavailable', 'forceDesktop', 'forceConfirmed'} if key in value}})
             self.client_cache = None
             return self.clients(refresh=True)  # Do not expose account inventory over client management.
         if confirmations & set(value):

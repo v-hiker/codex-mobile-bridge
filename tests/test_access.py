@@ -241,6 +241,7 @@ class AccessTests(unittest.TestCase):
         expanded = 'https://[2001:0DB8:0000:0000:0000:0000:0000:0042]'
         config_path.write_text(json.dumps({'auth': {'mode': 'password'}, 'origins': [expanded]}))
         listener, monitor = MagicMock(), MagicMock()
+        listener.auth.cookie_name = 'cmb-test'
         monitor.scan.side_effect = RuntimeError('stop after listener configuration')
         argv = ['run.py', '--config', str(config_path), '--origin', expanded,
                 '--origin', 'https://192.0.2.42:443']
@@ -416,6 +417,7 @@ class ConcurrentRuntimeTests(unittest.TestCase):
             quick.start.side_effect = connect
             quick.close.side_effect = closed.set
             server = MagicMock()
+            server.auth.cookie_name = 'cmb-test'
             def serve(**kwargs):
                 self.assertTrue(connecting.wait(2))
                 self.assertFalse(closed.is_set())
@@ -428,10 +430,13 @@ class ConcurrentRuntimeTests(unittest.TestCase):
                  patch.object(run, 'Bridge'), patch.object(run, 'Notifications'), \
                  patch.object(run, 'GatewayControl'), patch.object(run.signal, 'signal'), \
                  patch.object(run, 'GatewayServer', return_value=server) as make_server, \
+                 patch('bridge.features.network.lan_discovery.LanDiscoveryResponder') as lan_discovery, \
                  patch.object(run, 'SSHTunnel', side_effect=tunnels) as make_ssh, \
                  patch.object(run, 'QuickTunnel', return_value=quick), \
                  patch('bridge.features.network.server_connection.Path.home', return_value=data):
                 run.main(connections=rows)
+            lan_discovery.return_value.start.assert_called_once()
+            lan_discovery.return_value.close.assert_called_once()
             self.assertEqual([call.args[-1] for call in make_ssh.call_args_list], ['a', 'b'])
             for tunnel in tunnels:
                 tunnel.start.assert_called_once()

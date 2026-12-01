@@ -2,11 +2,11 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const source=fs.readFileSync('web/shell/app.js','utf8');
 const apiSource=source.slice(source.indexOf('async function api('),source.indexOf('const workbench='));
-function fixture(){
+function fixture(response){
  const window=new EventTarget(),state={invalidations:0,calls:0};let reject;
  window.BridgeChatSyncCache={requireValidation(){state.invalidations++;}};
  const context=vm.createContext({window,AbortController,Error,TypeError,csrf:'fixture',hostUrl:value=>value,t:value=>value,authLost(){},
-  fetch:(_url,options)=>{state.calls++;state.signal=options.signal;return new Promise((_resolve,no)=>{reject=no;});}});
+  fetch:(_url,options)=>{state.calls++;state.signal=options.signal;return response||new Promise((_resolve,no)=>{reject=no;});}});
  vm.runInContext(apiSource+'\nwindow.fixtureApi=api;',context);
  return {window,state,api:window.fixtureApi,fail(){reject(new TypeError('navigation cancelled'));}};
 }
@@ -34,6 +34,18 @@ test('caller cancellation is forwarded into the read controller',async()=>{
  const f=fixture(),upstream=new AbortController(),pending=f.api('/api/sessions/fixture/sync',undefined,upstream.signal);
  upstream.abort();f.fail();await assert.rejects(pending);
  assert.equal(f.state.signal.aborted,true);assert.equal(f.state.invalidations,0);
+});
+test('leaving a chat can cancel the response body after its headers arrive',async()=>{
+ let reading,finish;
+ const bodyStarted=new Promise(resolve=>{reading=resolve;});
+ const body=new Promise(resolve=>{finish=resolve;});
+ const f=fixture({status:200,ok:true,json(){reading();return body;}});
+ const upstream=new AbortController(),pending=f.api('/api/sessions/fixture/sync',undefined,upstream.signal);
+ await bodyStarted;
+ upstream.abort();
+ assert.equal(f.state.signal.aborted,true);
+ assert.equal(f.state.invalidations,0);
+ finish({});await pending;
 });
 
 test('the read-only activity POST is cancelled during navigation without revoking preview',async()=>{

@@ -4,6 +4,7 @@ import ipaddress
 import json
 import platform
 from functools import lru_cache
+from urllib.parse import urlsplit
 
 
 IF_TYPE_SOFTWARE_LOOPBACK = 24
@@ -35,6 +36,40 @@ def _is_private_lan(number):
     return ((value & 0xFF000000) == 0x0A000000 or
             (value & 0xFFF00000) == 0xAC100000 or
             (value & 0xFFFF0000) == 0xC0A80000)
+
+
+def is_private_lan_ip(value):
+    """Return canonical IPv4 string for a non-loopback RFC 1918 LAN IPv4 address, else None."""
+    try:
+        address = ipaddress.ip_address(value)
+    except (ipaddress.AddressValueError, TypeError, ValueError):
+        return None
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
+        address = address.ipv4_mapped
+    if not isinstance(address, ipaddress.IPv4Address):
+        return None
+    if (address.is_loopback or address.is_unspecified or address.is_multicast or
+            address.is_link_local or address == ipaddress.IPv4Address('255.255.255.255')):
+        return None
+    return str(address) if _is_private_lan(address) else None
+
+
+def is_lan_origin(origin):
+    """Return True when origin is a canonical http://<private-rfc1918-ipv4>:<port> URL."""
+    if not isinstance(origin, str):
+        return False
+    parsed = urlsplit(origin)
+    if (parsed.scheme != 'http' or parsed.path or parsed.query or parsed.fragment or
+            parsed.username is not None or parsed.password is not None or not parsed.hostname):
+        return False
+    try:
+        port = parsed.port
+    except ValueError:
+        return False
+    if port is None or not 1 <= port <= 65535:
+        return False
+    canonical = is_private_lan_ip(parsed.hostname)
+    return bool(canonical and origin == f'http://{canonical}:{port}')
 
 
 def _rows(rows):

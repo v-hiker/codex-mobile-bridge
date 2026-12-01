@@ -88,6 +88,7 @@ const ClientLifecycle=(()=>{
     if(client.id==='zcode'&&!mode)return false;
     let accepted=await initializeDialog(client,mode);
     if(!accepted)return false;
+    if(accepted==='force-prompt')return client.id==='codex'&&client.canForceQuit===true?confirmForceInitialize(client):false;
     if((mode||client.id==='codex')&&client.running&&client.confirmTaskState){
       accepted=await confirmQuit(client,false,true);
       if(!accepted)return false;
@@ -103,7 +104,36 @@ const ClientLifecycle=(()=>{
     const bytes=crypto.getRandomValues(new Uint8Array(16));bytes[6]=(bytes[6]&15)|64;bytes[8]=(bytes[8]&63)|128;
     const hex=[...bytes].map(value=>value.toString(16).padStart(2,'0')).join('');
     return {requestId:hex.slice(0,8)+'-'+hex.slice(8,12)+'-'+hex.slice(12,16)+'-'+hex.slice(16,20)+'-'+hex.slice(20),
-      confirmed:true,tasksConfirmed:true,...(choice==='recovery'?{acknowledgeUnavailable:true}:{})};
+      confirmed:true,tasksConfirmed:true,...(choice==='recovery'?{acknowledgeUnavailable:true}:{}),...(choice==='force'?{forceDesktop:true,forceConfirmed:true}:{})};
+  }
+  function confirmForceInitialize(client){
+    return new Promise(resolve=>{
+      const dialog=document.createElement('dialog');dialog.className='client-disable-dialog client-danger-dialog';
+      const node=(tag,text)=>{const element=document.createElement(tag);if(text!==undefined){element.dataset.i18n=text;element.textContent=BridgeI18n.t(text);}return element;};
+      const title=node('h2','高风险操作：强制结束并重启 Codex');
+      const identity=document.createElement('p');identity.textContent=client.name||client.id;
+      const banner=node('div');banner.className='client-danger-banner';banner.setAttribute('role','alert');
+      const bannerTitle=node('strong','高风险操作：强制结束并重启 Codex');
+      const description=node('p','这会立即强制终止电脑上正在运行的 Codex 桌面进程（不经过正常退出菜单），并重新启动以建立网关连接。');
+      const list=node('ul');list.className='client-danger-list';
+      for(const item of [
+        '正在运行中的对话任务会被直接中断',
+        '未保存的编辑内容或草稿可能丢失',
+        '远程或锁屏时也可执行；账号和已保存的历史聊天记录会保留'
+      ])list.append(node('li',item));
+      banner.append(bannerTitle,description,list);
+      const id='client-force-init-'+(++sequence);title.id=id+'-title';description.id=id+'-description';
+      dialog.setAttribute('aria-labelledby',title.id);dialog.setAttribute('aria-describedby',description.id);
+      const actions=document.createElement('div');actions.className='client-disable-options';let choice=false;
+      const finish=value=>{choice=value;dialog.close();};
+      const confirm=node('button','确认强制结束并重启 Codex'),cancel=node('button','取消');
+      confirm.type=cancel.type='button';confirm.className='client-force-confirm-solid';confirm.dataset.forceDesktop='true';
+      confirm.onclick=()=>finish('force');cancel.onclick=()=>finish(false);
+      actions.append(confirm,cancel);dialog.append(title,identity,banner,actions);
+      dialog.addEventListener('cancel',event=>{event.preventDefault();finish(false);});
+      dialog.addEventListener('close',()=>{dialog.remove();resolve(choice);},{once:true});
+      document.body.append(dialog);dialog.showModal();cancel.focus();
+    });
   }
   function initializeDialog(client,mode){
     return new Promise(resolve=>{
@@ -119,6 +149,11 @@ const ClientLifecycle=(()=>{
       const actions=document.createElement('div');actions.className='client-disable-options';let choice=false;
       const finish=value=>{choice=value;dialog.close();};
       const start=node('button','开始初始化'),cancel=node('button','取消');start.type=cancel.type='button';start.onclick=()=>finish(true);cancel.onclick=()=>finish(false);actions.append(start);
+      if(client.id==='codex'&&client.running&&client.canForceQuit===true){
+        const force=document.createElement('button');force.type='button';force.className='client-force-confirm';force.dataset.forceDesktop='true';
+        force.append(node('strong','强制结束并重新初始化…'),node('small','直接结束当前 Codex 进程并重启接入。可能中断正在运行的任务或丢失未保存内容；远程或无法正常退出时使用。'));
+        force.onclick=()=>finish('force-prompt');actions.append(force);
+      }
       actions.append(cancel);dialog.append(title,identity,description);
       if(mode&&client.running)dialog.append(node('p','如果当前 ZCode 无法接入，网关将尝试正常退出并重新启动。检测到活动任务时会停止重启。'));
       dialog.append(actions);
@@ -250,6 +285,6 @@ const ClientLifecycle=(()=>{
     });
     return choice==='force-prompt'?confirmForceRestart(client):choice;
   }
-  return {chooseDisable,chooseForce,chooseInitialize,chooseRestart,mountConnectionModes,confirmConnectionMode,connectionModes,connectionModeLabel,initializationFields,codexInitialization,connection,connectWsl,request,failure,failureMessage,retryLabel,reconcile,sessionNotice};
+  return {chooseDisable,chooseForce,chooseInitialize,chooseRestart,confirmForceInitialize,mountConnectionModes,confirmConnectionMode,connectionModes,connectionModeLabel,initializationFields,codexInitialization,connection,connectWsl,request,failure,failureMessage,retryLabel,reconcile,sessionNotice};
 })();
 if(typeof module!=='undefined')module.exports={...ClientLifecycle,ClientIdentity};

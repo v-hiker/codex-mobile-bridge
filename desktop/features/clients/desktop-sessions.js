@@ -49,10 +49,16 @@ class DesktopConnectionsPanel {
     this.root.querySelector('[data-claude-data]').hidden=!home;
     const container=this.root.querySelector('[data-client-config="deepseek"] .client-auto-setup');
     if(container){
-      let actions=container.querySelector('.deepseek-recovery-actions');if(!actions){actions=document.createElement('div');actions.className='actions deepseek-recovery-actions';container.append(actions);}actions.replaceChildren();
+      let actions=container.querySelector('.deepseek-recovery-actions');if(!actions){actions=document.createElement('div');actions.className='actions deepseek-recovery-actions';container.append(actions);}
       const client=this.clients?.find(row=>row.id==='deepseek');
-      if(client?.backgroundRunning||client?.installed&&client.setupStatus==='failed'){const reconnect=document.createElement('button');reconnect.type='button';reconnect.textContent=BridgeI18n.t('恢复并重新接入');reconnect.disabled=this.busy||this.scanning||!!this.choosingClient||this.hasUncertain();reconnect.onclick=()=>this.recoverDeepseek(true);actions.append(reconnect);}
-      if(client?.running){const quit=document.createElement('button');quit.type='button';quit.textContent=BridgeI18n.t('完整退出');quit.disabled=this.busy||this.scanning||!!this.choosingClient||this.hasUncertain();quit.onclick=()=>this.recoverDeepseek(false);actions.append(quit);}
+      const showReconnect=!!(client?.backgroundRunning||client?.installed&&client.setupStatus==='failed'),showQuit=!!client?.running;
+      const disabled=!!(this.busy||this.scanning||this.choosingClient||this.hasUncertain()),key=JSON.stringify([showReconnect,showQuit,BridgeI18n.language?.()||'zh']);
+      if(actions.dataset.renderKey!==key){
+        actions.dataset.renderKey=key;actions.replaceChildren();
+        if(showReconnect){const reconnect=document.createElement('button');reconnect.type='button';reconnect.textContent=BridgeI18n.t('恢复并重新接入');reconnect.onclick=()=>this.recoverDeepseek(true);actions.append(reconnect);}
+        if(showQuit){const quit=document.createElement('button');quit.type='button';quit.textContent=BridgeI18n.t('完整退出');quit.onclick=()=>this.recoverDeepseek(false);actions.append(quit);}
+      }
+      for(const button of actions.children)button.disabled=disabled;
     }
   }
   async refresh(){
@@ -79,11 +85,24 @@ class DesktopConnectionsPanel {
     const root=document.getElementById('client-overview');if(!root||this.scanning||this.choosingClient||(this.busy&&!refresh))return;
     if(this.clientsLoading){await this.clientsLoading;if(refresh)return this.refreshClients(true);return;}
     const revision=this.clientsRevision;
-    const pending=(async()=>{
-      try{const value=await ClientLifecycle.request(()=>this.api.desktopSessions({action:'clients',refresh}),{timeout:this.statusTimeout??10000,uncertain:false,message:'客户端状态读取超时，请重试。'});if(revision!==this.clientsRevision)return;this.applyClientSnapshot(value);this.renderClients();this.renderScan();}
-      catch(error){if(revision!==this.clientsRevision)return;this.clientsPending=false;this.clientsError=error.message;this.renderScan();}
+    let pending;
+    pending=(async()=>{
+      let shouldScan=false;
+      try{
+        const value=await ClientLifecycle.request(()=>this.api.desktopSessions({action:'clients',refresh}),{timeout:this.statusTimeout??10000,uncertain:false,message:'客户端状态读取超时，请重试。'});
+        if(revision!==this.clientsRevision)return;
+        this.applyClientSnapshot(value);shouldScan=true;
+      }catch(error){
+        if(revision!==this.clientsRevision)return;
+        this.clientsPending=false;this.clientsError=error.message;shouldScan=true;
+      }finally{
+        if(this.clientsLoading===pending)this.clientsLoading=null;
+        if(shouldScan)this.renderScan();
+        this.renderClients();
+      }
     })();
-    this.clientsLoading=pending;try{await pending;}finally{if(this.clientsLoading===pending)this.clientsLoading=null;this.renderClients();}
+    this.clientsLoading=pending;
+    await pending;
   }
   connection(client){return ClientLifecycle.connection({...client,pendingEnable:this.gatewayRunning!==false&&this.pendingClient?.id===client.id&&this.pendingClient.enabled});}
   managementClients(clients=this.clients||[]){return clients.flatMap(client=>client.id==='codex'&&client.entries?.length?client.entries.map(entry=>({...entry,id:entry.id==='desktop'?'codex':entry.id,parentId:'codex'})):client.id==='claude'&&client.entries?.length?[{...client,enabled:client.nativeEnabled??client.enabled,parentId:'claude'},...client.entries.map(entry=>({...entry,parentId:'claude'}))]:[client]);}
@@ -181,7 +200,7 @@ class DesktopConnectionsPanel {
       this.busy=true;this.operationFailures??=new Map();this.operationFailures.delete(id);this.renderClients();
       try{
         await ClientLifecycle.request(()=>this.api.accounts({action:'initializeDesktopRuntime',...ClientLifecycle.codexInitialization(choice)}),{timeout:this.lifecycleTimeout??45000});
-        this.feedback(BridgeI18n.t('正在初始化 Codex 连接'));
+        this.feedback(BridgeI18n.t(choice==='force'?'正在强制结束并初始化 Codex 连接':'正在初始化 Codex 连接'));
       }catch(error){this.operationFailures.set(id,ClientLifecycle.failure('initialize',error,'desktop'));this.feedback(error.message,true);}
       finally{this.busy=false;await this.refreshClients(true);}
       return;
@@ -267,40 +286,121 @@ class DesktopConnectionsPanel {
     this.renderDetails();
     const root=document.getElementById('client-overview'),t=BridgeI18n.t;if(!root||!this.clients)return;
     const node=(tag,text,cls='')=>{const n=document.createElement(tag);n.className=cls;if(text!==undefined)n.textContent=t(text);return n;};
-    const table=node('table',undefined,'connection-table'),head=node('thead'),tr=node('tr'),body=node('tbody');
-    for(const title of ['客户端','应用开关','连接状态','当前接入 / 剩余额度','管理'])tr.append(node('th',title));head.append(tr);table.append(head,body);
-    for(const client of this.visibleClients()){
-      const row=node('tr'),identity=node('td'),name=node('div',undefined,'connection-name'),logo=node('span',undefined,'client-logo');row.dataset.clientId=client.id;if(client.parentId)row.dataset.clientParent=client.parentId;
-      const img=node('img');img.src='../web/client-icons/'+(client.icon||client.id)+'.png';img.alt='';logo.append(img);
-      const label=node('div');label.append(node('strong',client.name),node('small',client.description|| (client.kind==='wsl-claude-cli'?'WSL Claude Code':client.kind==='wsl-cli'?'WSL Codex CLI':({codex:'Codex Desktop',claude:'Claude Desktop',deepseek:'DeepSeek Harness',antigravity:'Google Antigravity'})[client.id])));name.append(logo,label);identity.append(name);
-      const access=node('td'),toggle=node('input');toggle.type='checkbox';toggle.className='client-toggle';toggle.checked=client.enabled;toggle.disabled=(!client.enabled&&!(client.selectable??client.configured))||this.scanning||this.busy||!!this.choosingClient;toggle.setAttribute('aria-label',t('启用')+' '+client.name);toggle.title=t(client.reason);toggle.onchange=()=>this.toggleClient(client.id,toggle.checked);access.append(toggle,node('small',this.pendingClient?.id===client.id?(this.gatewayRunning===false?'正在保存…':this.pendingClient.enabled?(client.id==='claude'?'正在连接…':'正在打开应用…'):this.pendingClient.forceDesktop?'正在后台强制结束…':this.pendingClient.quitDesktop?'正在退出应用…':'正在停用接入…'):client.setupStatus==='unsupported'?'暂不可用':client.enabled?(this.gatewayRunning===false?'随网关启动':'已启用'):!client.installed&&!client.configured?'待配置':'未启用'));
-      toggle.disabled=toggle.disabled||this.hasUncertain();const state=this.connection(client),failure=this.operationFailures?.get(client.id),status=node('td'),stateLabel=node('span',state.label,state.waiting?'state-pending client-connection-waiting':state.ready?'state-ready':state.error?'state-error':state.action?'state-pending':'');if(state.modeLabel)stateLabel.textContent+=' · '+BridgeI18n.t(state.modeLabel);stateLabel.setAttribute('role','status');stateLabel.setAttribute('aria-busy',String(state.waiting));status.append(stateLabel,node('small',failure?ClientLifecycle.failureMessage(failure):state.reason));
-      const account=node('td');account.dataset.clientAccount=client.id;
-      if(client.id!=='codex')account.append(node('span',client.configured?'已配置':'待配置'),node('small',client.accountNotice|| (client.kind==='codex-local'?'独立管理账号与 API':['wsl-cli','wsl-claude-cli'].includes(client.kind)?'在网关中管理 WSL 账号与 API':'在网关管理账号与API')));
-      const actions=node('td'),buttons=node('div',undefined,'connection-actions'),manage=node('button',client.setupStatus==='unsupported'?'查看详情':client.configured?'管理':'配置');
-      if(!failure&&(state.canConnectWsl||this.connectingWsl===client.id)&&this.gatewayRunning!==false){const connect=node('button',this.connectingWsl===client.id?'正在连接，请稍候…':'启动并连接 WSL','primary');connect.type='button';connect.disabled=this.busy||this.scanning||!!this.choosingClient||this.hasUncertain();connect.onclick=()=>this.connectWsl(client.id);buttons.append(connect);}
-      if(failure){const retry=node('button',failure.uncertain?'刷新状态':ClientLifecycle.retryLabel(failure.action),'primary');retry.type='button';retry.disabled=this.busy||this.scanning||!!this.choosingClient||!!this.clientsLoading||(!failure.uncertain&&this.hasUncertain());retry.onclick=()=>failure.uncertain?this.refreshClients(true):this.retryOperation(client.id);buttons.append(retry);}
-      if(!failure&&state.retryable&&this.gatewayRunning!==false){const retry=node('button','重试连接','primary');retry.type='button';retry.disabled=this.busy||this.scanning||!!this.choosingClient||this.hasUncertain();retry.onclick=()=>this.toggleClient(client.id,true);buttons.append(retry);}
-      if(!failure?.uncertain&&['codex','zcode'].includes(client.id)&&state.canInitialize&&this.gatewayRunning!==false){
-        const initialize=node('button',state.initializeLabel);initialize.type='button';initialize.disabled=this.busy||this.scanning||!!this.choosingClient||this.hasUncertain();initialize.onclick=()=>this.toggleClient(client.id,true,{initializeDesktop:true});buttons.append(initialize);
+    const visible=this.visibleClients(),lang=BridgeI18n.language?.()||'zh';
+    if(!visible.length){
+      const empty=this._clientOverview?.root===root&&this._clientOverview.empty&&root.children[0]===this._clientOverview.empty?this._clientOverview.empty:node('p','尚未发现客户端，请添加客户端或重新扫描。','hint');
+      empty.textContent=t('尚未发现客户端，请添加客户端或重新扫描。');
+      if(root.children[0]!==empty||root.children.length!==1)root.replaceChildren(empty);
+      this._clientOverview={root,empty};
+    }else{
+      let overview=this._clientOverview;
+      if(!overview||overview.root!==root||!overview.table||root.children[0]!==overview.table){
+        const table=node('table',undefined,'connection-table'),head=node('thead'),tr=node('tr'),body=node('tbody'),headCells=[];
+        for(const title of ['客户端','应用开关','连接状态','当前接入 / 剩余额度','管理']){const th=node('th',title);headCells.push(th);tr.append(th);}
+        head.append(tr);table.append(head,body);root.replaceChildren(table);
+        overview=this._clientOverview={root,table,headCells,body,rows:new Map()};
       }
-      if(!failure&&client.id==='deepseek'&&client.backgroundRunning&&(!client.mainRunning||['restart-required','failed'].includes(client.setupStatus))){
-        const recover=node('button','恢复并重新接入','primary');recover.type='button';recover.disabled=this.busy||this.scanning||!!this.choosingClient||this.hasUncertain();recover.onclick=()=>this.recoverDeepseek(true);buttons.append(recover);
-      }else if(!failure&&this.gatewayRunning!==false&&client.id==='deepseek'&&['restart-required','needs-first-launch'].includes(client.setupStatus)){
-        const restart=client.setupStatus==='restart-required',connect=node('button',restart?'重启并接入':'打开并接入','primary');connect.type='button';connect.disabled=!!this.busy||!!this.scanning||!!this.choosingClient||this.hasUncertain();connect.onclick=()=>this.action(restart?'restart-deepseek':'connect-deepseek');buttons.append(connect);manage.textContent=t('管理');manage.className='connection-secondary';
+      if(overview.table.dataset.lang!==lang){
+        const titles=['客户端','应用开关','连接状态','当前接入 / 剩余额度','管理'];
+        overview.headCells.forEach((th,index)=>{th.textContent=t(titles[index]);});
+        overview.table.dataset.lang=lang;
       }
-      if(!failure&&this.gatewayRunning!==false&&client.id==='claude'&&client.installed&&!client.connected&&client.setupStatus!=='unsupported'){
-        const restart=client.setupStatus==='restart-required',pending=state.waiting;
-        const connect=node('button',pending?'取消连接':restart?'重启并接入':client.setupStatus==='needs-trust'?'Claude 接入准备':client.setupStatus==='needs-permission'?'授权并连接':['needs-developer-mode','needs-trust','needs-unlock','needs-desktop','needs-retry'].includes(client.setupStatus)?'重试初始化':'初始化连接',pending?'':'primary');
-        connect.type='button';connect.disabled=!!this.busy||!!this.scanning||!!this.choosingClient||this.hasUncertain();connect.onclick=()=>this.action(pending?'cancel-claude':restart?'restart-claude':client.setupStatus==='needs-trust'?'setup-claude':'connect-claude');buttons.append(connect);manage.textContent=t('查看详情');manage.className='connection-secondary';
-      }
-      if(client.id==='claude'&&!client.connected&&client.canConfirmQuit){
-        const quit=node('button','退出 Claude…');quit.type='button';quit.disabled=!!this.busy||!!this.scanning;quit.onclick=()=>this.quitClaude();buttons.append(quit);
-      }
-      if(!client.enabled&&client.running&&client.canQuitDesktop!==false&&this.gatewayRunning!==false){const quit=node('button','关闭电脑 App…');quit.type='button';quit.disabled=this.busy||this.scanning||!!this.choosingClient||this.hasUncertain();quit.onclick=()=>this.toggleClient(client.id,false);buttons.append(quit);}
-      manage.type='button';manage.onclick=()=>this.manageClient(client);buttons.append(manage);actions.append(buttons);row.append(identity,access,status,account,actions);body.append(row);
+      const visibleIds=new Set(visible.map(client=>client.id));
+      for(const [id,entry] of overview.rows)if(!visibleIds.has(id)){entry.row.remove();overview.rows.delete(id);}
+      visible.forEach((client,index)=>{
+        let entry=overview.rows.get(client.id);
+        if(!entry){
+          const row=node('tr'),identity=node('td'),name=node('div',undefined,'connection-name'),logo=node('span',undefined,'client-logo'),img=node('img'),label=node('div'),nameStrong=node('strong'),nameSmall=node('small');
+          img.alt='';logo.append(img);label.append(nameStrong,nameSmall);name.append(logo,label);identity.append(name);
+          const access=node('td'),toggle=node('input'),accessSmall=node('small');
+          toggle.type='checkbox';toggle.className='client-toggle';
+          toggle.onchange=()=>this.toggleClient(entry.client.id,toggle.checked);
+          access.append(toggle,accessSmall);
+          const status=node('td'),stateLabel=node('span'),reasonSmall=node('small');
+          stateLabel.setAttribute('role','status');status.append(stateLabel,reasonSmall);
+          const account=node('td'),actions=node('td'),buttons=node('div',undefined,'connection-actions');
+          actions.append(buttons);row.append(identity,access,status,account,actions);
+          entry={row,img,nameStrong,nameSmall,toggle,accessSmall,stateLabel,reasonSmall,account,buttons,actionEntries:[],client};
+          overview.rows.set(client.id,entry);
+        }
+        entry.client=client;
+        const {row,img,nameStrong,nameSmall,toggle,accessSmall,stateLabel,reasonSmall,account,buttons}=entry;
+        row.dataset.clientId=client.id;
+        if(client.parentId)row.dataset.clientParent=client.parentId;else delete row.dataset.clientParent;
+        const nextSrc='../web/client-icons/'+(client.icon||client.id)+'.png';
+        if(img.src!==nextSrc)img.src=nextSrc;
+        nameStrong.textContent=t(client.name);
+        const description=client.description||(client.kind==='wsl-claude-cli'?'WSL Claude Code':client.kind==='wsl-cli'?'WSL Codex CLI':({codex:'Codex Desktop',claude:'Claude Desktop',deepseek:'DeepSeek Harness',antigravity:'Google Antigravity'})[client.id]);
+        nameSmall.textContent=description!==undefined?t(description):'';
+        const toggleDisabled=(!client.enabled&&!(client.selectable??client.configured))||this.scanning||this.busy||!!this.choosingClient||this.hasUncertain();
+        toggle.checked=!!client.enabled;toggle.disabled=!!toggleDisabled;
+        toggle.setAttribute('aria-label',t('启用')+' '+client.name);
+        toggle.title=client.reason!==undefined?t(client.reason):'';
+        const accessText=this.pendingClient?.id===client.id?(this.gatewayRunning===false?'正在保存…':this.pendingClient.enabled?(client.id==='claude'?'正在连接…':'正在打开应用…'):this.pendingClient.forceDesktop?'正在后台强制结束…':this.pendingClient.quitDesktop?'正在退出应用…':'正在停用接入…'):client.setupStatus==='unsupported'?'暂不可用':client.enabled?(this.gatewayRunning===false?'随网关启动':'已启用'):!client.installed&&!client.configured?'待配置':'未启用';
+        accessSmall.textContent=t(accessText);
+        const state=this.connection(client),failure=this.operationFailures?.get(client.id);
+        const stateText=t(state.label)+(state.modeLabel?' · '+t(state.modeLabel):'');
+        const stateClass=state.waiting?'state-pending client-connection-waiting':state.ready?'state-ready':state.error?'state-error':state.action?'state-pending':'';
+        if(stateLabel.className!==stateClass)stateLabel.className=stateClass;
+        if(stateLabel.textContent!==stateText)stateLabel.textContent=stateText;
+        stateLabel.setAttribute('aria-busy',String(state.waiting));
+        const reasonText=failure?ClientLifecycle.failureMessage(failure):state.reason;
+        const nextReason=reasonText!==undefined?t(reasonText):'';
+        if(reasonSmall.textContent!==nextReason)reasonSmall.textContent=nextReason;
+        account.dataset.clientAccount=client.id;
+        if(client.id!=='codex'&&!this.accountPanels[client.id]?.value){
+          const accountTitle=client.configured?'已配置':'待配置',accountNotice=client.accountNotice||(client.kind==='codex-local'?'独立管理账号与 API':['wsl-cli','wsl-claude-cli'].includes(client.kind)?'在网关中管理 WSL 账号与 API':'在网关管理账号与API');
+          const defaultKey=JSON.stringify([accountTitle,accountNotice,lang]);
+          if(account.dataset.defaultAccountKey!==defaultKey){
+            delete account.dataset.accountRenderKey;
+            account.dataset.defaultAccountKey=defaultKey;
+            account.replaceChildren(node('span',accountTitle),node('small',accountNotice));
+          }
+        }
+        const actionSpecs=[];let manageClass='',manageLabel=client.setupStatus==='unsupported'?'查看详情':client.configured?'管理':'配置';
+        if(!failure&&(state.canConnectWsl||this.connectingWsl===client.id)&&this.gatewayRunning!==false){
+          actionSpecs.push({key:'wsl',text:t(this.connectingWsl===client.id?'正在连接，请稍候…':'启动并连接 WSL'),className:'primary',disabled:this.busy||this.scanning||!!this.choosingClient||this.hasUncertain(),onClick:()=>this.connectWsl(client.id)});
+        }
+        if(failure){
+          actionSpecs.push({key:'failure',text:t(failure.uncertain?'刷新状态':ClientLifecycle.retryLabel(failure.action)),className:'primary',disabled:this.busy||this.scanning||!!this.choosingClient||!!this.clientsLoading||(!failure.uncertain&&this.hasUncertain()),onClick:()=>failure.uncertain?this.refreshClients(true):this.retryOperation(client.id)});
+        }
+        if(!failure&&state.retryable&&this.gatewayRunning!==false){
+          actionSpecs.push({key:'retry',text:t('重试连接'),className:'primary',disabled:this.busy||this.scanning||!!this.choosingClient||this.hasUncertain(),onClick:()=>this.toggleClient(client.id,true)});
+        }
+        if(!failure?.uncertain&&['codex','zcode'].includes(client.id)&&state.canInitialize&&this.gatewayRunning!==false){
+          actionSpecs.push({key:'initialize',text:t(state.initializeLabel),className:'',disabled:this.busy||this.scanning||!!this.choosingClient||this.hasUncertain(),onClick:()=>this.toggleClient(client.id,true,{initializeDesktop:true})});
+        }
+        if(!failure&&client.id==='deepseek'&&client.backgroundRunning&&(!client.mainRunning||['restart-required','failed'].includes(client.setupStatus))){
+          actionSpecs.push({key:'deepseek-recover',text:t('恢复并重新接入'),className:'primary',disabled:this.busy||this.scanning||!!this.choosingClient||this.hasUncertain(),onClick:()=>this.recoverDeepseek(true)});
+        }else if(!failure&&this.gatewayRunning!==false&&client.id==='deepseek'&&['restart-required','needs-first-launch'].includes(client.setupStatus)){
+          const restart=client.setupStatus==='restart-required';
+          actionSpecs.push({key:'deepseek-connect',text:t(restart?'重启并接入':'打开并接入'),className:'primary',disabled:!!this.busy||!!this.scanning||!!this.choosingClient||this.hasUncertain(),onClick:()=>this.action(restart?'restart-deepseek':'connect-deepseek')});
+          manageLabel='管理';manageClass='connection-secondary';
+        }
+        if(!failure&&this.gatewayRunning!==false&&client.id==='claude'&&client.installed&&!client.connected&&client.setupStatus!=='unsupported'){
+          const restart=client.setupStatus==='restart-required',pending=state.waiting;
+          const labelKey=pending?'取消连接':restart?'重启并接入':client.setupStatus==='needs-trust'?'Claude 接入准备':client.setupStatus==='needs-permission'?'授权并连接':['needs-developer-mode','needs-trust','needs-unlock','needs-desktop','needs-retry'].includes(client.setupStatus)?'重试初始化':'初始化连接';
+          actionSpecs.push({key:'claude-connect',text:t(labelKey),className:pending?'':'primary',disabled:!!this.busy||!!this.scanning||!!this.choosingClient||this.hasUncertain(),onClick:()=>this.action(pending?'cancel-claude':restart?'restart-claude':client.setupStatus==='needs-trust'?'setup-claude':'connect-claude')});
+          manageLabel='查看详情';manageClass='connection-secondary';
+        }
+        if(client.id==='claude'&&!client.connected&&client.canConfirmQuit){
+          actionSpecs.push({key:'claude-quit',text:t('退出 Claude…'),className:'',disabled:!!this.busy||!!this.scanning,onClick:()=>this.quitClaude()});
+        }
+        if(!client.enabled&&client.running&&client.canQuitDesktop!==false&&this.gatewayRunning!==false){
+          actionSpecs.push({key:'quit-desktop',text:t('关闭电脑 App…'),className:'',disabled:this.busy||this.scanning||!!this.choosingClient||this.hasUncertain(),onClick:()=>this.toggleClient(client.id,false)});
+        }
+        actionSpecs.push({key:'manage',text:t(manageLabel),className:manageClass,disabled:false,onClick:()=>this.manageClient(entry.client)});
+        const sameActions=entry.actionEntries.length===actionSpecs.length&&entry.actionEntries.every((item,idx)=>item.key===actionSpecs[idx].key);
+        if(sameActions){
+          entry.actionEntries.forEach((item,idx)=>{const spec=actionSpecs[idx],button=item.button;if(button.textContent!==spec.text)button.textContent=spec.text;if(button.className!==spec.className)button.className=spec.className;button.disabled=!!spec.disabled;button.onclick=spec.onClick;});
+        }else{
+          entry.actionEntries=actionSpecs.map(spec=>{const button=document.createElement('button');button.type='button';button.className=spec.className;button.textContent=spec.text;button.disabled=!!spec.disabled;button.onclick=spec.onClick;return {key:spec.key,button};});
+          buttons.replaceChildren(...entry.actionEntries.map(item=>item.button));
+        }
+        if(overview.body.children[index]!==row)overview.body.insertBefore(row,overview.body.children[index]||null);
+      });
     }
-    root.replaceChildren(this.visibleClients().length?table:node('p','尚未发现客户端，请添加客户端或重新扫描。','hint'));this.renderAccount(this.accountValue);
+    this.renderAccount(this.accountValue);
     for(const [provider,panel] of Object.entries(this.accountPanels)){this.renderClientAccount(provider,panel.value);}
     for(const [id,panel] of this.connectionModePanels||[])panel.render(this.managementClients().find(row=>row.id===id));
     this.resumeAccounts();this.onClientsRendered?.();this.syncPolling();
@@ -475,23 +575,31 @@ class DesktopConnectionsPanel {
   renderClientAccount(provider,value){
     const cell=document.querySelector('[data-client-account="'+provider+'"]');if(!cell||!value)return;
     const node=(tag,text)=>{const n=document.createElement(tag);n.textContent=BridgeI18n.t(text);return n;};
-    const activeIds=new Set(value.activeIds||[value.activeId]),accounts=value.accounts.filter(row=>activeIds.has(row.id));cell.replaceChildren();
+    const activeIds=new Set(value.activeIds||[value.activeId]),accounts=value.accounts.filter(row=>activeIds.has(row.id)),lang=BridgeI18n.language?.()||'zh';
+    const disabled=!!(this.accountPanels[provider]?.busy||this.accountPanels[provider]?.loading);
+    const key=JSON.stringify([lang,value.current?.name||value.current?.label||'',value.capabilities?.quota!==false,accounts.map(row=>[row.id,row.name,row.kind,row.canReadQuota!==false,(row.usage||row.quota)?.limits?.map(bucket=>[bucket.name,(bucket.windows||[]).map(w=>w.remainingPercent)]),(row.usage||row.quota)?.balance?.wallets])]);
+    if(cell.dataset.accountRenderKey===key){const button=cell.querySelector('.quota-link');if(button)button.disabled=disabled;return;}
+    delete cell.dataset.defaultAccountKey;cell.dataset.accountRenderKey=key;cell.replaceChildren();
     if(!accounts.length)cell.append(node('span',value.current?.name||value.current?.label||'暂未识别'));
     for(const row of accounts){
       cell.append(node('span',row.name));const usage=row.usage||row.quota;
       for(const bucket of usage?.limits||[])for(const window of bucket.windows||[]){cell.append(node('small',bucket.name+' · '+(window.remainingPercent==null?BridgeI18n.t('暂未提供'):BridgeI18n.t('剩余 ')+Math.round(window.remainingPercent)+'%')));if(Number.isFinite(window.remainingPercent)){const bar=node('progress','');bar.max=100;bar.value=window.remainingPercent;cell.append(bar);}}
       for(const wallet of usage?.balance?.wallets||[])cell.append(node('small',BridgeI18n.t('账户余额')+' · '+wallet.currency+' '+wallet.remaining));
-      if(value.capabilities?.quota!==false&&row.canReadQuota!==false&&(row.kind!=='api'||usage?.balance)){const refresh=node('button','查看剩余额度');refresh.type='button';refresh.className='quota-link';refresh.disabled=this.accountPanels[provider].busy||this.accountPanels[provider].loading;refresh.onclick=async()=>{refresh.disabled=true;await this.accountPanels[provider].perform({action:'details',id:row.id,refresh:true});this.renderClientAccount(provider,this.accountPanels[provider].value);};cell.append(refresh);}
+      if(value.capabilities?.quota!==false&&row.canReadQuota!==false&&(row.kind!=='api'||usage?.balance)){const refresh=node('button','查看剩余额度');refresh.type='button';refresh.className='quota-link';refresh.disabled=disabled;refresh.onclick=async()=>{refresh.disabled=true;await this.accountPanels[provider].perform({action:'details',id:row.id,refresh:true});this.renderClientAccount(provider,this.accountPanels[provider].value);};cell.append(refresh);}
     }
   }
   renderAccount(value){
     if(value)this.accountValue=value;else value=this.accountValue;
-    const cell=document.querySelector('[data-client-account="codex"]');if(!cell)return;cell.replaceChildren();const t=BridgeI18n.t,name=document.createElement('span');name.textContent=value?.current?.name||t('暂未识别');cell.append(name);
-    const row=value?.loginAccount||value?.accounts?.find(row=>row.id===value.activeId);if(row?.kind!=='chatgpt')return;
+    const cell=document.querySelector('[data-client-account="codex"]');if(!cell)return;
+    const t=BridgeI18n.t,lang=BridgeI18n.language?.()||'zh',row=value?.loginAccount||value?.accounts?.find(row=>row.id===value.activeId),usage=row?.details?.usage;
+    const key=JSON.stringify([lang,value?.current?.name||'',row?.id||null,row?.kind||null,row?.name||'',usage?.status||null,usage?.error||null,usage?.resetCredits?.availableCount??null,usage?.limits?.map(bucket=>[bucket.name,(bucket.windows||[]).map(w=>w.remainingPercent)])||null]);
+    if(cell.dataset.accountRenderKey===key){const button=cell.querySelector('.quota-link');if(button)button.disabled=usage?.status==='loading';return;}
+    cell.dataset.accountRenderKey=key;cell.replaceChildren();const name=document.createElement('span');name.textContent=value?.current?.name||t('暂未识别');cell.append(name);
+    if(row?.kind!=='chatgpt')return;
     if(row.name&&row.name!==value?.current?.name){const login=document.createElement('small');login.textContent=t('已登录')+' · '+row.name;cell.append(login);}
-    if(!row.details?.usage||row.details.usage.status==='loading'){const loading=document.createElement('small');loading.textContent=t('正在读取额度…');cell.append(loading);}
-    else if(row.details.usage.status==='error'||!row.details.usage.limits?.length){const notice=document.createElement('small');notice.textContent=t(row.details.usage.error||'暂未提供额度信息');cell.append(notice);}
-    const usage=row.details?.usage;if(usage?.status==='ready'){const credits=document.createElement('small');credits.textContent=t('重置卡')+' · '+(usage.resetCredits?.availableCount??t('暂未提供'));cell.append(credits);}for(const bucket of usage?.limits||[])for(const window of bucket.windows||[]){const note=document.createElement('small');note.textContent=bucket.name+' · '+(window.remainingPercent==null?t('暂未提供'):t('剩余 ')+Math.round(window.remainingPercent)+'%');cell.append(note);if(window.remainingPercent!=null){const bar=document.createElement('progress');bar.max=100;bar.value=window.remainingPercent;cell.append(bar);}}
+    if(!usage||usage.status==='loading'){const loading=document.createElement('small');loading.textContent=t('正在读取额度…');cell.append(loading);}
+    else if(usage.status==='error'||!usage.limits?.length){const notice=document.createElement('small');notice.textContent=t(usage.error||'暂未提供额度信息');cell.append(notice);}
+    if(usage?.status==='ready'){const credits=document.createElement('small');credits.textContent=t('重置卡')+' · '+(usage.resetCredits?.availableCount??t('暂未提供'));cell.append(credits);}for(const bucket of usage?.limits||[])for(const window of bucket.windows||[]){const note=document.createElement('small');note.textContent=bucket.name+' · '+(window.remainingPercent==null?t('暂未提供'):t('剩余 ')+Math.round(window.remainingPercent)+'%');cell.append(note);if(window.remainingPercent!=null){const bar=document.createElement('progress');bar.max=100;bar.value=window.remainingPercent;cell.append(bar);}}
     const refresh=document.createElement('button');refresh.type='button';refresh.className='quota-link';refresh.textContent=t('查看剩余额度');refresh.disabled=usage?.status==='loading';refresh.onclick=async()=>{refresh.disabled=true;try{this.renderAccount(await this.api.accounts({action:'details',id:row.id,section:'usage',refresh:true}));}catch(error){this.feedback(error.message,true);refresh.disabled=false;}};cell.append(refresh);
   }
   async recoverDeepseek(restart){

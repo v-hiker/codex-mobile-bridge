@@ -106,14 +106,27 @@
   const sync = () => document.documentElement.classList.toggle('bridge-authenticated', !app.hidden);
   sync();
   new MutationObserver(sync).observe(app, { attributes: true, attributeFilter: ['hidden'] });
-  let modalOpen;
+  let modalOpen, visibleDialog;
   const syncModal = () => {
-    const open = !!document.querySelector('dialog[open]');
+    visibleDialog = document.querySelector('dialog[open]');
+    const open = !!visibleDialog;
     if (open === modalOpen) return;
     modalOpen = open;
     window.prompt('codexbridge-modal:__BRIDGE_CLIPBOARD_TOKEN__', open ? 'open' : 'closed');
   };
-  new MutationObserver(syncModal).observe(document.documentElement,
+  const canOpenDialog = record => {
+    if (record.type === 'attributes') return record.target.localName === 'dialog' && record.target.open;
+    for (const node of record.addedNodes) {
+      if (node.nodeType !== 1) continue;
+      if ((node.localName === 'dialog' && node.open) ||
+          (node.firstElementChild && node.querySelector('dialog[open]'))) return true;
+    }
+    return false;
+  };
+  new MutationObserver(records => {
+    if (visibleDialog?.isConnected && visibleDialog.open) return;
+    if (visibleDialog || records.some(canOpenDialog)) syncModal();
+  }).observe(document.documentElement,
     { subtree: true, childList: true, attributes: true, attributeFilter: ['open'] });
   syncModal();
   const resyncModal = () => { modalOpen = undefined; syncModal(); };

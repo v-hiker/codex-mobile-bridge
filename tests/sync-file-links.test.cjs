@@ -2,10 +2,10 @@ const test=require('node:test'),assert=require('node:assert/strict');
 const fs=require('node:fs'),vm=require('node:vm');
 
 async function fixture(){
- const stored=new Map(),context=vm.createContext({window:{addEventListener(){},dispatchEvent(){}},
+ const stored=new Map(),context=vm.createContext({window:{addEventListener(){},removeEventListener(){},dispatchEvent(){}},AbortController,
    sessionStorage:{getItem:key=>stored.get(key)||null,setItem:(key,value)=>stored.set(key,value),removeItem:key=>stored.delete(key)},
    setTimeout,clearTimeout,CustomEvent:class{constructor(type,options){this.type=type;this.detail=options?.detail;}},URLSearchParams,TextEncoder,crypto:require('node:crypto').webcrypto,BridgeI18n:{t:value=>value}});
- for(const file of ['sync-cache.js','sync-transport.js'])vm.runInContext(fs.readFileSync('web/features/chat/'+file,'utf8'),context);
+ for(const file of ['sync-cache.js','sync-transport.js','timeline-sync.js'])vm.runInContext(fs.readFileSync('web/features/chat/'+file,'utf8'),context);
  const cache=context.window.BridgeChatSyncCache;
  await cache.bind({sessionSync:{version:1,gatewayId:'a'.repeat(32),identity:'b'.repeat(64)},listCacheIdentity:'fixture'});
  const scope=cache.scope('claude','local','chat');
@@ -13,8 +13,31 @@ async function fixture(){
  const files=[{id:'file',reference:'/audit/report.md',references:[],scope:'host',path:'/audit/report.md'}];
  const page={version:'page',rows:[row],index:[row],files,meta:{},turns:[]};
  await cache.write(scope,'recent',{},page);
- return {window:context.window,cache,scope,row,files,page,read:context.window.BridgeChatSync.read};
+ return {window:context.window,cache,scope,row,files,page,read:context.window.BridgeChatSync.read,TimelineSync:vm.runInContext('ChatTimelineSync',context)};
 }
+
+test('switching chats cancels both a pending first screen and timeline reads at the transport',async()=>{
+ const f=await fixture();
+ for(const mode of ['opening','older','process','body']){
+   let release,started,signal,calls=0;
+   const requested=new Promise(resolve=>{started=resolve;});
+   const target={url:'/fixture/sync',request(_url,body,requestSignal){
+     calls++;assert.equal(body,undefined);signal=requestSignal;started();
+     return new Promise(resolve=>{release=resolve;});
+   }};
+   const abort=new AbortController();
+   const timeline=new f.TimelineSync({target,host:{abort,active:()=>true}});
+   if(mode==='opening')timeline.initial=f.window.BridgeChatSync.begin(target,()=>true);
+   const read=timeline.initial?.promise||timeline.read(mode,mode==='body'?{key:'answer',version:'v1',offset:0}:{});
+   await requested;
+   abort.abort();timeline.dispose();
+   assert.equal(signal?.aborted,true,mode+' request releases its connection');
+   release({pending:true,scan:'more'});
+   const result=await read;
+   assert.equal(mode==='opening'?result.page:result,null);
+   assert.equal(calls,1,mode+' never continues an abandoned scan');
+ }
+});
 
 test('a pending cache persistence job does not block the next online validation',async()=>{
  const f=await fixture();let release;

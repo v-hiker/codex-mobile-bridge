@@ -138,6 +138,10 @@ public final class MainActivity extends Activity implements SharedPreferences.On
  private final Map<String,LinearLayout> addressLists=new HashMap<>();
  private final Map<String,TextView> computerTitles=new HashMap<>();
  private final Map<String,Long> manifestReads=new HashMap<>();
+ private final Map<String,Long> lastLanSearchMs=new HashMap<>();
+ private final Set<String> lanSearching=new HashSet<>();
+ private final List<LanDiscovery.Session> lanSessions=Collections.synchronizedList(new ArrayList<>());
+ private final List<Future<?>> lanTasks=Collections.synchronizedList(new ArrayList<>());
  private String arrivingVia; private Runnable deferredRoute;
  private List<String> catalog(String address){
   JSONObject record=GatewayChannels.record(prefs,address);
@@ -168,17 +172,22 @@ public final class MainActivity extends Activity implements SharedPreferences.On
  private void paintAddresses(String address){
   LinearLayout list=addressLists.get(address);if(list==null)return;
   List<String> urls=addresses(address);JSONObject record=GatewayChannels.record(prefs,address);
-  if(urls.equals(list.getTag())){
+  boolean searching=lanSearching.contains(address);
+  Object tag=Arrays.asList(urls,searching);
+  if(tag.equals(list.getTag())){
    for(int i=0;i<urls.size();i++){boolean ok=record!=null&&times(record).getOrDefault(urls.get(i),-1L)>=0;TextView dot=(TextView)((LinearLayout)list.getChildAt(i)).getChildAt(0);dot.setText(ok?"●":"○");dot.setTextColor(ok?(ui.dark?0xff73cda6:0xff23815b):mutedColor());}
    return;
   }
-  list.setTag(urls);list.removeAllViews();
+  list.setTag(tag);list.removeAllViews();
   for(String url:urls){
    boolean online=record!=null&&times(record).getOrDefault(url,-1L)>=0;
    LinearLayout line=new LinearLayout(ui.context);TextView dot=text(online?"●":"○",14);
    dot.setTextColor(online?(ui.dark?0xff73cda6:0xff23815b):mutedColor());line.addView(dot);
    TextView value=text(url,13);value.setPadding(dp(7),0,0,0);value.setTextColor(mutedColor());line.addView(value);list.addView(line);
    if(record==null)homeStates.put(address,dot);
+  }
+  if(searching){
+   TextView hint=text(L("正在局域网搜索此电脑…"),13);hint.setPadding(0,dp(4),0,0);hint.setTextColor(mutedColor());list.addView(hint);
   }
  }
  private int inspectionGeneration=-1;
@@ -207,7 +216,65 @@ public final class MainActivity extends Activity implements SharedPreferences.On
   }catch(Exception ignored){}});
  }
  private final List<Future<?>> channelJobs=new ArrayList<>();
- private void cancelChannelJobs(){inspectionGeneration=-1;for(Future<?> job:channelJobs)job.cancel(true);channelJobs.clear();}
+ private void cancelLanDiscovery(){
+  lanSearching.clear();
+  synchronized(lanSessions){for(LanDiscovery.Session session:lanSessions)session.cancel();lanSessions.clear();}
+  synchronized(lanTasks){for(Future<?> task:lanTasks)task.cancel(true);lanTasks.clear();}
+ }
+ private boolean canAutoLanSearch(String deviceId){
+  if(deviceId==null||deviceId.isEmpty())return false;
+  long now=android.os.SystemClock.elapsedRealtime();
+  Long prev=lastLanSearchMs.get(deviceId);
+  if(prev!=null&&now-prev<12000)return false;
+  lastLanSearchMs.put(deviceId,now);return true;
+ }
+ private void discoverAndAdoptLan(String address,JSONObject d,java.util.function.BooleanSupplier current,
+                                  java.util.function.BiConsumer<String,JSONObject> onAdopted,Runnable onDone){
+  String id=d==null?"":d.optString("deviceId");
+  DeviceBinding.Credential primary=id.isEmpty()?null:DeviceBinding.load(this,GatewayChannels.vault(id));
+  if(!onWifi()||primary==null){onDone.run();return;}
+  LanDiscovery.Session session=LanDiscovery.Session.start(this,id,LanDiscovery.candidatePorts(catalog(address)),3500L);
+  lanSessions.add(session);
+  lanTasks.removeIf(Future::isDone);
+  lanTasks.add(probes.submit(()->{
+   long deadline=System.nanoTime()+5_000_000_000L;
+   boolean adopted=false;
+   try{
+    while(!session.isStopped()&&!Thread.currentThread().isInterrupted()&&current.getAsBoolean()){
+     long remainingMs=(deadline-System.nanoTime())/1_000_000L;
+     if(remainingMs<=0)break;
+     String candidate=session.candidates.poll(remainingMs,TimeUnit.MILLISECONDS);
+     if(candidate==null||LanDiscovery.DONE.equals(candidate))break;
+     long began=System.nanoTime();
+     try{
+      JSONObject next=GatewayChannels.adoptLan(d,candidate,primary);
+      if(next==null)continue;
+      long elapsed=Math.max(1L,(System.nanoTime()-began)/1_000_000L);
+      adopted=true;
+      session.cancel();
+      runOnUiThread(()->{
+       if(!current.getAsBoolean()){onDone.run();return;}
+       String active=activeChannel(address);
+       JSONObject liveRecord=GatewayChannels.record(prefs,active);
+       DeviceBinding.Credential live=DeviceBinding.load(this,GatewayChannels.vault(id));
+       if(!saved().contains(active)||liveRecord==null||!id.equals(liveRecord.optString("deviceId"))||live==null||!live.token.equals(primary.token)||!d.optString("anchor").equals(liveRecord.optString("anchor"))){onDone.run();return;}
+       prefs.edit().putString("channels:"+active,next.toString()).apply();
+       times(next).put(candidate,elapsed);
+       MonitorService.bindingsChanged();
+       onAdopted.accept(candidate,next);
+      });
+      break;
+     }catch(Exception ignored){}
+    }
+   }catch(InterruptedException ignored){
+   }finally{
+    session.cancel();
+    lanSessions.remove(session);
+    if(!adopted)runOnUiThread(()->{if(current.getAsBoolean())onDone.run();});
+   }
+  }));
+ }
+ private void cancelChannelJobs(){inspectionGeneration=-1;cancelLanDiscovery();for(Future<?> job:channelJobs)job.cancel(true);channelJobs.clear();}
  private interface ChannelSample { void accept(String url,long millis,boolean select); }
  private void sweep(String address,JSONObject d,List<String> targets,java.util.function.BooleanSupplier current,ChannelSample sample,Runnable exhausted){
   sweep(address,d,targets,current,sample,exhausted,()->{});
@@ -294,7 +361,15 @@ public final class MainActivity extends Activity implements SharedPreferences.On
    if(inspect||!select)return;
    if(url.equals(address)&&pageReady)web.evaluateJavascript("window.BridgeChannelLink?.check()",null);
    if(!url.equals(address))moveChannel(address,d,url,requested,false,current,failure);
-  },()->{if(notifyFailure)channelUnavailable();else if(forced!=null)android.widget.Toast.makeText(this,L("信道暂不可达"),android.widget.Toast.LENGTH_SHORT).show();},()->{
+  },()->{
+   if(failure&&forced==null&&!inspect&&onWifi()&&canAutoLanSearch(d.optString("deviceId"))){
+    discoverAndAdoptLan(address,d,current,(nextOrigin,nextDescriptor)->moveChannel(address,nextDescriptor,nextOrigin,requested,false,current,true),
+     ()->{if(notifyFailure)channelUnavailable();});
+   }else{
+    if(notifyFailure)channelUnavailable();
+    else if(forced!=null)android.widget.Toast.makeText(this,L("信道暂不可达"),android.widget.Toast.LENGTH_SHORT).show();
+   }
+  },()->{
    if(inspect&&inspectionGeneration==screen){inspectionGeneration=-1;if(web!=null)web.evaluateJavascript("window.dispatchEvent(new Event('bridge-channel-sample'))",null);}
   });
   return true;
@@ -305,17 +380,27 @@ public final class MainActivity extends Activity implements SharedPreferences.On
   clear();header(true);origin=address;status.setVisibility(View.VISIBLE);final int screen=generation;
   bar.removeAllViews();bar.setVisibility(View.VISIBLE);bar.addView(icon("ic_menu_monitor",L("返回电脑列表"),this::home),new LinearLayout.LayoutParams(dp(48),dp(48)));bar.addView(text(L("连接电脑"),18),new LinearLayout.LayoutParams(0,-2,1));ImageButton menu=icon("ic_more",L("电脑与聊天选项"),()->{});menu.setOnClickListener(v->gatewayMenu(v));bar.addView(menu,new LinearLayout.LayoutParams(dp(48),dp(48)));
   List<String> targets=addresses(address);Map<String,Long> progress=new HashMap<>();
+  boolean[] searchingLan={false};
   status.setVisibility(View.GONE);LinearLayout panel=ui.column();panel.setGravity(Gravity.CENTER_VERTICAL);panel.setPadding(dp(24),0,dp(24),0);
   entryProgress=panel;root.addView(panel,new LinearLayout.LayoutParams(-1,0,1));TextView title=text(L("正在连接 · ")+computerName(address),20);panel.addView(title);
   LinearLayout rows=ui.column();rows.setPadding(0,dp(12),0,0);panel.addView(rows);
   Runnable render=()->{rows.removeAllViews();for(String url:targets){
    LinearLayout line=new LinearLayout(ui.context);TextView host=text(url,14);line.addView(host,new LinearLayout.LayoutParams(0,-2,1));
    Long ms=progress.get(url);TextView sample=text(ms==null?L("连接中…"):ms<0?"○":ms+" ms",14);sample.setPadding(dp(10),0,0,0);line.addView(sample);line.setPadding(0,dp(5),0,dp(5));rows.addView(line);
-  }};
+  }
+  if(searchingLan[0]){TextView hint=text(L("正在局域网搜索此电脑…"),14);hint.setTextColor(mutedColor());hint.setPadding(0,dp(6),0,0);rows.addView(hint);}};
   render.run();
   java.util.function.BooleanSupplier current=()->generation==screen&&resumed&&web==null&&origin.equals(address);
   sweep(address,d,targets,current,(url,ms,select)->{progress.put(url,ms);render.run();if(select){if(url.equals(address))connect(address+suffix);else moveChannel(address,d,url,address+suffix,true,current,false);}},
-    ()->{offlinePages.list(address,true,current,()->{if(targets.contains(address))connect(address+suffix);else message(L("信道暂不可达"));});});
+    ()->{
+     if(onWifi()){
+      searchingLan[0]=true;render.run();
+      discoverAndAdoptLan(address,d,current,(nextOrigin,nextDescriptor)->moveChannel(address,nextDescriptor,nextOrigin,address+suffix,true,current,false),
+       ()->{searchingLan[0]=false;render.run();offlinePages.list(address,true,current,()->{if(targets.contains(address))connect(address+suffix);else message(L("信道暂不可达"));});});
+     }else{
+      offlinePages.list(address,true,current,()->{if(targets.contains(address))connect(address+suffix);else message(L("信道暂不可达"));});
+     }
+    });
  }
  private final Map<String,String> channelCookieOwners=new HashMap<>();
  private void moveChannel(String address,JSONObject d,String next,String requested,boolean opening,java.util.function.BooleanSupplier current,boolean failure){
@@ -692,13 +777,20 @@ public final class MainActivity extends Activity implements SharedPreferences.On
    connectionDeadline=null;showConnectionError(url,true);
   };homeHandler.postDelayed(connectionDeadline,30000);
  }
- void clear(){offlinePages.close();offlineBridge.detach();hideConnectionError();navigationFailed=false;routeTraffic.clear();if(uu!=null)uu.scope="";uuAvailability="checking";hideEntryProgress();pageReady=false;rollbackPeer();for(WebView peer:new ArrayList<>(peerViews))closePeer(peer);cancelChannelJobs();dismissGatewayMenu();cancelConnectionDeadline();if(connectionTask!=null){connectionTask.cancel(true);connectionTask=null;}if(preparingUpdate!=null){preparingUpdate.cancel();preparingUpdate=null;}pendingStorage=null;if(routeDiscovery!=null){routeDiscovery.cancel();routeDiscovery=null;}if(files!=null){files.onReceiveValue(null);files=null;fileView=null;}stopComputerChecks();homeStates.clear();addressLists.clear();computerTitles.clear();arrivingVia=null;deferredRoute=null;homeNotifications.clear();resetExitGesture();generation++;if(web!=null){web.stopLoading();web.destroy();web=null;}systemBars.update(pageColor(),pageColor());while(root.getChildCount()>2)root.removeViewAt(2);}
+ void clear(){offlinePages.close();offlineBridge.detach();hideConnectionError();navigationFailed=false;routeTraffic.clear();if(uu!=null)uu.scope="";uuAvailability="checking";hideEntryProgress();pageReady=false;rollbackPeer();for(WebView peer:new ArrayList<>(peerViews))closePeer(peer);cancelChannelJobs();dismissGatewayMenu();cancelConnectionDeadline();if(connectionTask!=null){connectionTask.cancel(true);connectionTask=null;}if(preparingUpdate!=null){preparingUpdate.cancel();preparingUpdate=null;}pendingStorage=null;if(routeDiscovery!=null){routeDiscovery.cancel();routeDiscovery=null;}if(files!=null){files.onReceiveValue(null);files=null;fileView=null;}stopComputerChecks();homeStates.clear();addressLists.clear();computerTitles.clear();arrivingVia=null;deferredRoute=null;homeNotifications.clear();resetExitGesture();generation++;
+  if(web!=null){
+   WebView previous=web;web=null;
+   if(previous.getParent() instanceof ViewGroup)((ViewGroup)previous.getParent()).removeView(previous);
+   previous.stopLoading();previous.destroy();
+  }
+  systemBars.update(pageColor(),pageColor());while(root.getChildCount()>2)root.removeViewAt(2);
+ }
  void home(){clear();header(false);status.setVisibility(View.GONE);ScrollView scroll=new ScrollView(ui.context);scroll.setFillViewport(true);LinearLayout content=column();content.setPadding(dp(20),dp(16),dp(20),dp(24));scroll.addView(content);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
   ImageView icon=new ImageView(ui.context);icon.setImageResource(getResources().getIdentifier("ic_computer","drawable",getPackageName()));icon.setColorFilter(textColor());icon.setScaleType(ImageView.ScaleType.FIT_CENTER);LinearLayout.LayoutParams ip=new LinearLayout.LayoutParams(dp(64),dp(58));ip.gravity=Gravity.CENTER;ip.bottomMargin=dp(24);content.addView(icon,ip);
   TextView headline=text(L("电脑上的工作，\n带在身边。"),30);headline.setTypeface(null,android.graphics.Typeface.BOLD);headline.setGravity(Gravity.CENTER);add(headline,content,10);
   TextView intro=text(L("继续聊天、查看结果，让电脑替你运行。"),15);intro.setTextColor(mutedColor());intro.setGravity(Gravity.CENTER);add(intro,content,26);
   LinearLayout connection=card();Button scan=button(L("扫码连接电脑"),this::scan);scan.setTextColor(surfaceColor());scan.setBackground(background(textColor(),16));add(scan,connection,8);add(button(L("输入网关地址"),this::manualAddress),connection,8);add(button("DSH Mobile",()->manualDsh()),connection,0);add(connection,content,24);
-  LinearLayout sectionRow=new LinearLayout(ui.context);sectionRow.setGravity(Gravity.CENTER_VERTICAL);TextView section=text(L("我的电脑"),19);section.setTypeface(null,android.graphics.Typeface.BOLD);sectionRow.addView(section,new LinearLayout.LayoutParams(0,-2,1));sectionRow.addView(button(L("刷新状态"),()->{checkComputers();MonitorService.refresh();}));add(sectionRow,content,12);
+  LinearLayout sectionRow=new LinearLayout(ui.context);sectionRow.setGravity(Gravity.CENTER_VERTICAL);TextView section=text(L("我的电脑"),19);section.setTypeface(null,android.graphics.Typeface.BOLD);sectionRow.addView(section,new LinearLayout.LayoutParams(0,-2,1));sectionRow.addView(button(L("刷新状态"),()->{lastLanSearchMs.clear();checkComputers();MonitorService.refresh();}));add(sectionRow,content,12);
   if(saved().isEmpty()&&DshMobileStore.ids(this).isEmpty()){LinearLayout empty=card();add(text(L("还没有连接的电脑"),17),empty,6);TextView hint=text(L("在电脑网关中展开“扫码登录”，然后用上方按钮扫描。"),14);hint.setTextColor(mutedColor());add(hint,empty,0);add(empty,content,18);}
   for(String entry:recentComputers()){
    if(entry.startsWith("dsh:")){add(dshComputer(entry.substring(4)),content,12);continue;}
@@ -744,11 +836,19 @@ public final class MainActivity extends Activity implements SharedPreferences.On
    }
   }
  }
- void stopComputerChecks(){probeGeneration++;homeHandler.removeCallbacks(homeRefresh);for(GatewayProbe probe:homeProbes)probe.cancel();homeProbes.clear();for(Future<?> task:probeTasks)task.cancel(true);probeTasks.clear();}
+ void stopComputerChecks(){probeGeneration++;homeHandler.removeCallbacks(homeRefresh);cancelLanDiscovery();for(GatewayProbe probe:homeProbes)probe.cancel();homeProbes.clear();for(Future<?> task:probeTasks)task.cancel(true);probeTasks.clear();}
  void checkComputers(){
   stopComputerChecks();if(!resumed||web!=null||addressLists.isEmpty())return;final int ticket=probeGeneration;
-  for(String address:addressLists.keySet()){JSONObject d=GatewayChannels.record(prefs,address);if(d!=null)
-   sweep(address,d,addresses(address),()->ticket==probeGeneration&&web==null&&resumed,(url,ms,select)->paintAddresses(address),()->{});}
+  for(String address:addressLists.keySet()){paintAddresses(address);JSONObject d=GatewayChannels.record(prefs,address);if(d!=null)
+   sweep(address,d,addresses(address),()->ticket==probeGeneration&&web==null&&resumed,(url,ms,select)->paintAddresses(address),()->{
+    if(onWifi()&&canAutoLanSearch(d.optString("deviceId"))){
+     lanSearching.add(address);paintAddresses(address);
+     discoverAndAdoptLan(address,d,()->ticket==probeGeneration&&web==null&&resumed,(nextOrigin,nextDescriptor)->{
+      lanSearching.remove(address);String active=activeChannel(address);paintAddresses(active);
+      TextView title=computerTitles.get(active);if(title!=null)title.setText(computerName(active));
+     },()->{lanSearching.remove(address);paintAddresses(address);});
+    }
+   });}
   for(Map.Entry<String,TextView> entry:homeStates.entrySet()){
    entry.getValue().setText("○");entry.getValue().setTextColor(mutedColor());GatewayProbe probe=new GatewayProbe();homeProbes.add(probe);
    probeTasks.add(probes.submit(()->{boolean online=probe.check(entry.getKey());runOnUiThread(()->{if(ticket!=probeGeneration||!resumed||web!=null)return;TextView label=entry.getValue();label.setText(online?"●":"○");label.setTextColor(online?(ui.dark?0xff73cda6:0xff23815b):mutedColor());});}));
@@ -1207,6 +1307,23 @@ public final class MainActivity extends Activity implements SharedPreferences.On
  @Override protected void onPause(){stopWatchingChannels();dismissGatewayMenu();if(routeDiscovery!=null){routeDiscovery.cancel();routeDiscovery=null;}routeAttempted=false;ComputerNotifications.onChange=null;resumed=false;offlinePages.pause();offlineBridge.foreground(false);stopComputerChecks();resetExitGesture();MonitorService.setVisible(false);if(web!=null)web.onPause();CookieManager.getInstance().flush();super.onPause();}
  void resetExitGesture(){homeBackAt=0;if(exitToast!=null){exitToast.cancel();exitToast=null;}}
  @Override public void onBackPressed(){handleBack();}
- void handleBack(){if(offlinePages.back())return;if(gatewayPopup!=null){dismissGatewayMenu();return;}if(entryProgress!=null&&web==null){home();return;}if(web==null){long now=SystemClock.elapsedRealtime();if(homeBackAt!=0&&now-homeBackAt<=2000){resetExitGesture();finishAndRemoveTask();}else{homeBackAt=now;if(exitToast!=null)exitToast.cancel();exitToast=Toast.makeText(this,L("再按一次返回退出 App"),Toast.LENGTH_SHORT);exitToast.show();}return;}resetExitGesture();if(!GatewayURL.sameOrigin(web.getUrl(),pageOrigin)){home();return;}final int ticket=generation;web.evaluateJavascript("(()=>{const dialog=document.querySelector('dialog[open]');if(dialog){if(dialog.dispatchEvent(new Event('cancel',{cancelable:true})))dialog.close();return true;}if(typeof window.BridgeNavigation?.back==='function')return window.BridgeNavigation.back();if(window.BridgeWorkbench?.back())return true;if(document.getElementById('app')?.classList.contains('chat-open')){document.getElementById('back')?.click();return true;}return false;})()",result->{if(ticket==generation&&!"true".equals(result))home();});}
+ void handleBack(){
+  if(offlinePages.back())return;
+  if(gatewayPopup!=null){dismissGatewayMenu();return;}
+  if(connectionError!=null||(entryProgress!=null&&web==null)){home();return;}
+  if(web==null){
+   long now=SystemClock.elapsedRealtime();
+   if(homeBackAt!=0&&now-homeBackAt<=2000){resetExitGesture();finishAndRemoveTask();}
+   else{
+    homeBackAt=now;if(exitToast!=null)exitToast.cancel();
+    exitToast=Toast.makeText(this,L("再按一次返回退出 App"),Toast.LENGTH_SHORT);exitToast.show();
+   }
+   return;
+  }
+  resetExitGesture();
+  if(!GatewayURL.sameOrigin(web.getUrl(),pageOrigin)){home();return;}
+  final int ticket=generation;
+  web.evaluateJavascript("(()=>{const open='dialog[open]',dialogs=document.querySelectorAll(open);const dialog=dialogs.length>1?(document.activeElement?.closest(open)||document.elementFromPoint(innerWidth/2,innerHeight/2)?.closest(open)||dialogs[dialogs.length-1]):dialogs[0];if(dialog){if(dialog.dispatchEvent(new Event('cancel',{cancelable:true})))dialog.close();return true;}if(typeof window.BridgeNavigation?.back==='function')return window.BridgeNavigation.back();if(window.BridgeWorkbench?.back())return true;if(document.getElementById('app')?.classList.contains('chat-open')){document.getElementById('back')?.click();return true;}return false;})()",result->{if(ticket==generation&&!"true".equals(result))home();});
+ }
  @Override public void onDestroy(){prefs.unregisterOnSharedPreferenceChangeListener(this);if(settingsPage!=null)settingsPage.dismiss();if(downloadTask!=null&&(updateSession==null||downloadTask.state!=ArtifactDownload.State.COMPLETE))downloadTask.cancel();downloads.shutdownNow();displayStorage.shutdown();clear();offlineBridge.destroy();probes.shutdownNow();worker.shutdownNow();if(monitor!=null)getApplicationContext().unbindService(monitor);super.onDestroy();}
 }

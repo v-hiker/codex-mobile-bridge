@@ -4,10 +4,11 @@ const {spawn} = require('node:child_process');
 const {createInterface} = require('node:readline');
 const path = require('node:path');
 const {readFileSync}=require('node:fs');
+const python = process.platform === 'win32' ? 'python' : 'python3';
 
 test('phone selection retains choices through a space warning and resumes verified missing content', async ({page, context}, info) => {
   const root = path.resolve(__dirname, '../..');
-  const server = spawn('python3', ['-B', 'tests/browser/session-transfer-http-fixture.py', '--provider', 'codex'], {cwd: root});
+  const server = spawn(python, ['-B', 'tests/browser/session-transfer-http-fixture.py', '--provider', 'codex'], {cwd: root});
   let stderr = '';
   server.stderr.on('data', chunk => { stderr += chunk; });
   const lines = createInterface({input: server.stdout});
@@ -188,7 +189,7 @@ test('complete transferred history remains readable offline with every intermedi
 
 
 for(const savedPreview of [false,true,'migrating'])test('versioned Android native port: '+(savedPreview==='migrating'?'legacy conversion becomes readable before connection':savedPreview?'local first screen precedes the network':'hung archive never blocks online content'),async({page,context},info)=>{
- const root=path.resolve(__dirname,'../..'),server=spawn('python3',['-B','tests/browser/session-transfer-http-fixture.py','--provider','codex'],{cwd:root});
+ const root=path.resolve(__dirname,'../..'),server=spawn(python,['-B','tests/browser/session-transfer-http-fixture.py','--provider','codex'],{cwd:root});
  const lines=createInterface({input:server.stdout});
  try{
   const origin=await new Promise((resolve,reject)=>{lines.once('line',resolve);server.once('error',reject);server.once('exit',code=>reject(Error('fixture exited '+code)));});
@@ -284,7 +285,7 @@ test('uploaded attachment captions follow the resolved body link on initial rend
 });
 
 for(const blocked of ['read','write'])test('browser shows fresh chat while persistent cache '+blocked+' is stalled',async({page,context})=>{
- const root=path.resolve(__dirname,'../..'),server=spawn('python3',['-B','tests/browser/session-transfer-http-fixture.py','--provider','codex'],{cwd:root});
+ const root=path.resolve(__dirname,'../..'),server=spawn(python,['-B','tests/browser/session-transfer-http-fixture.py','--provider','codex'],{cwd:root});
  const lines=createInterface({input:server.stdout});
  try{
   const origin=await new Promise((resolve,reject)=>{lines.once('line',resolve);server.once('error',reject);server.once('exit',code=>reject(Error('fixture exited '+code)));});

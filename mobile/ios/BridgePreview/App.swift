@@ -753,9 +753,11 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     private func paintAddresses(_ address:String) {
         guard let list=addressLists[address] else{return}
         let id=channelRecord(address)?["deviceId"] as? String ?? "", urls=addresses(address)
-        if list.arrangedSubviews.map({$0.accessibilityIdentifier ?? ""})==urls {
+        let searching = lanSearching.contains(address)
+        let expectedIds = urls + (searching ? ["__lan_searching__"] : [])
+        if list.arrangedSubviews.map({$0.accessibilityIdentifier ?? ""})==expectedIds {
             for line in list.arrangedSubviews {
-                guard let url=line.accessibilityIdentifier,let dot=(line as? UIStackView)?.arrangedSubviews.first as? UILabel else{continue}
+                guard let url=line.accessibilityIdentifier, url != "__lan_searching__", let dot=(line as? UIStackView)?.arrangedSubviews.first as? UILabel else{continue}
                 let ok=(routeTimes[id]?[url] ?? -1)>=0;dot.text=ok ? "●":"○";dot.textColor=ok ? .systemGreen:.secondaryLabel
             }
             return
@@ -767,6 +769,9 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             dot.setContentHuggingPriority(.required,for:.horizontal)
             let line=UIStackView(arrangedSubviews:[dot,label(url,size:13,secondary:true)]);line.accessibilityIdentifier=url;line.axis = .horizontal;line.spacing=7;list.addArrangedSubview(line)
             if id.isEmpty {computerStates[address]=dot}
+        }
+        if searching {
+            let hint=label(MobileStrings.text("正在局域网搜索此电脑…"),size:13,secondary:true);hint.accessibilityIdentifier="__lan_searching__";list.addArrangedSubview(hint)
         }
     }
     private var inspectionGeneration:Int?
@@ -800,7 +805,50 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         }
     }
     private var channelJobs=[UUID:Task<Void,Never>]()
-    private func cancelChannelJobs(){inspectionGeneration=nil;channelJobs.values.forEach{$0.cancel()};channelJobs.removeAll()}
+    private var lanSearching = Set<String>()
+    private var lanTasks = [UUID: Task<Void, Never>]()
+    private var lastLanSearch = [String: TimeInterval]()
+    private func cancelLanDiscovery() {
+        lanSearching.removeAll()
+        lanTasks.values.forEach { $0.cancel() }
+        lanTasks.removeAll()
+    }
+    private func canAutoLanSearch(_ deviceId: String) -> Bool {
+        guard !deviceId.isEmpty else { return false }
+        let now = ProcessInfo.processInfo.systemUptime
+        if let prev = lastLanSearch[deviceId], now - prev < 12 { return false }
+        lastLanSearch[deviceId] = now
+        return true
+    }
+    private func discoverAndAdoptLan(_ address: String, _ d: [String: Any], current: @escaping () -> Bool,
+                                     onAdopted: @escaping (String, [String: Any]) -> Void, onDone: @escaping () -> Void) {
+        guard channelWiFi, let id = d["deviceId"] as? String, !id.isEmpty,
+              let primary = DeviceBinding.load(GatewayChannels.vault(id)) else { onDone(); return }
+        let job = UUID()
+        lanTasks[job] = Task { @MainActor in
+            defer { lanTasks.removeValue(forKey: job) }
+            var adopted = false
+            for await candidate in LanDiscovery.discover(deviceId: id, savedEndpoints: catalog(address), timeout: 3.5) {
+                if Task.isCancelled || !current() { break }
+                let began = ProcessInfo.processInfo.systemUptime
+                guard let next = await GatewayChannels.adoptLan(d, candidate: candidate, name: primary.name, root: primary.token) else { continue }
+                let elapsed = max(1, Int((ProcessInfo.processInfo.systemUptime - began) * 1000))
+                guard !Task.isCancelled, current() else { break }
+                let active = activeChannel(address)
+                guard saved.contains(active), let liveRecord = channelRecord(active),
+                      liveRecord["deviceId"] as? String == id,
+                      DeviceBinding.load(GatewayChannels.vault(id))?.token == primary.token,
+                      liveRecord["anchor"] as? String == d["anchor"] as? String else { break }
+                adopted = true
+                defaults.set(next, forKey: "channels:" + active)
+                routeTimes[id, default: [:]][candidate] = elapsed
+                onAdopted(candidate, next)
+                break
+            }
+            if !adopted, !Task.isCancelled, current() { onDone() }
+        }
+    }
+    private func cancelChannelJobs(){inspectionGeneration=nil;cancelLanDiscovery();channelJobs.values.forEach{$0.cancel()};channelJobs.removeAll()}
     private func sweep(_ address:String,_ d:[String:Any],targets:[String],current:@escaping ()->Bool,
                        sample:@escaping (String,Int?,Bool)->Void,exhausted:@escaping ()->Void,finished:@escaping ()->Void={}){
         guard let id=d["deviceId"] as? String,let root=DeviceBinding.load(GatewayChannels.vault(id)) else{exhausted();finished();return}
@@ -876,7 +924,18 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             guard !inspect,select else{return}
             if url==address,self.pageReady {view.evaluateJavaScript("window.BridgeChannelLink?.check()",completionHandler:nil)}
             if url != address,let requested=view.url ?? self.requestedRoute {self.moveChannel(address,d,to:url,requested:requested,view:view,failure:failure,current:current)}
-        },exhausted:{if notifyFailure{self.channelUnavailable()}else if forced != nil {self.routeNotice(MobileStrings.text("信道暂不可达"))}},finished:{
+        },exhausted:{
+            if failure, forced == nil, !inspect, self.channelWiFi, self.canAutoLanSearch(d["deviceId"] as? String ?? "") {
+                self.discoverAndAdoptLan(address, d, current: current, onAdopted: { nextOrigin, nextDescriptor in
+                    if let requested = view.url ?? self.requestedRoute {
+                        self.moveChannel(address, nextDescriptor, to: nextOrigin, requested: requested, view: view, failure: failure, current: current)
+                    }
+                }, onDone: {
+                    if notifyFailure { self.channelUnavailable() }
+                })
+            } else if notifyFailure { self.channelUnavailable() }
+            else if forced != nil { self.routeNotice(MobileStrings.text("信道暂不可达")) }
+        },finished:{
             if inspect,self.inspectionGeneration==screen {self.inspectionGeneration=nil;view.evaluateJavaScript("window.dispatchEvent(new Event('bridge-channel-sample'))",completionHandler:nil)}
         })
         return true
@@ -890,7 +949,8 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         var progress=[String:String]()
         subtitle.isHidden=true
         let container=UIView(),panel=column(),title=label(MobileStrings.text("正在连接 · ")+computerName(address),size:20,weight:.semibold)
-        let rows=column(spacing:8);panel.addArrangedSubview(title);panel.addArrangedSubview(rows)
+        let rows=column(spacing:8);let searchLabel=label(MobileStrings.text("正在局域网搜索此电脑…"),size:14,secondary:true);searchLabel.isHidden=true
+        panel.addArrangedSubview(title);panel.addArrangedSubview(rows);panel.addArrangedSubview(searchLabel)
         entryProgress=container;page.addArrangedSubview(container);container.addSubview(panel);panel.translatesAutoresizingMaskIntoConstraints=false
         NSLayoutConstraint.activate([panel.centerYAnchor.constraint(equalTo:container.centerYAnchor),panel.leadingAnchor.constraint(equalTo:container.leadingAnchor,constant:24),panel.trailingAnchor.constraint(equalTo:container.trailingAnchor,constant:-24)])
         var labels=[String:UILabel]()
@@ -911,7 +971,19 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             progress[next]=ms.map{"\($0) ms"} ?? "○";render()
             guard select else{return}
             if next==address{self.connect(url,address:address)}else{self.moveChannel(address,d,to:next,requested:url,view:nil,failure:false,current:current)}
-        },exhausted:{if targets.contains(address){self.connect(url,address:address)}else{self.routeNotice(MobileStrings.text("信道暂不可达"))}})
+        },exhausted:{
+            if self.channelWiFi {
+                searchLabel.isHidden = false
+                self.discoverAndAdoptLan(address, d, current: current, onAdopted: { nextOrigin, nextDescriptor in
+                    self.moveChannel(address, nextDescriptor, to: nextOrigin, requested: url, view: nil, failure: false, current: current)
+                }, onDone: {
+                    searchLabel.isHidden = true
+                    if targets.contains(address) { self.connect(url, address: address) }
+                    else { self.routeNotice(MobileStrings.text("信道暂不可达")) }
+                })
+            } else if targets.contains(address) { self.connect(url, address: address) }
+            else { self.routeNotice(MobileStrings.text("信道暂不可达")) }
+        })
     }
     @discardableResult
     private func moveChannel(_ address:String,_ d:[String:Any],to next:String,requested:URL,view:WKWebView?,failure:Bool,current:@escaping ()->Bool)->Task<Void,Never>?{
@@ -1331,7 +1403,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         let hint = label(MobileStrings.text("继续聊天、查看结果，让电脑替你运行。"), secondary: true); hint.textAlignment = .center; hero.addArrangedSubview(hint)
         hero.setCustomSpacing(24, after: visual); content.addArrangedSubview(hero)
         content.addArrangedSubview(card([button(MobileStrings.text("扫码连接电脑"), symbol: "qrcode.viewfinder", primary: true) { [weak self] in self?.scan() }, button(MobileStrings.text("输入网关地址"), symbol: "link") { [weak self] in self?.manualAddress() }, button("DSH Mobile", symbol: "link") { [weak self] in self?.manualDsh() }]))
-        let computersHeading = UIStackView(arrangedSubviews: [label(MobileStrings.text("我的电脑"), size: 19, weight: .semibold), button(MobileStrings.text("刷新状态"), symbol: "arrow.clockwise") { [weak self] in self?.checkComputers(); self?.sync() }])
+        let computersHeading = UIStackView(arrangedSubviews: [label(MobileStrings.text("我的电脑"), size: 19, weight: .semibold), button(MobileStrings.text("刷新状态"), symbol: "arrow.clockwise") { [weak self] in self?.lastLanSearch.removeAll(); self?.checkComputers(); self?.sync() }])
         computersHeading.axis = .horizontal; computersHeading.alignment = .center; computersHeading.spacing = 8; content.addArrangedSubview(computersHeading)
         if saved.isEmpty && DshMobileStore.ids.isEmpty {
             content.addArrangedSubview(card([label(MobileStrings.text("还没有连接的电脑"), size: 17, weight: .medium), label(MobileStrings.text("在电脑网关中展开“扫码登录”，然后用上方按钮扫描。"), secondary: true)]))
@@ -1420,6 +1492,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     }
     private func stopComputerChecks() {
         computerRevision += 1; computerTimer?.invalidate(); computerTimer = nil
+        cancelLanDiscovery()
         computerProbes.forEach { $0.cancel() }; computerProbes.removeAll()
     }
     private func checkComputers() {
@@ -1427,8 +1500,22 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         guard web == nil, UIApplication.shared.applicationState == .active, !addressLists.isEmpty else { return }
         let revision = computerRevision
         for address in addressLists.keys {
+            paintAddresses(address)
             if let d=channelRecord(address){
-                sweep(address,d,targets:addresses(address),current:{self.computerRevision==revision && self.web==nil},sample:{_,_,_ in self.paintAddresses(address)},exhausted:{})
+                sweep(address,d,targets:addresses(address),current:{self.computerRevision==revision && self.web==nil},sample:{_,_,_ in self.paintAddresses(address)},exhausted:{
+                    if self.channelWiFi, self.canAutoLanSearch(d["deviceId"] as? String ?? "") {
+                        self.lanSearching.insert(address); self.paintAddresses(address)
+                        self.discoverAndAdoptLan(address, d, current: { self.computerRevision == revision && self.web == nil }, onAdopted: { _, _ in
+                            self.lanSearching.remove(address)
+                            let active = self.activeChannel(address)
+                            self.paintAddresses(active)
+                            self.computerTitles[active]?.setTitle(self.computerName(active), for: .normal)
+                        }, onDone: {
+                            self.lanSearching.remove(address)
+                            self.paintAddresses(address)
+                        })
+                    }
+                })
             }
         }
         for (address, label) in computerStates {
@@ -3277,6 +3364,7 @@ enum MobileStrings {
         "测试通知未能创建，请检查系统通知设置。": "Could not schedule the test. Check system notification settings.",
         "未获得相机权限，请粘贴网关地址。": "Camera access denied. Paste the gateway address instead.",
         "检查中…": "Checking…", "在线": "Online", "暂不可达": "Unreachable",
+        "正在局域网搜索此电脑…": "Searching local network for this computer…",
         "取消扫码": "Cancel scan"
     ]
     static func text(_ value: String) -> String {

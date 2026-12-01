@@ -406,19 +406,28 @@ class DesktopSessionsView {
   async detail(generation){
     const sid=this.sid,provider=this.provider,revision=this.detailRevision;
     if(this.syncTimeline)return this.syncTimeline.sync.starting;
+    if(this.openingHistory)return this.openingHistory.promise;
     const active=()=>generation===this.generation&&revision===this.detailRevision&&provider===this.provider&&sid===this.sid&&this.isChatOpen&&!this.root.hidden;
     const legacyScope=this.historyCacheScope(),offline=window.OfflineChatReader?.enabled;
     const scope=window.BridgeChatSync?.scope(provider,'local',sid,legacyScope);
     const target=this.syncUnavailableRevision!==revision&&(offline||scope&&window.BridgeChatSyncCache?.supported())
       ?{scope,offline,legacyScope,provider,title:this.state?.title,url:this.path('sync',sid,provider),request:this.request,
         authorized:()=>active()&&legacyScope===this.historyCacheScope()}:null;
-    const initial=target&&window.BridgeChatSync.begin(target,active);
-    try{if(window.BridgeFeatures)await window.BridgeFeatures.load('chat');}catch(error){initial?.cancel();throw error;}
-    if(target&&active()){
-      if(this.syncTimeline){initial?.cancel();return this.syncTimeline.sync.starting;}
-      return this.startHistorySync(target,initial,active,generation,revision);
+    if(target){
+      const initial=window.BridgeChatSync.begin(target,active),opening=this.openingHistory={initial};
+      opening.promise=(async()=>{
+        try{
+          await window.BridgeFeatures?.load('chat');
+          if(this.openingHistory!==opening||!active())return;
+          this.openingHistory=null;
+          return this.startHistorySync(target,initial,active,generation,revision);
+        }finally{
+          if(this.openingHistory===opening){this.openingHistory=null;initial.cancel();}
+        }
+      })();
+      return opening.promise;
     }
-    initial?.cancel();
+    if(window.BridgeFeatures)await window.BridgeFeatures.load('chat');
     if(generation!==this.generation||provider!==this.provider||sid!==this.sid||revision!==this.detailRevision)return;
     if(!this.mermaidScope)this.resetMermaidScope();
     const task=this.sharedRead(provider,'detail',sid),current=()=>task.current()&&generation===this.generation&&provider===this.provider&&sid===this.sid&&revision===this.detailRevision;let value;
@@ -428,6 +437,7 @@ class DesktopSessionsView {
     }
   }
   stopSync(){
+    this.openingHistory?.initial.cancel();this.openingHistory=null;
     const timeline=this.syncTimeline;if(!timeline)return;
     this.syncTimeline=null;timeline.abort.abort();timeline.sync.dispose();
   }
@@ -818,8 +828,15 @@ class DesktopSessionsView {
   }
   renderMessages(messages){
     this.rememberReading();this.lastMessages=messages;const nodes=[],next=new Map();
+    const capabilities=this.state?.capabilities;
+    const contextStamp=JSON.stringify([BridgeI18n.language(),this.sessionFiles,capabilities?.fork,
+      capabilities?.editMessage,capabilities?.revert,this.freshDetail,this.syncTimeline?.cached]);
+    const sameContext=this.messageContextStamp===contextStamp;
     for(const [index,message] of messages.entries()){
-      const key=String(message.id??index),stamp=JSON.stringify([message,BridgeI18n.language(),this.sessionFiles,this.state?.capabilities?.fork,this.state?.capabilities?.editMessage,this.state?.capabilities?.revert,this.freshDetail,this.syncTimeline?.cached]);const prior=this.messageNodes.get(key);let node=prior?.stamp===stamp?prior.node:null;
+      // Prepending history renumbers projected rows without changing their content.
+      const {order,...content}=message;
+      const key=String(message.id??index),stamp=JSON.stringify(content),prior=this.messageNodes.get(key);
+      let node=sameContext&&prior?.stamp===stamp?prior.node:null;
       if(!node&&message.kind==='syncProcessPage')node=renderChatProcessPager(message,(...args)=>this.syncTimeline?.sync.processAction(...args));
       if(!node){const activity=chatActivityKind(message)==='reasoning'||message.role==='activity'||!!message.fileSummary;node=this.node(activity?'details':'article',activity?'activity timeline-row':'message timeline-row '+message.role);if(message.fileSummary){node.append(this.node('summary'));renderChatFileSummary(node,message);}else if(activity){const heading=this.node('summary');renderChatActivityLabel(heading,message);node.append(heading);const body=this.node('pre','activity-body');node.append(body);deferChatActivityBody(node,body,message.text||'');}
         else{const who=chatMessageHeading(message,this.clientStates?.find(client=>client.id===this.provider)?.name||this.provider);node.append(this.node('span','who',who));const body=this.node('div','message-body');body.__mermaidScope=this.mermaidScope;body.__mermaidIdentity=key;renderMarkdown(body,message.text||'',this.sessionFiles||[],file=>this.workbench.url(this.workbench.current,'download',file.path));node.append(body);
@@ -847,7 +864,7 @@ class DesktopSessionsView {
       };
       nodes.push(this.historyNewer);
     }
-    syncChatMessageNodes(this.messageList,nodes);this.restoreReading();
+    syncChatMessageNodes(this.messageList,nodes);this.messageContextStamp=contextStamp;this.restoreReading();
   }
   revert(message){
     const sid=this.sid,stepIndex=message?.revertStepIndex,messageId=message?.revertMessageId,scope=this.writeScope();

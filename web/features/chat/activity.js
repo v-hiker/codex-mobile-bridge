@@ -210,14 +210,24 @@ function chatShouldSlideHistory(count,following){
 }
 function captureChatScrollAnchor(viewport,container,accept=()=>true){
   const top=viewport.getBoundingClientRect().top;
-  let anchor=null;
-  for(const node of container.children){
-    if(node.hidden||node.dataset.key===undefined||node.classList?.contains('chat-turn-completion')||node.classList?.contains('chat-turn-outcome')||node.classList?.contains('chat-process-collapsed')||!accept(node))continue;
-    const rect=node.getBoundingClientRect();
-    anchor={key:node.dataset.key,offset:rect.top-top};
-    if(rect.bottom>top)break;
+  const rows=container.children;
+  const eligible=node=>!node.hidden&&node.dataset.key!==undefined&&
+    !node.classList?.contains('chat-turn-completion')&&!node.classList?.contains('chat-turn-outcome')&&
+    !node.classList?.contains('chat-process-collapsed')&&accept(node);
+  // Message rows follow document order. Folded rows and sticky controls have
+  // no usable position, so skip them before measuring a midpoint.
+  let first=0,last=rows.length-1,visible=null,above=null;
+  while(first<=last){
+    const middle=Math.floor((first+last)/2);
+    let index=middle;
+    while(index>=first&&!eligible(rows[index]))index--;
+    if(index<first){first=middle+1;continue;}
+    const node=rows[index],rect=node.getBoundingClientRect();
+    const anchor={key:node.dataset.key,offset:rect.top-top};
+    if(rect.bottom>top){visible=anchor;last=index-1;}
+    else{above=anchor;first=middle+1;}
   }
-  return anchor;
+  return visible||above;
 }
 function restoreChatScrollAnchor(viewport,node,anchor){
   if(!node||node.hidden||!anchor)return false;

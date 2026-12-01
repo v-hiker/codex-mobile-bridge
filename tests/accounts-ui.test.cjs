@@ -573,4 +573,25 @@ for(const desktop of [false,true])test(`${desktop?'desktop':'web'} native connec
  assert.equal(ui.root.children[0],ui.panel.desktopRuntime);assert.equal(ui.panel.desktopRuntime.parentNode,ui.root);
  assert.equal(ui.panel.desktopRuntime.hidden,false);assert.equal(ui.panel.tools.children.includes(ui.panel.desktopRuntime),false);
  assert.equal(ui.panel.tools.open,undefined);assert.equal(ui.panel.initializeRuntime.disabled,false);
+ assert.equal(ui.panel.killInitializeRuntime.disabled,false);
+});
+
+for(const desktop of [false,true])test(`${desktop?'desktop':'web'} offers explicit force-kill initialization with risk warning`,async()=>{
+ const ui=fixture(desktop);await ui.panel.refresh();
+ ui.panel.accept({...ui.value(),desktopRuntime:{supported:true,configured:false}});
+ assert.equal(ui.panel.killInitializeRuntime.disabled,false);
+ ui.confirm(false);await ui.panel.killInitializeRuntime.onclick();assert.equal(ui.requests.length,0);
+ ui.confirm(true);await ui.panel.killInitializeRuntime.onclick();
+ assert.match(ui.prompts[0],/高风险操作.*强制结束并重启 Codex/);
+ assert.deepEqual({...ui.requests[0]},{
+  action:'initializeDesktopRuntime',requestId:'11111111-1111-4111-8111-111111111111',
+  confirmed:true,tasksConfirmed:true,forceDesktop:true,forceConfirmed:true
+ });
+ ui.panel.accept({...ui.value(),desktopRuntime:{supported:true},switch:{phase:'stopping',operation:'desktopRuntime',forceDesktop:true}});
+ assert.match(ui.panel.status.textContent,/正在强制结束 Codex 桌面应用/);
+ assert.equal(ui.panel.killInitializeRuntime.disabled,true);
+ if(!desktop){
+  ui.panel.accept({...ui.value(),desktopRuntime:{supported:true},canManageDesktop:false,switch:{phase:'idle'}});
+  assert.equal(ui.panel.killInitializeRuntime.disabled,true);
+ }
 });

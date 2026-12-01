@@ -331,6 +331,7 @@ class TailscaleTests(unittest.TestCase):
                  patch.object(run, 'GatewayControl'), patch.object(run.signal, 'signal'), \
                  patch.object(run, 'GatewayServer', side_effect=[main, private]) as listeners, \
                  patch('bridge.features.network.discovery.ConnectionDiscovery') as discovery, \
+                 patch('bridge.features.network.lan_discovery.LanDiscoveryResponder'), \
                  patch('bridge.features.network.shared_relay.start', return_value=None), \
                  patch.object(tailscale, 'TailscaleTunnel') as tunnel:
                 run.main(connections=[ENTRY])

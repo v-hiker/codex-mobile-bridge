@@ -118,4 +118,42 @@ final class GatewayChannels {
   }
   return next.put("anchor",anchor);
  }
+ static List<String> verifiers(String root,String anchor,String renewal)throws Exception{
+  List<String> list=new ArrayList<>();
+  list.add(ConnectionDiscovery.hash(sign(root,"gateway-route-renew-v1")));
+  if("anchor".equals(renewal)&&anchor!=null&&!anchor.isEmpty()){
+   list.add(ConnectionDiscovery.hash("cmbroute1_"+sign(root,"gateway-route-v1\n"+anchor)));
+  }
+  return list;
+ }
+ static JSONObject adoptLan(JSONObject descriptor,String candidateOrigin,DeviceBinding.Credential root)throws Exception{
+  if(descriptor==null||root==null||!ConnectionDiscovery.isPrivateLanOrigin(candidateOrigin))return null;
+  String id=descriptor.getString("deviceId"),anchor=descriptor.getString("anchor");
+  try{
+   if(proves(id,candidateOrigin,token(root.token,anchor,candidateOrigin))){
+    return refresh(descriptor,candidateOrigin,root);
+   }
+  }catch(Exception ignored){}
+  for(String verifier:verifiers(root.token,anchor,descriptor.optString("renewal"))){
+   ConnectionDiscovery http=new ConnectionDiscovery();
+   try{
+    String clientNonce=UUID.randomUUID().toString().replace("-","")+UUID.randomUUID().toString().replace("-","");
+    String verifierId=ConnectionDiscovery.hash(verifier);
+    JSONObject challenge=http.readProbe(candidateOrigin+"/api/connection/lan-challenge?device="+id+"&id="+verifierId+"&challenge="+clientNonce);
+    String serverNonce=challenge.optString("nonce");
+    if(!id.equals(challenge.optString("deviceId"))||!serverNonce.matches("[a-f0-9]{64}"))continue;
+    String expected=sign(verifier,"lan-challenge-v1\n"+id+"\n"+candidateOrigin+"\n"+clientNonce+"\n"+serverNonce);
+    if(!java.security.MessageDigest.isEqual(expected.getBytes(StandardCharsets.UTF_8),challenge.optString("proof").getBytes(StandardCharsets.UTF_8)))continue;
+    String derived=token(root.token,anchor,candidateOrigin);
+    String digest=ConnectionDiscovery.hash(derived);
+    String adoptProof=sign(verifier,"lan-adopt-v1\n"+id+"\n"+candidateOrigin+"\n"+digest+"\n"+serverNonce);
+    JSONObject adopted=http.postPublic(candidateOrigin+"/api/connection/lan-adopt",
+     new JSONObject().put("deviceId",id).put("nonce",serverNonce).put("digest",digest).put("proof",adoptProof));
+    if(!adopted.optBoolean("adopted")||!id.equals(adopted.optString("deviceId")))continue;
+    return refresh(descriptor,candidateOrigin,root);
+   }catch(Exception ignored){
+   }finally{http.cancel();}
+  }
+  return null;
+ }
 }

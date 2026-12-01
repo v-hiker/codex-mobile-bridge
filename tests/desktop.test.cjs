@@ -1516,3 +1516,60 @@ test('phone access addresses collapse multiple adapters into one selector while 
  assert.equal(ui.nodes.get('addresses').children[1].children[0].children[0].children[1].textContent,'http://10.0.0.8:8787');
  assert.match(ui.nodes.get('addresses').children[1].children[0].children[0].children[0].textContent,/Ethernet/);
 });
+
+test('desktop phone entry selectors survive unrelated snapshots and address selection',async()=>{
+ const ui=await renderer('zh-CN',{platform:'win32'});
+ const addresses=ui.nodes.get('addresses'),transfer=ui.context.document.createElement('div');
+ ui.nodes.set('local-transfer-entries',transfer);
+ ui.value.runtime.running=true;
+ ui.value.urls=['http://127.0.0.1:8787','http://192.168.1.10:8787','https://remote.test/'];
+ await ui.poll();
+ const addressPicker=addresses.children[0],transferPicker=transfer.children[0];
+ const addressSelect=addressPicker.children[1],transferSelect=transferPicker.children[1];
+ const code=addresses.children[1].children[1];
+ ui.value.notificationStatus.lastSent=80;
+ await ui.poll();
+ assert.equal(addresses.children[0],addressPicker);
+ assert.equal(transfer.children[0],transferPicker);
+ assert.equal(addresses.children[1].children[1],code);
+ addressSelect.value=ui.value.urls[1];
+ addressSelect.onchange();
+ transferSelect.value=ui.value.urls[2];
+ transferSelect.onchange();
+ assert.equal(addresses.children[0],addressPicker);
+ assert.equal(transfer.children[0],transferPicker);
+ assert.equal(addresses.children[1].children[0].children[0].children[1].textContent,ui.value.urls[1]);
+ assert.match(ui.run('qrEntries.get("transfer:"+selectedTransferUrl).summary.textContent'),/remote\.test/);
+ ui.value.networkInterfaces=[{id:'wifi',name:'Wi-Fi',addresses:['192.168.1.10']}];
+ await ui.poll();
+ assert.match(addresses.children[0].children[1].options[1].textContent,/Wi-Fi/);
+ ui.value.runtime.instanceId='new gateway';
+ const oldCode=addresses.children[1].children[1];
+ await ui.poll();
+ assert.notEqual(addresses.children[1].children[1],oldCode);
+});
+
+test('desktop answer preview can be saved as the only changed notification setting',async()=>{
+ const ui=await renderer('zh-CN',{platform:'win32'});
+ const form=ui.nodes.get('settings'),preview=ui.nodes.get('include-answer');
+ Object.assign(preview,{id:'include-answer',type:'checkbox',validity:{valid:true}});
+ preview.closest=selector=>selector==='[data-panel]'?{dataset:{panel:'notifications'}}:null;
+ form.querySelectorAll=selector=>selector==='input,textarea,select'?[preview]:[];
+ ui.value.notifications.includeAnswer=false;
+ await ui.poll();
+ preview.checked=true;
+ form.onchange();
+ assert.equal(ui.nodes.get('save-bar').hidden,false);
+ ui.value.notificationStatus.lastSent=10;
+ await ui.poll();
+ assert.equal(preview.checked,true);
+ let submitted;
+ ui.api.save=async payload=>{
+   submitted=payload.notifications.includeAnswer;
+   ui.value.notifications.includeAnswer=submitted;
+   return structuredClone(ui.value);
+ };
+ await form.onsubmit({preventDefault(){}});
+ assert.equal(submitted,true);
+ assert.equal(ui.nodes.get('save-bar').hidden,true);
+});

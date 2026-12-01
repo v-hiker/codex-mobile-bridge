@@ -3,12 +3,15 @@ const test=require('node:test'),assert=require('node:assert/strict'),fs=require(
 const root=path.resolve(__dirname,'../..');
 const android=fs.readFileSync(path.join(root,'mobile/android/src/io/github/try2love/codexbridge/MainActivity.java'),'utf8');
 const scripts=[...android.matchAll(/evaluateJavascript\("((?:\\.|[^"\\])*)"/g)].map(match=>JSON.parse('"'+match[1]+'"'));
-const back=scripts.find(value=>value.includes("const dialog=document.querySelector('dialog[open]')"));
-function fixture({navigation,dialog,animateDialog=false,chatOpen=false,toolOpen=false}={}){
+const back=scripts.find(value=>value.includes("new Event('cancel',{cancelable:true})"));
+function fixture({navigation,dialog,extraDialog,focusedDialog,hitDialog,animateDialog=false,chatOpen=false,toolOpen=false}={}){
   const calls=[],window={BridgeWorkbench:{back(){calls.push('legacy-tool');return toolOpen;}}};
   if(navigation)window.BridgeNavigation=navigation(calls);
-  const document={querySelector:()=>dialog?{dispatchEvent(event){assert.equal(event.type,'cancel');assert.equal(event.cancelable,true);if(animateDialog){calls.push('animate-dialog');event.preventDefault();}return !event.defaultPrevented;},close(){calls.push('dialog');}}:null,getElementById:id=>id==='app'?{classList:{contains:()=>chatOpen}}:{click(){calls.push(id);}}};
-  return {calls,run:script=>vm.runInNewContext(script,{window,document,Event})};
+  const modal={dispatchEvent(event){assert.equal(event.type,'cancel');assert.equal(event.cancelable,true);if(animateDialog){calls.push('animate-dialog');event.preventDefault();}return !event.defaultPrevented;},close(){calls.push('dialog');}};
+  const open=[...(dialog?[modal]:[]),...(extraDialog?[extraDialog]:[])];
+  const document={activeElement:{closest:()=>focusedDialog},elementFromPoint:()=>({closest:()=>hitDialog}),
+    querySelector:()=>open[0],querySelectorAll:()=>open,getElementById:id=>id==='app'?{classList:{contains:()=>chatOpen}}:{click(){calls.push(id);}}};
+  return {calls,run:script=>vm.runInNewContext(script,{window,document,Event,innerWidth:390,innerHeight:844})};
 }
 test('native Android back consumes current provider panels and chat before leaving the computer',()=>{
   for(const provider of ['codex','claude','deepseek']){
@@ -28,6 +31,21 @@ test('a dialog closes before provider navigation and old gateways retain preview
 test('Android back lets an animated dialog finish its exit before removing its backdrop',()=>{
  const modal=fixture({dialog:true,animateDialog:true,navigation:()=>({back(){throw Error('dialog owns this back gesture');}})});
  assert.equal(modal.run(back),true);assert.deepEqual(modal.calls,['animate-dialog']);
+});
+test('Android back dismisses the foreground dialog before its parent or the chat',()=>{
+ for(const focus of [true,false]){
+  let closed=0;
+  const child={dispatchEvent:()=>true,close(){closed++;}};
+  const f=fixture({dialog:true,extraDialog:child,focusedDialog:focus?child:null,hitDialog:child});
+  assert.equal(f.run(back),true);
+  assert.equal(closed,1);assert.deepEqual(f.calls,[]);
+ }
+});
+test('Android connection errors return to the computer list without waiting for the WebView',()=>{
+ const handle=android.slice(android.indexOf(' void handleBack(){'),android.indexOf(' @Override public void onDestroy()'));
+ const nativeError=handle.indexOf('if(connectionError!=null');
+ assert.ok(nativeError>=0&&nativeError<handle.indexOf('web.evaluateJavascript('));
+ assert.match(handle.slice(nativeError,handle.indexOf('if(web==null)',nativeError)),/home\(\);return;/);
 });
 test('native account menu routes by current provider and falls back only for old gateways',()=>{
   const script=scripts.find(value=>value.includes('BridgeNavigation?.accounts'));

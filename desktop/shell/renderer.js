@@ -10,7 +10,7 @@ if($('quota-continue-enabled')){
   setInterval(()=>toggle.refresh(),10000);toggle.refresh();
 }
 let connectionDraft=[],savedConnections='[]',lanDraft=[],savedLan='[]';
-let selectedAddressUrl='',selectedTransferUrl='';
+let selectedAddressUrl='',selectedTransferUrl='',renderedAccessEntries='';
 let appearanceRevision=0,appearanceTheme='system';
 async function updateAppearance(theme){
   if(typeof api.appearance!=='function')return;
@@ -84,7 +84,7 @@ const gatewayFieldIds=new Set([
   'auth-mode','username','password','revoke-bound-devices','session-hours','origins','mobile-enabled','mobile-app-links',
   'security-enabled','address-enabled','address-name','pushplus-enabled','pushplus-token','clear-pushplus-token',
   'ntfy-enabled','ntfy-server','ntfy-topic','ntfy-token','clear-token','bark-enabled','bark-server','bark-key',
-  'clear-bark-key','click-base','include-title'
+  'clear-bark-key','click-base','include-title','include-answer'
 ]);
 function fields(){return [...$('settings').querySelectorAll('input,textarea,select')].filter(node=>gatewayFieldIds.has(node.id));}
 function fieldValue(node){return node.type==='checkbox'?node.checked:node.value;}
@@ -329,17 +329,22 @@ function renderAddressEntries(value,running){
     return;
   }
   if(!urls.includes(selectedAddressUrl))selectedAddressUrl=preferredEntryUrl(urls);
+  const card=document.createElement('div');
+  card.className='address';
   if(urls.length>1){
     container.append(buildEntrySelector('address-selector',urls,selectedAddressUrl,value,next=>{
       const previous=qrEntries.get(selectedAddressUrl);
       if(previous?.node.open){previous.node.open=false;clearPairing(previous);}
       selectedAddressUrl=next;
-      renderAddressEntries(snapshot,!!snapshot?.runtime.running);
-      window.BridgeSelects?.enhanceAll?.();
+      renderAddressCard(card,next,snapshot,running);
     }));
   }
-  const url=selectedAddressUrl,meta=addressMeta(url,value);
-  const card=document.createElement('div');card.className='address';
+  renderAddressCard(card,selectedAddressUrl,value,running);
+  container.append(card);
+}
+function renderAddressCard(card,url,value,running){
+  const meta=addressMeta(url,value);
+  card.replaceChildren();
   const head=document.createElement('div');head.className='address-head';
   const text=document.createElement('div'),label=document.createElement('small'),address=document.createElement('strong');
   label.textContent=meta.category+(running?'':t(' · 网关未启动'));
@@ -353,7 +358,6 @@ function renderAddressEntries(value,running){
   let loopback=false;
   try{loopback=isLoopbackHost(new URL(url).hostname);}catch{}
   if(!loopback)appendPairing(card,url,running);
-  container.append(card);
 }
 function renderTransferEntries(value,running){
   const transferEntries=$('local-transfer-entries');
@@ -362,18 +366,30 @@ function renderTransferEntries(value,running){
   const transferUrls=(value?.urls||[]).filter(url=>{try{return !isLoopbackHost(new URL(url).hostname);}catch{return true;}});
   if(!transferUrls.length){selectedTransferUrl='';transferEntries.textContent=t('开启局域网或外网访问后，可扫码传输。');return;}
   if(!transferUrls.includes(selectedTransferUrl))selectedTransferUrl=transferUrls.includes(selectedAddressUrl)?selectedAddressUrl:transferUrls[0];
+  const code=document.createElement('div');
   if(transferUrls.length>1){
     const picker=buildEntrySelector('transfer-address-selector',transferUrls,selectedTransferUrl,value,next=>{
       const previous=qrEntries.get('transfer:'+selectedTransferUrl);
       if(previous?.node.open){previous.node.open=false;clearPairing(previous);}
       selectedTransferUrl=next;
-      renderTransferEntries(snapshot,!!snapshot?.runtime.running);
-      window.BridgeSelects?.enhanceAll?.();
+      code.replaceChildren();
+      appendPairing(code,next,running,true);
     });
     picker.classList.add('transfer-picker');
     transferEntries.append(picker);
   }
-  appendPairing(transferEntries,selectedTransferUrl,running,true);
+  appendPairing(code,selectedTransferUrl,running,true);
+  transferEntries.append(code);
+}
+function renderAccessEntries(value,running){
+  const urls=value.urls||[];
+  const options=urls.map(url=>addressMeta(url,value).optionText);
+  const signature=JSON.stringify([value.dataDir,value.runtime.instanceId,running,BridgeI18n.language(),options]);
+  if(signature===renderedAccessEntries)return;
+  prunePairing(urls);
+  renderTransferEntries(value,running);
+  renderAddressEntries(value,running);
+  renderedAccessEntries=signature;
 }
 function render(value,watchRevision=watchPanel.revision){
   $('login-startup-setting').hidden=$('login-startup-hint').hidden=!value.loginStartup?.supported;
@@ -419,10 +435,7 @@ function render(value,watchRevision=watchPanel.revision){
   }
   $('notification-readiness').textContent=!notificationsEnabled?t('尚未开启手机通知：填写并保存后，先发送测试通知。'):!running?t('网关尚未启动：可以先测试通知接收，聊天提醒需要启动网关。'):!value.runtime.supportsNotifications?t('当前网关版本不支持聊天提醒，请在首页停止后重新启动网关，再刷新手机网页。'):t('网关已就绪：在手机聊天中点击“提醒”，勾选“开启聊天提醒”并保存。');
   $('data-dir').textContent=value.dataDir;
-  prunePairing(value.urls);
-  renderTransferEntries(value,running);
-  renderAddressEntries(value,running);
-  window.BridgeSelects?.enhanceAll?.();
+  renderAccessEntries(value,running);
   watchPanel.render(value,watchRevision);
   if(!dirty){
     const p=value.preferences,n=value.notifications;

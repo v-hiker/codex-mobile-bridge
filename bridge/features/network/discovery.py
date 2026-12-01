@@ -2,14 +2,22 @@
 import hashlib
 import hmac
 import re
+import secrets
 import socket
 import ipaddress
+import threading
+import time
 
 from urllib.parse import urlsplit
 
 from bridge.features.auth.auth import RouteToken
 
+from .interfaces import is_lan_origin, is_private_lan_ip
 from .shared_relay import read_config
+
+
+LAN_CHALLENGE_TTL = 30.0
+MAX_LAN_CHALLENGES = 128
 
 
 def mac(key, value):
@@ -17,9 +25,12 @@ def mac(key, value):
 
 
 class ConnectionDiscovery:
-    def __init__(self, directory, gateway, published=None):
+    def __init__(self, directory, gateway, published=None, clock=time.monotonic):
         self.directory, self.gateway = directory, gateway
         self.published = published or (lambda: sorted(tuple(gateway.origins)))
+        self._clock = clock
+        self._lan_lock = threading.Lock()
+        self._lan_challenges = {}
 
     def config(self):
         cfg = read_config(self.directory)
@@ -160,3 +171,82 @@ class ConnectionDiscovery:
                 if self.gateway.auth.valid(session) and hmac.compare_digest(hashlib.sha256(key.encode()).hexdigest(), identifier):
                     return {'deviceId': cfg['deviceId'], 'proof': mac(key, cfg['deviceId'] + '\n' + target + '\n' + challenge)}
         raise PermissionError('Binding expired or revoked')
+
+    def _prune_lan_challenges(self, now):
+        expired = [nonce for nonce, item in self._lan_challenges.items() if now > item[3]]
+        for nonce in expired:
+            del self._lan_challenges[nonce]
+
+    @staticmethod
+    def _session_verifiers(session):
+        for field in ('routeRenewal', 'routeLegacyRenewal'):
+            value = session.get(field)
+            if isinstance(value, str) and re.fullmatch(r'[a-f0-9]{64}', value):
+                yield value
+
+    def lan_challenge(self, device, verifier_id, challenge, target, client_ip):
+        """Prove gateway identity to a paired mobile client on a private LAN and issue a one-time nonce."""
+        if (not re.fullmatch(r'[a-f0-9]{64}', verifier_id or '')
+                or not re.fullmatch(r'[a-f0-9]{64}', challenge or '')):
+            raise ValueError('Invalid identity challenge')
+        if (device != self.gateway_id or not is_private_lan_ip(client_ip)
+                or not is_lan_origin(target) or target not in self.gateway.origins):
+            raise PermissionError('LAN discovery unavailable')
+        auth = self.gateway.auth
+        with auth.lock:
+            for key, session in auth.sessions.items():
+                if not auth.valid(session) or not session.get('trustedDevice'):
+                    continue
+                for verifier in self._session_verifiers(session):
+                    if hmac.compare_digest(hashlib.sha256(verifier.encode()).hexdigest(), verifier_id):
+                        now = self._clock()
+                        server_nonce = secrets.token_hex(32)
+                        with self._lan_lock:
+                            self._prune_lan_challenges(now)
+                            while len(self._lan_challenges) >= MAX_LAN_CHALLENGES:
+                                oldest = next(iter(self._lan_challenges))
+                                del self._lan_challenges[oldest]
+                            self._lan_challenges[server_nonce] = (key, verifier, target, now + LAN_CHALLENGE_TTL)
+                        proof = mac(verifier, '\n'.join(('lan-challenge-v1', device, target, challenge, server_nonce)))
+                        return {'deviceId': device, 'nonce': server_nonce, 'proof': proof}
+        raise PermissionError('Binding expired or revoked')
+
+    def lan_adopt(self, body, target, client_ip, origin_header, user_agent):
+        """Authorize only this single private LAN origin using a signed one-time challenge."""
+        if (not self.gateway.auth.mobile_client(user_agent or '')
+                or not is_private_lan_ip(client_ip)
+                or not is_lan_origin(target)
+                or target not in self.gateway.origins
+                or origin_header != target):
+            raise PermissionError('LAN adoption unavailable')
+        if not isinstance(body, dict) or body.get('deviceId') != self.gateway_id:
+            raise ValueError('无效的局域网信道绑定')
+        nonce = body.get('nonce')
+        digest = body.get('digest')
+        proof = body.get('proof')
+        if not all(isinstance(v, str) and re.fullmatch(r'[a-f0-9]{64}', v) for v in (nonce, digest, proof)):
+            raise ValueError('无效的局域网信道绑定')
+        now = self._clock()
+        with self._lan_lock:
+            self._prune_lan_challenges(now)
+            entry = self._lan_challenges.pop(nonce, None)
+        if not entry or now > entry[3] or entry[2] != target:
+            raise PermissionError('局域网验证已过期，请重试')
+        session_key, verifier, _, _ = entry
+        expected = mac(verifier, '\n'.join(('lan-adopt-v1', self.gateway_id, target, digest, nonce)))
+        if not hmac.compare_digest(expected, proof):
+            raise PermissionError('局域网信道验证失败')
+        auth = self.gateway.auth
+        with auth.lock:
+            session = auth.sessions.get(session_key)
+            if (not session or not auth.valid(session) or not session.get('trustedDevice')
+                    or verifier not in tuple(self._session_verifiers(session))):
+                raise PermissionError('Binding expired or revoked')
+            bindings = dict(session.get('routeBindings', {}))
+            if target in bindings and not hmac.compare_digest(bindings[target], digest):
+                raise PermissionError('信道绑定身份已变化')
+            bindings[target] = digest
+            if bindings != session.get('routeBindings', {}):
+                session['routeBindings'] = bindings
+                auth.persist()
+        return {'adopted': True, 'deviceId': self.gateway_id, 'origin': target}

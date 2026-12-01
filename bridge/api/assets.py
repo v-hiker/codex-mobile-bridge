@@ -109,19 +109,22 @@ for _url, (_name, _mime) in list(STATIC.items()):
     STATIC[_url] = (_sources if isinstance(_source, list) else _source, _mime)
 
 
-@lru_cache(maxsize=16)
+@lru_cache(maxsize=32)
 def _assembled(paths, signatures):
-    # Preserve declared CSS cascade order. Cache changes with source metadata,
-    # so serving a split stylesheet adds no repeated content reads or HTTP calls.
-    return b''.join(Path(path).read_bytes() for path in paths)
+    # Preserve manifest order for CSS and scripts. Reuse the bytes while all
+    # source identities and metadata match.
+    return b''.join(path.read_bytes() for path in paths)
 
 
 def asset_bytes(web_dir, public_path):
     sources, _ = STATIC[public_path]
     if isinstance(sources, str):
         return (Path(web_dir) / sources).read_bytes()
-    paths = tuple(str((Path(web_dir) / relative).resolve()) for relative in sources)
-    signatures = tuple((stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size) for stat in (Path(path).stat() for path in paths))
+    root = Path(web_dir).absolute()
+    paths = tuple(root / relative for relative in sources)
+    # stat follows links. Include the target identity so retargeted bundles expire too.
+    signatures = tuple((stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size)
+                       for stat in (path.stat() for path in paths))
     return _assembled(paths, signatures)
 
 
@@ -145,7 +148,7 @@ def _public_file(web_dir, public_path):
     return None
 
 
-def _versioned_url(web_dir, url, parent, seen):
+def _versioned_url(web_dir, url, parent, seen, versions):
     try:
         value = url.decode('ascii')
     except UnicodeDecodeError:
@@ -158,12 +161,17 @@ def _versioned_url(web_dir, url, parent, seen):
         path = '/vendor/katex/' + path
     if path in seen or path == '/':
         return url
-    if _public_file(web_dir, path) is None:
-        return url
-    digest = hashlib.sha256(served_asset_bytes(web_dir, path, seen)).hexdigest()
+    # A cyclic reference can render differently under a different parent chain.
+    key = (path, seen)
+    if key not in versions:
+        source = _public_file(web_dir, path)
+        if source is None:
+            return url
+        data = _rewrite_asset(web_dir, path, source, seen, versions)
+        versions[key] = hashlib.sha256(data).hexdigest()
     query = [(key, val) for key, values in parse_qs(parsed.query, keep_blank_values=True).items()
              for val in values if key != VERSION_KEY]
-    query.append((VERSION_KEY, digest))
+    query.append((VERSION_KEY, versions[key]))
     # Keep relative font URLs relative to the stylesheet URL.
     location = parsed.path if not parsed.path.startswith('/') else path
     return (location + '?' + urlencode(query) + (('#' + parsed.fragment) if parsed.fragment else '')).encode('ascii')
@@ -174,6 +182,10 @@ def served_asset_bytes(web_dir, public_path, seen=frozenset()):
     source = asset_bytes(web_dir, public_path) if public_path in STATIC else _public_file(web_dir, public_path)
     if source is None:
         raise KeyError(public_path)
+    return _rewrite_asset(web_dir, public_path, source, seen, {})
+
+
+def _rewrite_asset(web_dir, public_path, source, seen, versions):
     if public_path in seen:
         return source
     seen = seen | {public_path}
@@ -188,7 +200,7 @@ def served_asset_bytes(web_dir, public_path, seen=frozenset()):
     else:
         return source
     def replace(match):
-        updated = _versioned_url(web_dir, match['url'], public_path, seen)
+        updated = _versioned_url(web_dir, match['url'], public_path, seen, versions)
         if pattern is _CSS_URL:
             return b'url(' + match['quote'] + updated + match['quote'] + b')'
         return match['prefix'] + updated + match['suffix']

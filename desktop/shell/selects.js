@@ -191,6 +191,7 @@
       menu.style.bottom = 'auto';
       menu.style.top = Math.round(rect.bottom + gap) + 'px';
     }
+    return rect;
   }
 
   function syncAriaAttribute(trigger, name, value) {
@@ -254,7 +255,7 @@
         if (openState.signature !== sig) {
           openState.signature = sig;
           populateMenu(select, openState.menu);
-          positionMenu(trigger, openState.menu);
+          openState.anchor = positionMenu(trigger, openState.menu);
         }
       }
     }
@@ -314,7 +315,7 @@
     populateMenu(select, menu);
     const menuHost = state.trigger.closest('dialog[open]') || document.body;
     menuHost.append(menu);
-    positionMenu(state.trigger, menu);
+    const anchor = positionMenu(state.trigger, menu);
 
     state.wrap.classList.add('is-open');
     state.trigger.setAttribute('aria-expanded', 'true');
@@ -323,6 +324,7 @@
       wrap: state.wrap,
       trigger: state.trigger,
       menu,
+      anchor,
       signature: optionsSignature(select),
     };
 
@@ -480,10 +482,13 @@
   }, true);
 
   window.addEventListener('resize', () => {
-    if (openState) positionMenu(openState.trigger, openState.menu);
+    if (openState) openState.anchor = positionMenu(openState.trigger, openState.menu);
   });
   window.addEventListener('scroll', (e) => {
-    if (openState && !openState.menu.contains(e.target)) closeOpenMenu();
+    if (!openState || openState.menu.contains(e.target)) return;
+    // A scroll that brought the control into view can be delivered after the click.
+    const rect = openState.trigger.getBoundingClientRect();
+    if (rect.top !== openState.anchor.top || rect.left !== openState.anchor.left) closeOpenMenu();
   }, true);
 
   const observer = new MutationObserver((records) => {

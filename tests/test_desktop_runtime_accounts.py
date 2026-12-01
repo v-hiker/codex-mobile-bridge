@@ -734,6 +734,36 @@ class DesktopRuntimeAccountsTests(unittest.TestCase):
         self.app.start.assert_not_called()
         restore.assert_not_called()
 
+    def test_explicit_force_initialization_bypasses_idle_check_with_double_confirmation(self):
+        with patch('bridge.clients.lifecycle.force_stop_client') as force_stop:
+            self.manager.control({
+                **self.value,
+                'forceDesktop': True,
+                'forceConfirmed': True,
+            })
+            test_accounts.wait_for_account_worker(self)
+        self.assertEqual(self.manager.state['phase'], 'complete')
+        self.bridge.assert_desktop_idle.assert_not_called()
+        self.mocks['stop'].assert_not_called()
+        force_stop.assert_called_once()
+        self.assertEqual(force_stop.call_args.args[0]['id'], 'codex')
+        self.assertEqual(force_stop.call_args.kwargs['state'], self.running)
+        self.mocks['configure'].assert_called_once()
+        self.app.start.assert_called_once()
+
+    def test_invalid_force_initialization_payloads_are_rejected_without_stopping(self):
+        with patch('bridge.clients.lifecycle.force_stop_client') as force_stop:
+            for extra in (
+                {'forceDesktop': True},
+                {'forceConfirmed': True},
+                {'forceDesktop': 'yes', 'forceConfirmed': True},
+                {'forceDesktop': True, 'forceConfirmed': True, 'acknowledgeUnavailable': True},
+            ):
+                with self.subTest(extra=extra), self.assertRaises(ValueError):
+                    self.manager.control({**self.value, **extra})
+        force_stop.assert_not_called()
+        self.mocks['stop'].assert_not_called()
+
 
 if __name__ == '__main__':
     unittest.main()

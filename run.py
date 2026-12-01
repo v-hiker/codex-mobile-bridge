@@ -203,13 +203,17 @@ def main(connections=None, connection_secrets=None, *, defer_legacy_credentials=
     signal.signal(signal.SIGTERM, stop_signal)
     from bridge.features.network.discovery import ConnectionDiscovery
     from bridge.features.network.access import phone_urls
+    from bridge.features.network.lan_discovery import LanDiscoveryResponder
     discovery = ConnectionDiscovery(args.config.parent, server, lambda: phone_urls(
         {**preferences, 'port': args.port}, monitor.addresses(),
         tunnel.url if tunnel and tunnel.entry_stable() else ''))
     listener_manager.configure = lambda listener: setattr(listener, 'connection_discovery', discovery)
+    lan_discovery = LanDiscoveryResponder(discovery.gateway_id, args.port, enabled=bool(args.lan))
+    listener_manager.on_addresses_changed = lan_discovery.update_addresses
     try:
         monitor.scan(initial=True)
     except Exception:
+        lan_discovery.close()
         monitor.close()
         raise
     print("Codex App 手机网关已启动", flush=True)
@@ -303,6 +307,7 @@ def main(connections=None, connection_secrets=None, *, defer_legacy_credentials=
             listener.connection_discovery = discovery
         notifications.start()
         address_notifications.start()
+        lan_discovery.start()
         monitor.start()
         bridge.accounts.monitor.start()
         control.start(server.shutdown, server.pairing.control, server.instance_id, server.auth, bridge.account.control, server.notifications.control, bridge.accounts_control, server.harness.control, server.desktop_sessions.control, bridge.cli_access_control, network_adaptation=adaptation.control)
@@ -321,6 +326,7 @@ def main(connections=None, connection_secrets=None, *, defer_legacy_credentials=
         server.harness.close()
         server.desktop_sessions.close()
         address_notifications.close()
+        lan_discovery.close()
         monitor.close()
         bridge.accounts.monitor.close()
         notifications.close()

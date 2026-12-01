@@ -25,6 +25,7 @@ F50000000000000000000001 = {isa = PBXBuildFile; fileRef = F500000000000000000000
 E00000000000000000000021 /* mobile-offline.js in Resources */ = {isa = PBXBuildFile; fileRef = E00000000000000000000020; };
 E00000000000000000000009 /* mobile-system-bars.js in Resources */ = {isa = PBXBuildFile; fileRef = E00000000000000000000008; };
 F30000000000000000000001 = {isa = PBXBuildFile; fileRef = F30000000000000000000002; };
+FA8800000000000000000002 /* LanDiscovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA8800000000000000000001 /* LanDiscovery.swift */; };
 E00000000000000000000002 /* WebScripts.swift in Sources */ = {isa = PBXBuildFile; fileRef = E00000000000000000000001; };
 FA7200000000000000000002 /* OfflineArchive.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA7200000000000000000001; };
 FA7100000000000000000002 /* DisplayStorage.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA7100000000000000000001; };
@@ -71,6 +72,7 @@ F50000000000000000000000 = {isa = PBXFileReference; lastKnownFileType = sourceco
 E00000000000000000000020 /* mobile-offline.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = ../shared/web/mobile-offline.js; sourceTree = SOURCE_ROOT; };
 E00000000000000000000008 /* mobile-system-bars.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = ../shared/web/mobile-system-bars.js; sourceTree = SOURCE_ROOT; };
 F30000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionDiscovery.swift; sourceTree = "<group>"; };
+FA8800000000000000000001 /* LanDiscovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LanDiscovery.swift; sourceTree = "<group>"; };
 E00000000000000000000001 /* WebScripts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebScripts.swift; sourceTree = "<group>"; };
 FA7200000000000000000001 /* OfflineArchive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OfflineArchive.swift; sourceTree = "<group>"; };
 FA7100000000000000000001 /* DisplayStorage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DisplayStorage.swift; sourceTree = "<group>"; };
@@ -150,7 +152,7 @@ D00000000000000000000001,
 C00000000000000000000001,
 B00000000000000000000001,B00000000000000000000002,
 				A00000000000000000000021 /* GatewayURL.swift */,
-F30000000000000000000002, F40000000000000000000001, F40000000000000000000002,
+F30000000000000000000002, FA8800000000000000000001 /* LanDiscovery.swift */, F40000000000000000000001, F40000000000000000000002,
 				A00000000000000000000022 /* Info.plist */,
 				A00000000000000000000044 /* AppIcon83x83@2x.png */,
 				A00000000000000000000043 /* AppIcon76x76@2x.png */,
@@ -278,7 +280,7 @@ D00000000000000000000002,
 C00000000000000000000002,
 B0000000000000000000000A,B0000000000000000000000B,
 				A00000000000000000000031 /* GatewayURL.swift in Sources */,
-F30000000000000000000001, F4000000000000000000000A,
+F30000000000000000000001, FA8800000000000000000002 /* LanDiscovery.swift in Sources */, F4000000000000000000000A,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

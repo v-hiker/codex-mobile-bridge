@@ -4412,7 +4412,19 @@ const en={
 "待发消息编辑失败":"Could not save the edited outbox message.",
 "仍有附件需要联网后上传。草稿已保留。":"Some attachments still need to upload when connected. Your draft is still here.",
 "文件尚未上传，请重新选择后上传。":"This file was not uploaded. Select it again to upload.",
-"特殊工作模式需联网发送。草稿已保留。":"Special work modes require a connection to send. Your draft is still here."
+"特殊工作模式需联网发送。草稿已保留。":"Special work modes require a connection to send. Your draft is still here.",
+"强制结束并重新初始化…":"Force quit and reinitialize…",
+"直接结束当前 Codex 进程并重启接入。可能中断正在运行的任务或丢失未保存内容；远程或无法正常退出时使用。":"Terminate the running Codex desktop process immediately and restart to reconnect. Active tasks may be interrupted and unsaved edits lost; use when remote or normal quit fails.",
+"高风险操作：强制结束并重启 Codex":"High-risk action: Force quit and restart Codex",
+"这会立即强制终止电脑上正在运行的 Codex 桌面进程（不经过正常退出菜单），并重新启动以建立网关连接。":"This immediately terminates the running Codex desktop process on the computer without using its normal Quit menu, then restarts it to reconnect.",
+"正在运行中的对话任务会被直接中断":"Running chat tasks will be interrupted immediately",
+"未保存的编辑内容或草稿可能丢失":"Unsaved edits or drafts may be lost",
+"远程或锁屏时也可执行；账号和已保存的历史聊天记录会保留":"Works remotely or when the screen is locked; accounts and saved chat history are preserved",
+"确认强制结束并重启 Codex":"Confirm force quit & restart Codex",
+"正在强制结束并初始化 Codex 连接":"Force stopping and initializing the Codex connection",
+"正在强制结束 Codex 桌面应用":"Force stopping Codex Desktop",
+"高风险操作：强制结束并重启 Codex。这会立即强制终止电脑上正在运行的 Codex 桌面进程，正在运行的任务会被中断且未保存内容可能丢失。是否确认继续？":"High-risk action: Force quit and restart Codex. This immediately terminates the running Codex desktop process; running tasks will be interrupted and unsaved content may be lost. Continue?",
+"后台自动准备不允许强制结束桌面应用":"Automatic background preparation cannot force quit the desktop app"
 };
 let lang='zh';
 try{lang=localStorage.getItem('bridge-language')==='en'?'en':'zh';}catch{}

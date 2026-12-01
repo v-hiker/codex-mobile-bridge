@@ -21,6 +21,29 @@ function fixture(){
 }
 const page=(epoch,key,role='assistant',more=true)=>({epoch,rows:[{key,role}],before:epoch+'.'+key,hasMore:more});
 const tick=()=>new Promise(r=>setImmediate(r));
+test('locating a reading position measures logarithmically many rows in a long chat',()=>{
+ const ctx=vm.createContext({});
+ vm.runInContext(fs.readFileSync('web/features/chat/activity.js','utf8'),ctx);
+ const count=4096,height=24;
+ let top=0,measurements=0;
+ const viewport={getBoundingClientRect:()=>({top})};
+ const children=Array.from({length:count},(_,index)=>({
+   dataset:{key:String(index)},hidden:false,classList:new Set(),
+   getBoundingClientRect(){measurements++;return {top:index*height,bottom:(index+1)*height};}
+ }));
+ for(const row of children)row.classList.contains=row.classList.has;
+ const capture=accept=>ctx.captureChatScrollAnchor(viewport,{children},accept);
+ top=(count-4)*height+5;
+ assert.deepEqual({...capture()},{key:String(count-4),offset:-5});
+ assert.ok(measurements<=13,'history near the bottom needs no more than thirteen row measurements');
+ children[count-4].classList.add('chat-process-collapsed');
+ children[count-3].hidden=true;
+ children[count-2].classList.add('chat-turn-completion');
+ top=(count-4)*height;
+ assert.deepEqual({...capture()},{key:String(count-1),offset:3*height});
+ assert.deepEqual({...capture(node=>node!==children[count-1])},{key:String(count-5),offset:-height});
+ assert.equal(capture(()=>false),null);
+});
 function scrollFixture(){
  let resize;
  const listeners=new Map(),requests=[],viewport={scrollTop:3000,scrollHeight:10000,clientHeight:600,getBoundingClientRect:()=>({top:100}),closest:()=>null,
@@ -103,7 +126,7 @@ test('temporary pages never persist while fresh empty history replaces the old p
 
 test('showLogin clears persistent history even before the timeline feature has loaded',()=>{
  const source=fs.readFileSync('web/shell/app.js','utf8'),entry=source.slice(source.indexOf('function showLogin('),source.indexOf('\nasync function start('));let forgotten=0,replaced='',contextState='previous';
- const context=vm.createContext({window:{BridgeSharedRelay:true,BridgeChatHistoryCache:{forget(){forgotten++;}}},sessionPins:{suspend(){}},renderCodexContext:value=>{contextState=value;},clearQuoteComposer(){},clearCodexProvisionalDrafts(){},claudeCliAccessPanel:null,draftGateway:'old',codexDraftScope:'old',codexActiveAccountId:'old',$:()=>({}),location:{replace:value=>replaced=value}});
+ const context=vm.createContext({window:{BridgeSharedRelay:true,BridgeChatHistoryCache:{forget(){forgotten++;}}},cancelPendingChatOpen(){},sessionPins:{suspend(){}},renderCodexContext:value=>{contextState=value;},clearQuoteComposer(){},clearCodexProvisionalDrafts(){},claudeCliAccessPanel:null,draftGateway:'old',codexDraftScope:'old',codexActiveAccountId:'old',$:()=>({}),location:{replace:value=>replaced=value}});
  vm.runInContext("'use strict';"+entry,context);assert.equal(vm.runInContext('typeof ChatTimeline',context),'undefined');vm.runInContext('showLogin()',context);
  assert.equal(forgotten,1);assert.equal(contextState,null);assert.equal(replaced,'/relay/');
 });

@@ -66,7 +66,7 @@ class ChatTimelineSync {
     this.needsRefill=true;this.hasMore=false;this.before=null;
     this.paint({history:true});this.host.syncNotice?.();this.wake?.();
   }
-  async read(mode,params={},source='manual',signal){
+  async read(mode,params={},source='manual',signal=this.abort.signal){
     const revision=this.clearRevision;
     let page;
     try{page=await window.BridgeChatSync.read(this.target,mode,params,source,()=>this.active()&&revision===this.clearRevision,signal);}

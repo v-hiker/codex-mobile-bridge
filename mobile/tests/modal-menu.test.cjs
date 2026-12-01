@@ -6,13 +6,18 @@ const source=fs.readFileSync(path.join(root,'mobile/shared/web/mobile-ui.js'),'u
 function fixture(initialDialogs=[],frame=false){
   const prompts=[],observers=[],windowEvents={},documentEvents={};
   const dialogs=[...initialDialogs];
+  let documentQueries=0;
   const app={hidden:false};
   const document={
     hidden:false,
     styleSheets:[{href:'https://gateway.test/style.css',cssRules:[],insertRule(){}}],
     documentElement:{classList:{contains:()=>false,add(){},toggle(){}}},
     getElementById:id=>id==='app'?app:null,
-    querySelector:selector=>selector==='dialog[open]'?dialogs.find(dialog=>dialog.open)||null:null,
+    querySelector:selector=>{
+      if(selector!=='dialog[open]')return null;
+      documentQueries++;
+      return dialogs.find(dialog=>dialog.open)||null;
+    },
     addEventListener:(name,listener)=>{documentEvents[name]=listener;}
   };
   const window={
@@ -28,15 +33,17 @@ function fixture(initialDialogs=[],frame=false){
   vm.runInNewContext(source,{URL,location:{origin:'https://gateway.test',host:'gateway.test'},document,window,MutationObserver});
   const modalObserver=observers.find(observer=>observer.target===document.documentElement);
   assert.ok(modalObserver,'shared script observes the document for modal changes');
-  const changed=()=>modalObserver.callback();
-  return {prompts,dialogs,document,windowEvents,documentEvents,changed};
+  const changed=(records=dialogs.map(target=>({type:'attributes',target})))=>modalObserver.callback(records);
+  return {prompts,dialogs,document,windowEvents,documentEvents,changed,get documentQueries(){return documentQueries;}};
 }
+
+function dialog(open=true){return {localName:'dialog',open,isConnected:true};}
 
 test('native menu follows any open dialog through long scrolling, nesting, and close',()=>{
   const f=fixture();
   assert.deepEqual(f.prompts.map(call=>call.value),['closed']);
   assert.equal(f.prompts[0].name,'codexbridge-modal:__BRIDGE_CLIPBOARD_TOKEN__');
-  const webhook={open:true},other={open:true};
+  const webhook=dialog(),other=dialog();
   f.dialogs.push(webhook);f.changed();
   assert.deepEqual(f.prompts.map(call=>call.value),['closed','open']);
   for(let index=0;index<100;index++)f.changed();
@@ -45,14 +52,14 @@ test('native menu follows any open dialog through long scrolling, nesting, and c
   assert.equal(f.prompts.length,2,'menu stays hidden while another modal remains');
   other.open=false;f.changed();
   assert.deepEqual(f.prompts.map(call=>call.value),['closed','open','closed']);
-  const late={open:true};f.dialogs.push(late);f.changed();
+  const late=dialog();f.dialogs.push(late);f.changed();
   assert.equal(f.prompts.at(-1).value,'open','new dialogs are covered without a dialog ID list');
   late.open=false;f.changed();
   assert.equal(f.prompts.at(-1).value,'closed');
 });
 
 test('foreground return resends the current modal state to both native shells',()=>{
-  const f=fixture(),modal={open:true};f.dialogs.push(modal);f.changed();
+  const f=fixture(),modal=dialog();f.dialogs.push(modal);f.changed();
   f.windowEvents.focus();
   assert.equal(f.prompts.at(-1).value,'open');
   f.document.hidden=true;f.documentEvents.visibilitychange();
@@ -62,7 +69,24 @@ test('foreground return resends the current modal state to both native shells',(
   modal.open=false;f.changed();assert.equal(f.prompts.at(-1).value,'closed');
 });
 test('an already open modal is reported on initial injection',()=>{
-  const f=fixture([{open:true}]);assert.deepEqual(f.prompts.map(call=>call.value),['open']);
+  const f=fixture([dialog()]);assert.deepEqual(f.prompts.map(call=>call.value),['open']);
+});
+
+test('streamed message edits skip whole-document modal queries and detached dialogs release the native menu',()=>{
+  const f=fixture(),baseline=f.documentQueries;
+  const stream=[{type:'childList',addedNodes:[{nodeType:3},{nodeType:1,localName:'span',firstElementChild:null}]}];
+  for(let i=0;i<100;i++)f.changed(stream);
+  assert.equal(f.documentQueries,baseline);
+  const modal=dialog();f.dialogs.push(modal);
+  const container={nodeType:1,localName:'section',firstElementChild:modal,querySelector:()=>modal};
+  f.changed([{type:'childList',addedNodes:[container]}]);
+  assert.equal(f.prompts.at(-1).value,'open');
+  const openQueries=f.documentQueries;
+  for(let i=0;i<100;i++)f.changed(stream);
+  assert.equal(f.documentQueries,openQueries);
+  modal.isConnected=false;f.dialogs.pop();
+  f.changed([{type:'childList',addedNodes:[],removedNodes:[container]}]);
+  assert.equal(f.prompts.at(-1).value,'closed');
 });
 
 test('both mobile apps forward only supported theme preferences from the main frame',()=>{

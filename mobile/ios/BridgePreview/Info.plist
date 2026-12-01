@@ -58,6 +58,10 @@
 	<string>扫描电脑网关登录二维码。</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>连接同一网络中的电脑网关，继续你的聊天。</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_codexbridge._tcp</string>
+	</array>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>

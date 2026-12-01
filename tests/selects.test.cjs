@@ -792,6 +792,24 @@ test('open dialog hosts the listbox and keeps focus when choosing or dismissing 
   assert.equal(h.body.querySelector('[role="listbox"]'), null);
 });
 
+test('a pending scroll leaves the menu open until its control actually moves', () => {
+  const h = createHarness();
+  const select = h.document.createElement('select');
+  select.append(h.document.createElement('option'));
+  h.body.append(select);
+  h.loadSelects();
+
+  const trigger = h.body.querySelector('.cmb-select-trigger');
+  trigger.click();
+  h.body.dispatchEvent(new h.Event('scroll'));
+  assert.equal(trigger.getAttribute('aria-expanded'), 'true');
+
+  const before = trigger.getBoundingClientRect();
+  trigger.getBoundingClientRect = () => ({...before, top: before.top - 5, bottom: before.bottom - 5});
+  h.body.dispatchEvent(new h.Event('scroll'));
+  assert.equal(trigger.getAttribute('aria-expanded'), 'false');
+});
+
 test('appearance trigger keeps its field title and current value accessible beside the decorative SVG', () => {
   const h = createHarness();
   const title = h.document.createElement('span');

@@ -21,6 +21,7 @@ async function chatSyncSaved(cache,scope,mode,params,source,legacyScope){
   return chatSyncWithin(lookup);
 }
 async function readChatSync(target,mode,params={},source='manual',active=chatSyncForeground,signal){
+  if(signal?.aborted)return null;
   const reader=window.OfflineChatReader;
   if(reader?.enabled){
     if(source!=='manual'||mode==='watch'||signal?.aborted||!active()||target.authorized?.()===false)return null;
@@ -39,18 +40,19 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
     ?await chatSyncSaved(cache,target.scope,mode,params,source,target.legacyScope):null;
   if(saved?.known)known=Object.assign(saved.known,{network:true,revision:known.revision,body:known.body});
   const cached=mode==='body'&&target.scope?(independent?saved?.body||known?.body:await cache?.read(target.scope,mode,params)):null;
-  if(!active()||target.authorized&&!target.authorized())return null;
+  if(signal?.aborted||!active()||target.authorized&&!target.authorized())return null;
   if(mode==='body'&&cached?.version===params.version&&cached.offset===params.offset&&Array.isArray(cached.files)){
     const page=independent?cache.onlinePage(target.scope,mode,params,cached,known):cached;
     return page?.discarded?null:page;
   }
   const fetchPage=async known=>{
     let scan='',restarted=false;
-    while(active()&&(!target.authorized||target.authorized())){
+    while(!signal?.aborted&&active()&&(!target.authorized||target.authorized())){
       const query=new URLSearchParams({mode,...params});
       for(const [key,value] of known||[])query.append(key,value);
       if(scan)query.set('scan',scan);
-      const value=await target.request(target.url+(target.url.includes('?')?'&':'?')+query,undefined,undefined,target.authorized);
+      const value=await target.request(target.url+(target.url.includes('?')?'&':'?')+query,undefined,signal,target.authorized);
+      if(signal?.aborted)return null;
       if(!value?.pending)return value;
       if(value.scanReset&&!restarted){scan='';restarted=true;continue;}
       if(!value.scan||value.scan===scan)throw Error(BridgeI18n.t('读取失败，点击重试'));
@@ -119,7 +121,8 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
 }
 function beginSelectedChatSync(target,active){
   const token=target.focusToken=Symbol();
-  let removedTurns,cancelled=false;
+  const controller=new AbortController();
+  let removedTurns;
   const cleared=event=>{
     const affected=event.detail?.turnsByScope?.[target.scope];
     if(affected?.length)removedTurns=affected;
@@ -127,8 +130,8 @@ function beginSelectedChatSync(target,active){
   if(target.scope)window.addEventListener('bridge-cache-cleared',cleared);
   const close=()=>{if(target.scope)window.removeEventListener('bridge-cache-cleared',cleared);};
   window.BridgeSyncPrefetch?.focus(target.scope,token);
-  const valid=()=>!cancelled&&!removedTurns&&(!target.authorized||target.authorized());
-  const promise=readChatSync(target,'recent',{},'manual',()=>valid()&&active()&&chatSyncForeground())
+  const valid=()=>!controller.signal.aborted&&!removedTurns&&(!target.authorized||target.authorized());
+  const promise=readChatSync(target,'recent',{},'manual',()=>valid()&&active()&&chatSyncForeground(),controller.signal)
     .then(page=>({page}),error=>({error}));
   const cache=window.BridgeChatSyncCache,epoch=cache?.epoch,generation=cache?.generation;
   // An already authorized tab can read its local preview while loading the renderer.
@@ -139,7 +142,7 @@ function beginSelectedChatSync(target,active){
   return {
     promise,preview,mayPreview,close,get removedTurns(){return removedTurns;},
     valid,
-    cancel(){cancelled=true;close();window.BridgeSyncPrefetch?.settled(target.scope,token);}
+    cancel(){controller.abort();close();window.BridgeSyncPrefetch?.settled(target.scope,token);}
   };
 }
 window.BridgeChatSync={foreground:chatSyncForeground,scope:chatSyncScope,read:readChatSync,begin:beginSelectedChatSync,

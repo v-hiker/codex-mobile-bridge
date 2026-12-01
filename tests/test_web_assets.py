@@ -59,6 +59,24 @@ class WebAssetTests(unittest.TestCase):
         with patch.dict(assets.STATIC, {'/icon.png': ('icon.png', 'image/png')}):
             self.assertEqual(assets.served_asset_bytes(self.web, '/icon.png'), payload)
 
+    def test_repeated_icon_references_read_one_copy_per_homepage(self):
+        icon = self.web / 'icon.png'
+        icon.write_bytes(b'first')
+        (self.web / 'index.html').write_bytes(
+            b'<img src="/icon.png" data-icon-light="/icon.png"><a href="/icon.png?theme=light">')
+        routes = {'/': ('index.html', 'text/html'), '/icon.png': ('icon.png', 'image/png')}
+        original_read = Path.read_bytes
+        with patch.dict(assets.STATIC, routes), patch.object(
+                Path, 'read_bytes', autospec=True, side_effect=original_read) as reads:
+            for content in (b'first', b'other'):
+                icon.write_bytes(content)
+                reads.reset_mock()
+                html = assets.served_asset_bytes(self.web, '/')
+                self.assertEqual(html.count(hashlib.sha256(content).hexdigest().encode()), 3)
+                self.assertIn(b'?theme=light&v=', html)
+                self.assertEqual([call.args[0] for call in reads.call_args_list],
+                                 [self.web / 'index.html', icon])
+
     def test_theme_icon_attributes_and_both_manifests_use_content_versions(self):
         routes = {'/': ('index.html', 'text/html; charset=utf-8')}
         for name, data in [('icon-ui.png', b'light'), ('icon-ui-dark.png', b'dark')]:

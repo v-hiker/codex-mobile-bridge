@@ -767,6 +767,32 @@ test('message management keeps native Codex items visible and read only as the q
   expect(await page.evaluate(()=>({writes:__nativeQueueFixture.writes,timer:messageManagement.panel.nativeTimer}))).toEqual({writes:0,timer:null});
 });
 
+test('switching or leaving a Codex chat cancels its first read while the renderer loads', async ({page}) => {
+  await ready(page);
+  const result=await page.evaluate(async()=>{
+    const ids=[crypto.randomUUID(),crypto.randomUUID()],reads=[];
+    let release;
+    const assets=new Promise(resolve=>{release=resolve;});
+    window.BridgeFeatures.load=()=>assets;
+    window.BridgeChatSyncCache.supported=()=>true;
+    window.BridgeChatSync.scope=()=>'fixture';
+    window.BridgeChatSync.begin=()=>{
+      const read=new AbortController();
+      reads.push(read);
+      return {cancel:()=>read.abort()};
+    };
+    $('login').hidden=true;$('app').hidden=false;
+    listRows=ids.map(id=>({id,host:'local',cwd:'/fixture',title:id}));
+    const first=openChat(ids[0]),second=openChat(ids[1]);
+    const switched=reads.map(read=>read.signal.aborted);
+    $('back').click();
+    const left=reads.map(read=>read.signal.aborted);
+    release();await Promise.all([first,second]);
+    return {switched,left,onList:!$('app').classList.contains('chat-open'),mounted:!!chatTimeline};
+  });
+  expect(result).toEqual({switched:[true,false],left:[true,true],onList:true,mounted:false});
+});
+
 test('Codex chat header uses the same host title when history is still unnamed', async ({page}) => {
   await ready(page);await page.evaluate(()=>BridgeFeatures.load('chat'));
   const titles=await page.evaluate(async()=>{
@@ -1201,13 +1227,20 @@ test('Antigravity desktop management configures existing models and approvals pe
  await page.route('**/web/**',route=>{const filename=new URL(route.request().url()).pathname;try{return route.fulfill({body:readFileSync(path.resolve(root,'.'+filename)),contentType:filename.endsWith('.js')?'text/javascript':filename.endsWith('.css')?'text/css':'image/png'});}catch{return route.abort();}});
  await page.goto('/desktop/index.html');await page.locator('[data-client-id="antigravity"] button').filter({hasText:/^管理$/}).click();
  const panel=page.locator('[data-antigravity-management]');await expect(panel.locator(':scope > [role=status]')).toContainText('本机历史可用 · 原生服务未连接');
- await expect(panel.getByRole('button',{name:'应用模型',exact:true})).toBeDisabled();await panel.getByLabel('会话来源',{exact:true}).selectOption('cli');await expect(panel.getByLabel('聊天',{exact:true})).toHaveValue('cli-session');
- await panel.getByLabel('模型',{exact:true}).selectOption('cli-model');await panel.getByRole('button',{name:'应用模型',exact:true}).click();
- await page.evaluate(()=>window.__agyModelsFail=true);await panel.getByRole('button',{name:'刷新模型',exact:true}).click();await expect(panel.locator('.project-picker-models [role=status]')).toContainText('可手动填写模型');await panel.getByLabel('模型',{exact:true}).selectOption('__manual__');await panel.getByLabel('手动输入模型',{exact:true}).fill('MODEL_PLACEHOLDER_M525');await expect(panel.getByRole('button',{name:'应用模型',exact:true})).toBeEnabled();await panel.getByRole('button',{name:'应用模型',exact:true}).click();await expect(panel.getByLabel('手动输入模型',{exact:true})).toHaveValue('MODEL_PLACEHOLDER_M525');
- await panel.getByLabel('审批方式',{exact:true}).selectOption('mobile-ask');await panel.getByRole('button',{name:'应用审批方式',exact:true}).click();await expect(panel.getByLabel('审批方式',{exact:true})).toHaveValue('mobile-ask');
+ const field=name=>panel.getByRole('button',{name,exact:true});
+ const choose=async(name,option)=>{
+  await field(name).click();
+  await page.getByRole('listbox').getByRole('option',{name:option,exact:true}).click();
+ };
+ await expect(field('应用模型')).toBeDisabled();
+ await choose('会话来源','Antigravity CLI');await expect(field('聊天')).toHaveText('测试失败排查');
+ await choose('模型','Gemini Pro');await field('应用模型').click();
+ await page.evaluate(()=>window.__agyModelsFail=true);await field('刷新模型').click();await expect(panel.locator('.project-picker-models [role=status]')).toContainText('可手动填写模型');
+ await choose('模型','手动输入模型');await panel.getByLabel('手动输入模型',{exact:true}).fill('MODEL_PLACEHOLDER_M525');await expect(field('应用模型')).toBeEnabled();await field('应用模型').click();await expect(panel.getByLabel('手动输入模型',{exact:true})).toHaveValue('MODEL_PLACEHOLDER_M525');
+ await choose('审批方式','手机端审批');await field('应用审批方式').click();await expect(field('审批方式')).toHaveText('手机端审批');
  await page.screenshot({path:path.join(root,'.tmp/feedback-20261110/agy-'+info.project.name+'-management-'+page.viewportSize().width+'.png'),fullPage:true});
  const writes=await page.evaluate(()=>testCalls.filter(row=>['settings','access'].includes(row.operation)));expect(writes.map(row=>row.surface)).toEqual(['cli','cli','cli']);expect(writes.map(row=>row.sessionId)).toEqual(['cli-session','cli-session','cli-session']);expect(writes[0].modelCatalogIdentity).toBe('cli-account');expect(writes[1]).toMatchObject({model:'MODEL_PLACEHOLDER_M525',manualModel:true,modelCatalogIdentity:'cli-account'});expect(await page.evaluate(()=>testCalls.some(row=>row.action==='accounts'))).toBe(false);
- await panel.getByLabel('会话来源',{exact:true}).selectOption('ide');await expect(panel.locator(':scope > [role=status]')).toContainText('未发现本机历史');await expect(panel.getByRole('button',{name:'应用审批方式',exact:true})).toBeDisabled();
+ await choose('会话来源','Antigravity IDE');await expect(panel.locator(':scope > [role=status]')).toContainText('未发现本机历史');await expect(field('应用审批方式')).toBeDisabled();
  await page.evaluate(()=>window.__agyFail=true);await panel.getByRole('button',{name:'重新加载',exact:true}).click();await expect(panel.locator(':scope > [role=alert]')).toContainText('配置读取失败');await expect(panel.getByRole('button',{name:'应用模型',exact:true})).toBeDisabled();
 });
 
@@ -1372,18 +1405,22 @@ test('desktop update cache and official version controls keep download and insta
  await page.locator('#update-cache-all').check();await expect(page.locator('#update-cache-delete')).toBeEnabled();
  await page.locator('#update-cache-delete').click();await expect(page.locator('#update-cache-state')).toHaveText('已取消删除，缓存已保留。');
  await expect(page.locator('[data-update-cache-id="stable.zip"]')).toBeChecked();
- await page.locator('#language').selectOption('en');
+ const choose=async(id,option)=>{
+  await page.locator('[data-cmb-select="'+id+'"]').getByRole('button').click();
+  await page.getByRole('listbox').getByRole('option',{name:option}).click();
+ };
+ await choose('language','English');
  await expect(page.locator('#update-cache')).toBeVisible();await expect(page.locator('#update-cache h2')).toHaveText('Download cache');
  await expect(page.locator('#update-versions .update-version-fields label > span')).toHaveText(['Release channel','Version','Package format']);
  await expect(page.locator('.update-cache-in-use')).toHaveText('In use');
  await expect(page.locator('#update-cache-state')).toHaveText('Deletion cancelled. Downloaded packages were kept.');
- await page.locator('#update-versions-version').selectOption('2.2.2-preview.3');await expect(page.locator('#update-versions-download')).toBeEnabled();
+ await choose('update-versions-version',/^2\.2\.2-preview\.3 · /);await expect(page.locator('#update-versions-download')).toBeEnabled();
  expect(await page.evaluate(()=>fixtureDownloads.length+fixtureInstalls.length)).toBe(0);
  await page.locator('#update-versions-download').click();await expect(page.locator('#update-state')).toContainText('current version is still running');
  expect(await page.evaluate(()=>fixtureDownloads.length)).toBe(1);expect(await page.evaluate(()=>fixtureInstalls.length)).toBe(0);
  await page.locator('#update-versions-install').click();expect(await page.evaluate(()=>fixtureInstalls.map(call=>call.candidateId))).toEqual(['preview-zip']);
- await page.locator('#update-versions-asset').selectOption('preview-dmg');await expect(page.locator('#update-versions-install')).toHaveText('Download and open installer');
- await page.locator('#update-versions-version').selectOption('2.2.2');await expect(page.locator('#update-versions-install')).toHaveText('Switch version and restart');
+ await choose('update-versions-asset',/^DMG · /);await expect(page.locator('#update-versions-install')).toHaveText('Download and open installer');
+ await choose('update-versions-version',/^2\.2\.2 · /);await expect(page.locator('#update-versions-install')).toHaveText('Switch version and restart');
  await page.locator('#update-versions-install').click();expect(await page.evaluate(()=>fixtureInstalls.map(call=>call.candidateId))).toEqual(['preview-zip','stable-zip']);
  await page.evaluate(()=>{fixtureSnapshot.update.state='downloading';render(fixtureSnapshot);});
  await expect(page.locator('#update-cache-delete')).toBeDisabled();await expect(page.locator('[data-update-cache-id="stable.zip"]')).toBeDisabled();
@@ -1399,8 +1436,10 @@ test('desktop update cache and official version controls keep download and insta
  }
  await page.evaluate(()=>{fixtureEntries=[];});await page.locator('#update-cache-refresh').click();await expect(page.locator('#update-cache-state')).toHaveText('No downloaded packages.');
  await expect(page.locator('#update-cache-all')).toBeDisabled();await expect(page.locator('#update-cache-delete')).toBeDisabled();
- await expect(page.getByLabel('Theme',{exact:true})).toBeVisible();
- await expect(page.locator('#appearance option')).toHaveText(['System','Light','Dark']);
+ const theme=page.getByRole('button',{name:/^Theme\b/});
+ await theme.click();
+ await expect(page.getByRole('listbox').getByRole('option')).toHaveText(['System','Light','Dark']);
+ await page.keyboard.press('Escape');await expect(theme).toBeFocused();
  await page.evaluate(()=>{fixtureSnapshot.update.canInstall=false;render(fixtureSnapshot);});
  await expect(page.locator('#update-versions-install')).toBeHidden();await expect(page.locator('#install-update')).toBeHidden();
  await expect(page.locator('#update-versions-download')).toBeEnabled();

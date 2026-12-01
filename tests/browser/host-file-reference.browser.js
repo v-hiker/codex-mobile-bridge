@@ -19,7 +19,13 @@ window.runHostFileReferenceChecks=async()=>{
  try{
   button.click();check(!!find('从本机上传'),'paperclip preserves local upload option');check(document.querySelector('.attachment-menu[open]').getBoundingClientRect().height<180,'paperclip uses a compact menu');find('引用宿主机项目文件').click();await tick();
   let dialog=document.querySelector('dialog.host-file-picker[open]');check(!!dialog.querySelector('[data-path="folder"]'),'paperclip opens host directory directly');
-  await new Promise(requestAnimationFrame);const list=dialog.querySelector('.wb-file-list'),head=dialog.querySelector('.wb-search'),top=head.getBoundingClientRect().top;check(list.scrollHeight>list.clientHeight,'long directory is constrained to its own viewport');list.scrollTop=200;await new Promise(requestAnimationFrame);check(list.scrollTop>0&&head.getBoundingClientRect().top===top&&dialog.scrollTop===0,'only file rows scroll while search stays fixed');list.scrollTop=0;
+  const list=dialog.querySelector('.wb-file-list'),head=dialog.querySelector('.wb-search');
+  await Promise.all(dialog.getAnimations().map(animation=>animation.finished));
+  const top=head.getBoundingClientRect().top;
+  check(list.scrollHeight>list.clientHeight,'long directory is constrained to its own viewport');
+  list.scrollTop=200;await new Promise(requestAnimationFrame);
+  check(list.scrollTop>0&&head.getBoundingClientRect().top===top&&dialog.scrollTop===0,'only file rows scroll while search stays fixed');
+  list.scrollTop=0;
   dialog.querySelector('[data-path="folder"]').click();await tick();find('引用此文件夹').click();await tick();
   check(composer.value==='已有草稿'&&panel.references()[0].path==='folder','folder is an attachment and leaves message text unchanged');
   button.click();find('引用宿主机项目文件').click();await tick();document.querySelector('dialog[open] [data-path="folder"]').click();await tick();document.querySelector('dialog[open] [data-path="folder/inside.txt"]').click();await tick();

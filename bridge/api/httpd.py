@@ -566,6 +566,24 @@ class Handler(BaseHTTPRequestHandler):
                 host = self.headers.get('Host', '')
                 target = ('https://' if host in self.server.secure_hosts else 'http://') + host
                 return self.output(200, discovery.prove(query.get('id', [''])[0], query.get('challenge', [''])[0], target, query.get('device', [None])[0]))
+            if not write and path == '/api/connection/lan-challenge':
+                discovery = getattr(self.server, 'connection_discovery', None)
+                if discovery is None or not self.server.auth.permitted(self.client()['ip']):
+                    raise PermissionError('LAN discovery unavailable')
+                host = self.headers.get('Host', '')
+                target = ('https://' if host in self.server.secure_hosts else 'http://') + host
+                return self.output(200, discovery.lan_challenge(
+                    query.get('device', [''])[0], query.get('id', [''])[0],
+                    query.get('challenge', [''])[0], target, self.client_address[0]))
+            if write and path == '/api/connection/lan-adopt':
+                discovery = getattr(self.server, 'connection_discovery', None)
+                if discovery is None or not self.server.auth.permitted(self.client()['ip']):
+                    raise PermissionError('LAN adoption unavailable')
+                host = self.headers.get('Host', '')
+                target = ('https://' if host in self.server.secure_hosts else 'http://') + host
+                return self.output(200, discovery.lan_adopt(
+                    self.read_json(), target, self.client_address[0],
+                    self.headers.get('Origin', ''), self.headers.get('User-Agent', '')))
             if not self.server.auth.permitted(self.client()['ip']) and path != '/api/login':
                 raise PermissionError('此 IP 已被访问规则禁止')
             if write and path == "/api/login":
@@ -722,6 +740,10 @@ class Handler(BaseHTTPRequestHandler):
                                 or value.get('enabled') is not True or value.get('confirmed') is not True
                                 or value.get('tasksConfirmed') is not True):
                             raise ValueError('Codex 初始化确认无效')
+                        if ('forceDesktop' in value or 'forceConfirmed' in value) and (
+                                value.get('forceDesktop') is not True or value.get('forceConfirmed') is not True
+                                or 'acknowledgeUnavailable' in value):
+                            raise ValueError('后台强制结束请求无效')
                         if self.server.auth.config.get('mode') == 'none':
                             raise PermissionError('免密访问不能初始化桌面连接，请在桌面端操作')
                     if not isinstance(value, dict) or not {'provider', 'enabled'} <= set(value) or set(value) - allowed:
@@ -1045,9 +1067,13 @@ class Handler(BaseHTTPRequestHandler):
                 if self.server.auth.config.get('mode') == 'none':
                     raise PermissionError('免密访问不能初始化桌面连接，请在桌面端操作')
                 body = self.read_json()
-                if (not isinstance(body, dict)
-                        or set(body) - {'acknowledgeUnavailable'} != {'requestId', 'confirmed', 'tasksConfirmed'}
-                        or 'acknowledgeUnavailable' in body and body['acknowledgeUnavailable'] is not True):
+                extra = set(body) - {'requestId', 'confirmed', 'tasksConfirmed'} if isinstance(body, dict) else None
+                valid_extra = (
+                    extra == set()
+                    or extra == {'acknowledgeUnavailable'} and body.get('acknowledgeUnavailable') is True
+                    or extra == {'forceDesktop', 'forceConfirmed'} and body.get('forceDesktop') is True and body.get('forceConfirmed') is True
+                )
+                if not isinstance(body, dict) or not {'requestId', 'confirmed', 'tasksConfirmed'} <= set(body) or not valid_extra:
                     raise ValueError('初始化请求包含不支持的字段')
                 return self.output(202, account_bridge.accounts.control({'action': 'initializeDesktopRuntime', **body}))
             if write and path == '/api/accounts/account':

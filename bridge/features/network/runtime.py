@@ -51,6 +51,7 @@ class DynamicListenerManager:
         self.web_dir = web_dir
         self.server_factory = server_factory
         self.configure = lambda listener: None
+        self.on_addresses_changed = None
         self.lock = threading.RLock()
         self.listeners = {}
         self.active = []
@@ -86,6 +87,12 @@ class DynamicListenerManager:
         self.root.hosts.difference_update(urlsplit(origin).netloc for origin in removed)
         self.root.hosts.update(urlsplit(origin).netloc for origin in new_origins)
         self._owned_origins = new_origins
+        callback = self.on_addresses_changed
+        if callback is not None:
+            try:
+                callback(sorted(addresses))
+            except Exception:
+                LOGGER.warning('LAN discovery address callback failed', exc_info=True)
 
     def _start(self, address):
         listener = self.server_factory((address, self.port), self.bridge, self.config,

@@ -800,3 +800,30 @@ test('Antigravity cached source keeps manual entry when its next directory read 
  await ui.panel.manageClient(client);await new Promise(setImmediate);const root=ui.pages.get('antigravity').querySelector('[data-antigravity-management]'),source=root.querySelector('[aria-label="会话来源"]'),model=root.querySelector('[aria-label="模型"]');
  source.value='ide';await source.onchange();fail=true;source.value='app';await source.onchange();assert.ok(model.children.some(row=>row.value==='__manual__'));model.value='__manual__';model.onchange();const manual=root.querySelector('[aria-label="手动输入模型"]');assert.equal(manual.disabled,false);assert.equal(manual.hidden,false);assert.equal(root.querySelector('[aria-label="思考强度"]').parent.hidden,true);
 });
+
+test('desktop waiting polls render once per cycle, preserve DOM nodes, and keep quota refresh working',async()=>{
+ const ui=fixture();ui.document.querySelector=selector=>ui.all().find(node=>node.matches(selector))||null;
+ let renders=0;ui.panel.onClientsRendered=()=>{renders++;};
+ const login={id:'native-login',kind:'chatgpt',name:'fixture@example.invalid',details:{usage:{status:'ready',resetCredits:{availableCount:3},limits:[{name:'codex',windows:[{remainingPercent:90}]}]}}};
+ const accountValue={activeId:null,accounts:[],loginAccount:login,current:{name:login.name}};
+ ui.panel.clients=[{id:'codex',name:'Codex',enabled:true,installed:true,configured:true,running:false,connected:false,connectionState:'connecting',reason:'正在初始化 Codex 连接'}];
+ ui.panel.renderClients();ui.panel.renderAccount(accountValue);renders=0;
+ const overview=ui.nodes['client-overview'],table=overview.children[0],row=table.children[1].children[0],toggle=ui.all().find(n=>n.tag==='input'),waiting=ui.all().find(n=>n.attributes.role==='status'),accountCell=ui.all().find(n=>n.dataset.clientAccount==='codex'),quotaButton=ui.all().find(n=>n.className==='quota-link');
+ ui.setHandler(async()=>({clients:[{id:'codex',name:'Codex',enabled:true,installed:true,configured:true,running:false,connected:false,connectionState:'connecting',reason:'仍在尝试初始化 Codex 连接'}]}));
+ await ui.poll();
+ assert.equal(renders,1,'refreshClients renders once per poll');
+ assert.equal(overview.children[0],table);assert.equal(table.children[1].children[0],row);
+ assert.equal(ui.all().find(n=>n.tag==='input'),toggle);assert.equal(ui.all().find(n=>n.attributes.role==='status'),waiting);
+ assert.equal(ui.all().find(n=>n.dataset.clientAccount==='codex'),accountCell);assert.equal(ui.all().find(n=>n.className==='quota-link'),quotaButton);
+ assert.equal(row.children[2].children[1].textContent,'仍在尝试初始化 Codex 连接');
+ assert.match(ui.text(),/仍在尝试初始化 Codex 连接/);
+ ui.panel.api.accounts=async()=>accountValue;
+ await quotaButton.onclick();
+ assert.equal(ui.all().find(n=>n.className==='quota-link'),quotaButton);
+ assert.equal(quotaButton.disabled,false,'identical usage response still re-enables quota button');
+ ui.setHandler(async()=>({clients:[{id:'codex',name:'Codex',enabled:true,installed:true,configured:true,running:true,connected:true}]}));
+ await ui.poll();
+ assert.equal(table.children[1].children[0],row);
+ assert.equal(waiting.className,'state-ready');assert.equal(waiting.textContent,'已连接');
+ assert.equal(waiting.attributes['aria-busy'],'false');
+});

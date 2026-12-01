@@ -1048,9 +1048,13 @@ class Accounts:
         if sys.platform not in ('darwin', 'win32', 'linux') or getattr(self.bridge, 'host', 'local') != 'local':
             raise ValueError('此入口不支持 Codex 原生连接初始化')
         required = {'action', 'confirmed', 'tasksConfirmed', 'requestId'}
-        if (set(value) - {'acknowledgeUnavailable'} != required or value.get('confirmed') is not True
-                or value.get('tasksConfirmed') is not True
-                or 'acknowledgeUnavailable' in value and value['acknowledgeUnavailable'] is not True):
+        extra = set(value) - required
+        valid_extra = (
+            extra == set()
+            or extra == {'acknowledgeUnavailable'} and value.get('acknowledgeUnavailable') is True
+            or extra == {'forceDesktop', 'forceConfirmed'} and value.get('forceDesktop') is True and value.get('forceConfirmed') is True
+        )
+        if not valid_extra or value.get('confirmed') is not True or value.get('tasksConfirmed') is not True:
             raise ValueError('请确认所有桌面任务已结束，并同意重启 Codex 桌面应用')
         request_id = value.get('requestId')
         try:
@@ -1065,6 +1069,7 @@ class Accounts:
                 return self.public()
             self.assert_editable()
             acknowledged = value.get('acknowledgeUnavailable') is True
+            force_desktop = value.get('forceDesktop') is True
             if acknowledged and not (self.state.get('operation') == 'desktopRuntime'
                                      and self.state.get('phase') == 'failed'
                                      and self.state.get('taskStateUnavailable') is True
@@ -1080,9 +1085,11 @@ class Accounts:
             from bridge.clients.codex.desktop_runtime import validate_runtime, launcher_settings
             validate_runtime(self.runtime)
             launcher_settings(app.executable)
-            self.state = {'phase': 'preparing', 'operation': 'desktopRuntime', 'requestId': request_id, 'error': None}
+            self.state = {'phase': 'preparing', 'operation': 'desktopRuntime', 'requestId': request_id, 'error': None,
+                          **({'forceDesktop': True} if force_desktop else {})}
             self.phase('preparing')
-            self.thread = threading.Thread(target=self._initialize_desktop_runtime, args=(app, acknowledged), daemon=True)
+            self.thread = threading.Thread(target=self._initialize_desktop_runtime, args=(app, acknowledged),
+                                           kwargs={'force': force_desktop}, daemon=True)
             self.thread.start()
             return self.public()
 
@@ -1109,12 +1116,14 @@ class Accounts:
         finally:
             self.gate.release()
 
-    def _initialize_desktop_runtime(self, app, acknowledged=False, *, automatic=False, cancelled=lambda: False,
+    def _initialize_desktop_runtime(self, app, acknowledged=False, *, force=False, automatic=False, cancelled=lambda: False,
                                     allow_cold_start=True):
+        if automatic and force:
+            raise ValueError('后台自动准备不允许强制结束桌面应用')
         from bridge.clients.codex.desktop_runtime import configure, connect, initialization_lock, process_identity, DesktopRuntimeBusy
         from bridge.clients.codex.desktop_runtime import preparation, record_preparation, settings
         from bridge.clients.codex.app_server import AppServerUnavailable
-        from bridge.clients.lifecycle import inspect_client, stop_client
+        from bridge.clients.lifecycle import force_stop_client, inspect_client, stop_client
         if sys.platform == 'win32':
             from bridge.platforms.windows.codex_daemon_env import read_process_environment
             from bridge.platforms.windows.desktop import commands
@@ -1202,25 +1211,28 @@ class Accounts:
                     return True
                 if preparation_error and state['running']:
                     raise preparation_error
-                try:
-                    self.bridge.assert_desktop_idle(allow_stopped_app=not state['running'], desktop_only=True,
-                        desktop_executable=app.executable,
-                        **({'timeout': 3} if automatic else {}))
-                except (TaskStateUnavailable, TaskAuditIncomplete) as exc:
-                    if automatic:
-                        self.desktop_preparation = {'state': 'waiting', 'reason': str(exc), 'taskStateUnavailable': True}
-                        return True
-                    if not acknowledged:
-                        self.phase('failed', error=str(exc), taskStateUnavailable=True)
-                        return
-                    # Consent covers unknown tasks, never a new queued/unknown
-                    # write or a known busy owner found by the fresh audit.
+                if force:
                     self.idle(pending_only=True)
-                except ValueError as exc:
-                    if not automatic:
-                        raise
-                    self.desktop_preparation = {'state': 'waiting', 'reason': str(exc)}
-                    return True
+                else:
+                    try:
+                        self.bridge.assert_desktop_idle(allow_stopped_app=not state['running'], desktop_only=True,
+                            desktop_executable=app.executable,
+                            **({'timeout': 3} if automatic else {}))
+                    except (TaskStateUnavailable, TaskAuditIncomplete) as exc:
+                        if automatic:
+                            self.desktop_preparation = {'state': 'waiting', 'reason': str(exc), 'taskStateUnavailable': True}
+                            return True
+                        if not acknowledged:
+                            self.phase('failed', error=str(exc), taskStateUnavailable=True)
+                            return
+                        # Consent covers unknown tasks, never a new queued/unknown
+                        # write or a known busy owner found by the fresh audit.
+                        self.idle(pending_only=True)
+                    except ValueError as exc:
+                        if not automatic:
+                            raise
+                        self.desktop_preparation = {'state': 'waiting', 'reason': str(exc)}
+                        return True
                 current, current_identities = observed()
                 if identities != current_identities or set(state['pids']) != set(current['pids']):
                     raise ValueError('Codex 桌面进程已变化，请重新初始化连接')
@@ -1236,7 +1248,10 @@ class Accounts:
                 record_preparation(self.home, self.state['requestId'])
                 if state['running']:
                     self.phase('stopping')
-                    stop_client(descriptor, state=current)
+                    if force:
+                        force_stop_client(descriptor, state=current)
+                    else:
+                        stop_client(descriptor, state=current)
                     self.wait_stopped()
                 self.invalidate()
                 if observed()[0]['running']:

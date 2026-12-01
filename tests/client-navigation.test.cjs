@@ -517,6 +517,30 @@ test('Claude WSL entries stay under Claude and can be enabled independently of n
  nav.clients=nav.withClientEnabled('claude',false);assert.equal(nav.clients[0].enabled,false);
 });
 
+test('app management preserves row, switch, and waiting nodes across waiting polls and updates on completion',()=>{
+ const ui=managerFixture(),nav=ui.nav;
+ const waitingClient={id:'codex',name:'Codex',enabled:true,installed:true,configured:true,running:false,connected:false,connectionState:'connecting',reason:'正在初始化 Codex 连接'};
+ nav.clients=[waitingClient];nav.gatewayRunning=true;
+ const toggled=[];ui.controls().length;
+ nav.renderManager();
+ const row=nav.manager.list.children[0],toggle=ui.controls().find(n=>n.attributes.role==='switch'),status=ui.controls().find(n=>n.attributes.role==='status'&&n.dataset.status==='waiting');
+ const classes=new Set(['client-connection-waiting']);
+ status.classList={toggle(name,force){if(force)classes.add(name);else classes.delete(name);},contains:name=>classes.has(name)};
+ nav.clients=[{...waitingClient,reason:'仍在等待 Codex 初始化'}];nav.renderManager();
+ assert.equal(nav.manager.list.children[0],row);
+ assert.equal(ui.controls().find(n=>n.attributes.role==='switch'),toggle);
+ assert.equal(ui.controls().find(n=>n.attributes.role==='status'&&n.dataset.status==='waiting'),status);
+ assert.equal(status.attributes['aria-busy'],'true');
+ assert.equal(status.classList.contains('client-connection-waiting'),true);
+ nav.clients=[{id:'codex',name:'Codex',enabled:true,installed:true,configured:true,running:true,connected:true,canForceQuit:true}];nav.renderManager();
+ assert.equal(nav.manager.list.children[0],row);
+ assert.equal(status.dataset.status,'ready');
+ assert.equal(status.attributes['aria-busy'],'false');
+ assert.equal(status.classList.contains('client-connection-waiting'),false);
+ assert.equal(ui.controls().some(n=>n.textContent==='重启 App'),true);
+ assert.equal(toggled.length,0);
+});
+
 
 test('opening a WSL Claude entry reuses the shared Claude list and its cached selection',async()=>{
  const {nav}=fixture(),entry='wsl-claude:'+'a'.repeat(32),opened=[];

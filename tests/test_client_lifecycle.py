@@ -1853,5 +1853,26 @@ class ClientLifecycleTests(unittest.TestCase):
         self.dsh.call.side_effect = lambda *_: {'connected': 'pending', 'configured': True, 'bridgeRevision': 3}
         self.assertFalse(self.dsh_row()['connected'])
 
+    def test_codex_management_force_initialization_validates_confirmation_and_delegates(self):
+        self.accounts.control = Mock(return_value={'accounts': ['private-inventory']})
+        value = {'provider': 'codex', 'enabled': True, 'initializeDesktop': True, 'requestId': 'fixture',
+                 'confirmed': True, 'tasksConfirmed': True, 'forceDesktop': True, 'forceConfirmed': True}
+        result = self.manager.toggle_client(value)
+        self.accounts.control.assert_called_once_with({
+            'action': 'initializeDesktopRuntime', 'requestId': 'fixture',
+            'confirmed': True, 'tasksConfirmed': True, 'forceDesktop': True, 'forceConfirmed': True,
+        })
+        self.assertNotIn('accounts', result)
+        self.accounts.control.reset_mock()
+        for bad in (
+            {k: v for k, v in value.items() if k != 'forceConfirmed'},
+            {k: v for k, v in value.items() if k != 'forceDesktop'},
+            {**value, 'acknowledgeUnavailable': True},
+            {**value, 'forceConfirmed': 'true'},
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.manager.toggle_client(bad)
+        self.accounts.control.assert_not_called()
+
 
 if __name__ == '__main__': unittest.main()

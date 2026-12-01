@@ -5,7 +5,7 @@ const vm = require('node:vm');
 const source = fs.readFileSync(require.resolve('../shared/web/channel-link.js'), 'utf8');
 
 const lan='http://192.168.1.10:8788',pub='https://test.example',other='https://temporary.example';
-function fixture(menu={current:pub,rows:[{url:pub}],mode:'auto',localNetwork:false}, fetcher=async()=>new Response('{}')) {
+function fixture(menu={current:pub,rows:[{url:pub}],mode:'auto',localNetwork:false}, fetcher=async()=>new Response('{}'), signals=AbortSignal) {
   let now = 0;
   const calls = [], timers = new Map();
   const window = new EventTarget();
@@ -16,7 +16,7 @@ function fixture(menu={current:pub,rows:[{url:pub}],mode:'auto',localNetwork:fal
   let serial = 0;
   vm.runInNewContext(source, {window, document, location:new URL(menu.current),
     performance:{now:()=>now}, setTimeout:(fn,ms)=>{timers.set(++serial,{fn,at:now+ms});return serial;},
-    clearTimeout:id=>timers.delete(id), URL, Request, Response, Headers, Event, DOMException, AbortController});
+    clearTimeout:id=>timers.delete(id), URL, Request, Response, ReadableStream, Headers, Event, DOMException, AbortController, AbortSignal:signals, csrf:'fixture-token'});
   function advance(ms) {
     now += ms;
     for (const [id, t] of timers) if (now>=t.at) {timers.delete(id);t.fn();}
@@ -97,4 +97,72 @@ test('traffic invalidates older proof failure and public or rejected responses n
     link.check();link.result(1,false);advance(1200);link.result(2,false);
     await window.fetch(pub+'/api/'+path);assert.equal(link.down,true,path+' '+status);
   }
+});
+
+function stalledRead(signal){
+  signal.throwIfAborted();
+  return new Response(new ReadableStream({start(controller){
+    signal.addEventListener('abort',()=>controller.error(signal.reason),{once:true});
+    controller.enqueue(Uint8Array.of(1));
+  }}));
+}
+for(const [engine,signals] of [['native',AbortSignal],['legacy',{}]]){
+  test(engine+' direct read carries the caller signal and request timeout through a stalled response body',async()=>{
+    for(const useRequest of [true,false]){
+      let transport;
+      const f=fixture(undefined,async(_input,options)=>stalledRead(transport=options.signal),signals);
+      f.link.start();
+      const owner=new AbortController(),url=pub+'/api/sessions/file';
+      const response=await (useRequest?f.window.fetch(new Request(url,{signal:owner.signal})):f.window.fetch(url,{signal:owner.signal}));
+      const reader=response.body.getReader();
+      assert.deepEqual((await reader.read()).value,Uint8Array.of(1));
+      const waiting=reader.read(),reason=new DOMException('Expired',useRequest?'AbortError':'TimeoutError');
+      owner.abort(reason);
+      assert.equal(transport.aborted,true);
+      await assert.rejects(waiting,error=>error.name===reason.name);
+    }
+  });
+  test(engine+' route change cancels direct reads after headers and keeps a submitted write on its original transport',async()=>{
+    let writes=0,finishWrite,transport;
+    const f=fixture(undefined,async(input,options)=>{
+      if(input==='/api/auth')return Response.json({authenticated:true,csrf:'fixture-token',mobileRoutes:{deviceId:'device'}});
+      if(options.method==='POST'){writes++;return new Promise(resolve=>{finishWrite=resolve;});}
+      return stalledRead(transport=options.signal);
+    },signals);
+    f.window.prompt=(_,action)=>action==='ready:nonce'?'accepted':null;
+    f.link.start();
+    const owner=new AbortController(),read=await f.window.fetch(pub+'/api/sessions/file',{signal:owner.signal});
+    const reader=read.body.getReader();await reader.read();
+    const pending=reader.read();
+    const write=f.window.fetch(pub+'/api/messages',{method:'POST',body:'send once'});
+    const changed=new Promise(resolve=>f.window.addEventListener('bridge-channel-changed',resolve,{once:true}));
+    f.link.prepare(pub,'nonce','device');await changed;
+    assert.equal(transport.aborted,true);
+    await assert.rejects(pending,{name:'AbortError'});
+    assert.equal(owner.signal.aborted,false);
+    finishWrite(Response.json({received:true}));
+    assert.deepEqual(await (await write).json(),{received:true});assert.equal(writes,1);
+  });
+}
+
+test('a completed legacy read releases abort listeners and retains native response metadata for clones',async()=>{
+  let transport;
+  const f=fixture(undefined,async(_input,options)=>{
+    transport=options.signal;
+    const res=new Response('file',{status:206,statusText:'Partial Content',headers:{'ETag':'"fixture"'}});
+    Object.defineProperties(res,{
+      url:{value:pub+'/api/file'},type:{value:'basic'},redirected:{value:true}
+    });
+    return res;
+  },{});
+  f.link.start();
+  const owner=new AbortController();
+  const response=await f.window.fetch(pub+'/api/file',{signal:owner.signal});
+  const copy=response.clone();
+  for(const body of [response,copy]){
+    assert.equal(body.url,pub+'/api/file');assert.equal(body.redirected,true);assert.equal(body.type,'basic');
+    assert.equal(body.status,206);assert.equal(body.statusText,'Partial Content');
+    assert.equal(body.headers.get('etag'),'"fixture"');assert.equal(await body.text(),'file');
+  }
+  owner.abort();assert.equal(transport.aborted,false);
 });

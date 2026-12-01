@@ -72,6 +72,25 @@ test('online desktop sync keeps writable state without showing offline reader st
  await ui.view.startHistorySync({},null,()=>true,ui.view.generation,ui.view.detailRevision);
  assert.equal(ui.run('window.offlineNotices.length'),1);
 });
+test('changing desktop chats during renderer loading releases each first screen immediately',async()=>{
+ const ui=fixture(),view=ui.view;
+ await view.choose('claude');
+ ui.run(`window.openings=[];window.BridgeFeatures={load:()=>window.assets};
+   window.assets=new Promise(resolve=>window.finishAssets=resolve);
+   window.BridgeChatSyncCache={supported:()=>true};
+   window.BridgeChatSync={scope:()=>'fixture',begin:()=>{const read=new AbortController();window.openings.push(read);return {cancel:()=>read.abort()};}};`);
+ const first=view.open('one'),duplicate=view.detail(view.generation);
+ assert.equal(ui.run('window.openings.length'),1);
+ const second=view.open('two');
+ assert.equal(ui.run('window.openings[0].signal.aborted'),true);
+ assert.equal(ui.run('window.openings[1].signal.aborted'),false);
+ view.backToList();
+ assert.equal(ui.run('window.openings[1].signal.aborted'),true);
+ ui.run('window.finishAssets()');
+ await Promise.all([first,duplicate,second]);
+ assert.equal(view.sid,null);
+ assert.equal(view.syncTimeline??null,null);
+});
 test('persistent history is display only and cannot override fresh disconnected history',async()=>{
  const ui=fixture(),view=ui.view;await view.choose('claude');view.listCacheIdentity='auth-a';view.listCacheHost='machine-a';
  ui.run('window.historyReads=[];window.historyWrites=[];window.BridgeChatHistoryCache={read:scope=>new Promise(resolve=>window.historyReads.push({scope,resolve})),write:(...args)=>window.historyWrites.push(args)}');
@@ -765,6 +784,24 @@ test('Claude request-size limit stays in attachment help and rejects oversized i
 });
 test('history updates retain expanded activities and honor visibility settings',async()=>{
  const ui=await opened();ui.view.renderMessages([{id:'step',role:'activity',title:'Write',text:'before'}]);ui.view.messageList.children[0].open=true;ui.view.messageList.children[0].ontoggle();ui.view.renderMessages([{id:'step',role:'activity',title:'Write',text:'after'},{id:'thought',role:'reasoning',text:'summary'}]);assert.equal(ui.view.messageList.children[0].open,true);ui.document.documentElement.dataset.showProcess='false';ui.document.documentElement.dataset.showReasoning='false';ui.view.renderMessages(ui.view.lastMessages);assert.ok(ui.view.messageList.children.every(n=>n.hidden));
+});
+
+test('prepending history keeps existing reply bodies and serializes file metadata once per render',async()=>{
+ const {view}=await opened();
+ let serializations=0,path='/project/report.md';
+ view.sessionFiles=[{toJSON(){serializations++;return {path};}}];
+ const messages=Array.from({length:100},(_,order)=>({id:'reply-'+order,order,role:'assistant',text:'Reply '+order}));
+ view.renderMessages(messages);
+ assert.equal(serializations,1);
+ const prior=view.messageNodes.get('reply-42').node,body=prior.querySelector('.message-body');
+ view.renderMessages([{id:'earlier',order:0,role:'user',text:'Earlier'},...messages.map(row=>({...row,order:row.order+1}))]);
+ assert.equal(serializations,2);
+ assert.equal(view.messageNodes.get('reply-42').node,prior);
+ assert.equal(prior.querySelector('.message-body'),body);
+ path='/project/new-report.md';
+ view.renderMessages(view.lastMessages);
+ assert.equal(serializations,3);
+ assert.notEqual(view.messageNodes.get('reply-42').node,prior,'changed file links refresh each message');
 });
 
 test('skill selection clears after acceptance and expired choices cannot be submitted',async()=>{

@@ -150,7 +150,7 @@ aside nav button{
   border-radius:10px;
   background:transparent;
   white-space:nowrap;
-  transition:background-color .14s ease,color .14s ease,border-color .14s ease,box-shadow .14s ease;
+  transition:border-color .14s ease,box-shadow .14s ease;
 }
 aside nav button:hover{
   background:var(--surface);
@@ -305,7 +305,7 @@ button{
   min-height:36px;
   white-space:nowrap;
   overflow-wrap:normal;
-  transition:background-color .14s ease,border-color .14s ease,color .14s ease,transform .08s ease;
+  transition:border-color .14s ease,transform .08s ease;
 }
 button:hover:not(:disabled){
   background:var(--surface);
@@ -437,7 +437,7 @@ select.cmb-native-select{
   font-weight:500;
   text-align:left;
   box-shadow:var(--shadow-xs);
-  transition:border-color .14s ease,box-shadow .14s ease,background-color .14s ease;
+  transition:border-color .14s ease,box-shadow .14s ease;
 }
 .cmb-select-compact .cmb-select-trigger{
   min-height:32px;
@@ -498,6 +498,11 @@ select.cmb-native-select{
   border-radius:12px;
   background:var(--raised);
   box-shadow:var(--shadow-lg);
+  animation:cmb-menu-in 110ms cubic-bezier(.2,.8,.2,1);
+}
+@keyframes cmb-menu-in{
+  from{opacity:0;transform:translateY(-4px) scale(.985)}
+  to{opacity:1;transform:none}
 }
 .cmb-select-menu-compact{border-radius:12px}
 .cmb-select-option{
@@ -758,6 +763,13 @@ article{
 .connection-table .state-ready{color:var(--ok);background:var(--ok-bg);border-color:var(--ok-border)}
 .connection-table .state-pending{color:var(--warn);background:var(--warn-bg);border-color:var(--warn-border)}
 .connection-table .state-error{color:var(--error);background:var(--error-bg);border-color:var(--error-border)}
+.connection-table .state-pending.client-connection-waiting::before{
+  animation:cmb-waiting-dot 1.8s ease-in-out infinite;
+}
+@keyframes cmb-waiting-dot{
+  0%,100%{box-shadow:0 0 0 0 color-mix(in srgb,currentColor 42%,transparent);opacity:1}
+  50%{box-shadow:0 0 0 3.5px transparent;opacity:.72}
+}
 
 /* Quota Meter & Actions */
 .connection-table progress{
@@ -1105,6 +1117,13 @@ pre{
   border-radius:12px;
   box-shadow:var(--shadow-lg);
 }
+.toast:not([hidden]){
+  animation:cmb-toast-in 160ms cubic-bezier(.2,.8,.2,1);
+}
+@keyframes cmb-toast-in{
+  from{opacity:0;transform:translate(-50%,6px)}
+  to{opacity:1;transform:translate(-50%,0)}
+}
 .toast.is-error{
   background:var(--error-bg);
   color:var(--error);
@@ -1152,4 +1171,22 @@ body .account-card{border-color:var(--line)}
   .two{grid-template-columns:1fr}
   .update-version-fields{grid-template-columns:minmax(0,1fr)}
   #update-cache-summary{order:3;flex-basis:100%}
+}
+@media(prefers-reduced-motion:reduce){
+  .connection-table .state-pending.client-connection-waiting::before,
+  #update-progress.is-indeterminate,
+  .cmb-select-menu,
+  .toast:not([hidden]){animation:none}
+  .connection-table tbody tr,
+  .client-toggle,
+  .client-toggle::before,
+  .check input[type="checkbox"]:not([role="switch"]),
+  .update-cache-entry input[type="checkbox"],
+  button,
+  input:not([type="checkbox"]):not([type="radio"]),
+  textarea,
+  .cmb-select-trigger,
+  .cmb-select-chevron,
+  .module-setting>summary::after,
+  #update-progress::-webkit-progress-value{transition:none}
 }

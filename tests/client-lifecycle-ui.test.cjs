@@ -330,3 +330,34 @@ test('Antigravity shares desktop identity and only disables phone access',async(
  assert.equal(buttons.length,2);assert.doesNotMatch(ui.dialog().textContent,/正常退出电脑 App|强制关闭 App/);
  buttons[0].onclick();assert.equal(await result,false);
 });
+
+test('Codex initialization exposes prominent force-kill recovery with translated double confirmation',async()=>{
+ for(const language of ['zh','en'])for(const action of ['confirm','cancel','escape']){
+  const ui=fixture(language);ui.context.crypto=require('node:crypto').webcrypto;
+  const lifecycle=vm.runInContext('ClientLifecycle',ui.context);
+  const pending=ui.initialize({id:'codex',name:'Codex',running:true,canForceQuit:true});
+  const first=ui.dialog(),firstButtons=first.children.at(-1).children;
+  assert.equal(firstButtons.length,3);
+  assert.equal(ui.document.activeElement,firstButtons[2]);
+  assert.equal(firstButtons[1].dataset.forceDesktop,'true');
+  assert.match(firstButtons[1].textContent,language==='en'?/Force quit and reinitialize/:/强制结束并重新初始化/);
+  if(language==='en')assert.doesNotMatch(first.textContent,/[\u4e00-\u9fff]/);
+  firstButtons[1].onclick();await Promise.resolve();
+  const danger=ui.dialog(),dangerButtons=danger.children.at(-1).children;
+  assert.notEqual(danger,first);
+  assert.match(danger.className,/client-danger-dialog/);
+  assert.match(danger.textContent,language==='en'?/High-risk action.*Force quit and restart Codex.*interrupted/:/高风险操作.*强制结束并重启 Codex.*直接中断/);
+  if(language==='en')assert.doesNotMatch(danger.textContent,/[\u4e00-\u9fff]/);
+  assert.equal(ui.document.activeElement,dangerButtons[1]);
+  if(action==='escape')danger.emit('cancel',{preventDefault(){}});
+  else dangerButtons[action==='confirm'?0:1].onclick();
+  const result=await pending;
+  assert.equal(result,action==='confirm'?'force':false);
+  assert.equal(ui.document.body.children.length,0);
+  if(action==='confirm'){
+   const payload=lifecycle.codexInitialization(result);
+   assert.equal(payload.forceDesktop,true);assert.equal(payload.forceConfirmed,true);
+   assert.equal(Object.hasOwn(payload,'acknowledgeUnavailable'),false);
+  }
+ }
+});

@@ -205,3 +205,32 @@ class AccountsHttpTests(unittest.TestCase):
         self.server.bridge.account_target.side_effect=ValueError('Unknown profile')
         self.assertEqual(self.request('POST','/api/accounts/switch?entry='+entry,value,headers)[0],400)
         self.assertEqual(scoped.switch.call_count,1);default.switch.assert_not_called()
+
+    def test_force_runtime_initialization_keeps_auth_csrf_and_confirmation_boundaries(self):
+        manager = self.manager(); manager.control = Mock(return_value={'switch': {'phase': 'preparing'}})
+        client_manager = SimpleNamespace(toggle_client=Mock(return_value={'clients': []}))
+        self.server.desktop_sessions = client_manager
+        rt_path = '/api/accounts/desktop-runtime'
+        rt_val = {'requestId': 'fixture', 'confirmed': True, 'tasksConfirmed': True, 'forceDesktop': True, 'forceConfirmed': True}
+        self.assertEqual(self.request('POST', rt_path, rt_val)[0], 401)
+        headers = self.login()
+        self.assertEqual(self.request('POST', rt_path, rt_val, {'Cookie': headers['Cookie']})[0], 403)
+        for bad in (
+            {'requestId': 'fixture', 'confirmed': True, 'tasksConfirmed': True, 'forceDesktop': True},
+            {'requestId': 'fixture', 'confirmed': True, 'tasksConfirmed': True, 'forceConfirmed': True},
+            {**rt_val, 'acknowledgeUnavailable': True},
+        ):
+            self.assertEqual(self.request('POST', rt_path, bad, headers)[0], 400)
+        self.assertEqual(self.request('POST', rt_path, rt_val, headers)[0], 202)
+        manager.control.assert_called_once_with({'action': 'initializeDesktopRuntime', **rt_val})
+
+        cli_path = '/api/clients'
+        cli_val = {'provider': 'codex', 'enabled': True, 'initializeDesktop': True, **rt_val}
+        self.assertEqual(self.request('POST', cli_path, {**cli_val, 'acknowledgeUnavailable': True}, headers)[0], 400)
+        self.assertEqual(self.request('POST', cli_path, {k: v for k, v in cli_val.items() if k != 'forceConfirmed'}, headers)[0], 400)
+        self.assertEqual(self.request('POST', cli_path, cli_val, headers)[0], 200)
+        client_manager.toggle_client.assert_called_once_with(cli_val)
+
+        self.server.auth.config['mode'] = 'none'
+        self.assertEqual(self.request('POST', rt_path, rt_val, headers)[0], 403)
+        self.assertEqual(self.request('POST', cli_path, cli_val, headers)[0], 403)

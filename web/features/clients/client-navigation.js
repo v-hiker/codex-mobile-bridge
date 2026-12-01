@@ -443,7 +443,7 @@ class ClientNavigation {
       try{
         await ClientLifecycle.request(signal=>this.request('/api/clients',{
           provider:'codex',enabled:true,initializeDesktop:true,...ClientLifecycle.codexInitialization(confirmed)},signal),{timeout:this.lifecycleTimeout??45000});
-        this.notify('正在初始化 Codex 连接');
+        this.notify(confirmed==='force'?'正在强制结束并初始化 Codex 连接':'正在初始化 Codex 连接');
       }catch(error){this.operationFailures.set(id,ClientLifecycle.failure('initialize',error));this.notify(error.message);}
       finally{this.pending.delete(id);++this.revision;await this.refresh();}
       return;
@@ -566,30 +566,98 @@ class ClientNavigation {
   renderManager(){
     const manager=this.manager;if(!manager?.dialog.open)return;
     this.renderNetworkAdaptation();
-    const {list,note}=manager;list.replaceChildren();
-    const groups=new Map();
-    for(const client of this.managementClients()){
-      let parent=list;if(client.parentId){if(!groups.has(client.parentId)){const group=document.createElement('section'),title=document.createElement('h3'),name=client.parentId==='codex'?'Codex':'Claude';group.className='client-management-group';group.setAttribute('aria-label',name);title.textContent=name;group.append(title);list.append(group);groups.set(client.parentId,group);}parent=groups.get(client.parentId);}
-      const row=document.createElement('div');row.className='client-management-row';row.dataset.clientId=client.id;
-      const text=document.createElement('span'),name=document.createElement('strong'),status=document.createElement('small'),reason=document.createElement('small'),control=document.createElement('span'),label=document.createElement('span'),toggle=document.createElement('button');
-      const state=this.connection(client),failure=this.operationFailures?.get(client.id),message=failure?ClientLifecycle.failureMessage(failure):state.reason;name.textContent=client.parentId==='codex'&&client.id==='codex'?'APP / CLI':client.name;status.textContent=BridgeI18n.t(state.label)+(state.modeLabel?' · '+BridgeI18n.t(state.modeLabel):'');status.setAttribute('role','status');status.setAttribute('aria-busy',String(state.waiting));status.classList.toggle('client-connection-waiting',state.waiting);status.dataset.status=state.ready?'ready':state.error?'error':state.waiting?'waiting':client.running?'running':'idle';reason.textContent=BridgeI18n.t(message);reason.hidden=!message||reason.textContent===status.textContent;text.append(name);if(client.description){const description=document.createElement('small');description.textContent=BridgeI18n.t(client.description);text.append(description);}text.append(status,reason);
-      control.className='client-management-control';label.className='client-toggle-status';label.setAttribute('role','status');label.textContent=BridgeI18n.t(this.managementState(client));
-      toggle.type='button';toggle.className='client-management-switch';toggle.setAttribute('role','switch');toggle.setAttribute('aria-checked',String(client.enabled));toggle.setAttribute('aria-label',BridgeI18n.t('启用')+' '+client.name);toggle.setAttribute('aria-busy',String(this.pending.has(client.id)));toggle.disabled=(!client.enabled&&!(client.selectable??client.configured))||this.pending.size>0||!!this.choosing||this.hasUncertain();
-      toggle.append(document.createElement('span'));control.append(toggle,label);row.append(this.icon(client.id),text,control);parent.append(row);
-      toggle.onclick=()=>this.toggle(client.id,!client.enabled).catch(error=>this.notify(error.message));
-      if(!window.BridgeSharedRelay&&!failure&&(state.canConnectWsl||this.connectingWsl===client.id)&&this.gatewayRunning!==false){const connect=document.createElement('button');connect.type='button';connect.className='client-action-primary';connect.textContent=BridgeI18n.t(this.connectingWsl===client.id?'正在连接，请稍候…':'启动并连接 WSL');connect.disabled=this.pending.size>0||!!this.choosing||this.hasUncertain();connect.onclick=()=>this.connectWsl(client.id).catch(error=>this.notify(error.message));control.append(connect);}
-      if(ClientLifecycle.connectionModes(client).length>1){const methods=document.createElement('div');text.append(methods);ClientLifecycle.mountConnectionModes(methods).update(client,{disabled:this.pending.size>0||!!this.choosing||this.hasUncertain(),select:mode=>this.selectConnectionMode(client.id,mode).catch(error=>this.notify(error.message))});}
-      const family=ClientIdentity.family(client.id),restartable=['codex','deepseek','claude'].includes(family)&&!['wsl-cli','wsl-claude-cli'].includes(client.kind)&&client.bindingMode!=='manual'&&client.canQuitDesktop!==false&&this.gatewayRunning!==false&&client.installed!==false&&client.running===true&&(client.enabled||(client.selectable??client.configured))&&!state.waiting&&!failure&&!state.canInitialize&&!state.canStartDesktop&&(family!=='deepseek'||state.ready||client.canForceQuit===true);
-      if(client.enabled){const open=document.createElement('button');open.type='button';open.className='client-action-primary';open.textContent=BridgeI18n.t('查看聊天');open.onclick=()=>{manager.dialog.close();this.choose(client.id).catch(error=>this.notify(error.message));};control.append(open);}
-      if(restartable){const reconnectRestart=!state.ready||client.desktopRestartRecommended===true;const restart=document.createElement('button');restart.type='button';restart.className=reconnectRestart?'client-action-primary':'client-action-secondary';restart.textContent=BridgeI18n.t(reconnectRestart?'重启并接入':'重启 App');restart.disabled=this.pending.size>0||!!this.choosing||this.hasUncertain();restart.onclick=()=>this.restart(client.id).catch(error=>this.notify(error.message));control.append(restart);}
-      if(!client.enabled&&client.running&&client.canQuitDesktop!==false&&this.gatewayRunning!==false){const quit=document.createElement('button');quit.type='button';quit.className='client-action-danger';quit.textContent=BridgeI18n.t('关闭电脑 App…');quit.disabled=this.pending.size>0||!!this.choosing||this.hasUncertain();quit.onclick=()=>this.toggle(client.id,false).catch(error=>this.notify(error.message));control.append(quit);}
-      if(failure){const retry=document.createElement('button');retry.type='button';retry.className='client-action-primary';retry.textContent=BridgeI18n.t(failure.uncertain?'刷新状态':ClientLifecycle.retryLabel(failure.action));retry.disabled=this.pending.size>0||!!this.choosing||!!this.loading||(!failure.uncertain&&this.hasUncertain());retry.onclick=()=>Promise.resolve(failure.uncertain?this.refresh():this.retryOperation(client.id)).catch(error=>this.notify(error.message));control.append(retry);}
-      if(!failure&&state.retryable&&this.gatewayRunning!==false){const retry=document.createElement('button');retry.type='button';retry.className='client-action-primary';retry.textContent=BridgeI18n.t('重试连接');retry.disabled=this.pending.size>0||!!this.choosing||this.hasUncertain();retry.onclick=()=>this.toggle(client.id,true).catch(error=>this.notify(error.message));control.append(retry);}
-      if(!failure&&state.canReconnect&&this.gatewayRunning!==false){const reconnect=document.createElement('button');reconnect.type='button';reconnect.className='client-action-primary';reconnect.textContent=BridgeI18n.t('重新连接');reconnect.disabled=this.pending.size>0||!!this.choosing||this.hasUncertain();reconnect.onclick=()=>this.reconnect(client.id).catch(error=>this.notify(error.message));control.append(reconnect);}
-      if(!failure&&state.canInitialize&&this.gatewayRunning!==false){const initialize=document.createElement('button');initialize.type='button';initialize.className='client-action-primary';initialize.textContent=BridgeI18n.t(state.initializeLabel);initialize.disabled=this.pending.size>0||!!this.choosing||this.hasUncertain();initialize.onclick=()=>this.initialize(client.id).catch(error=>this.notify(error.message));control.append(initialize);}
-      if(!failure&&state.canStartDesktop&&this.gatewayRunning!==false){const start=document.createElement('button');start.type='button';start.className='client-action-primary';start.textContent=BridgeI18n.t('启动 Desktop');start.disabled=this.pending.size>0||!!this.choosing||this.hasUncertain();start.onclick=()=>this.initialize(client.id).catch(error=>this.notify(error.message));control.append(start);}
+    const {list,note}=manager,clients=this.managementClients();
+    const structureKey=JSON.stringify(clients.map(client=>[client.id,client.parentId||'',!!client.description,ClientLifecycle.connectionModes(client).length>1]));
+    if(!manager.rows||manager.listNode!==list||manager.structureKey!==structureKey){
+      const groups=new Map(),top=[],rows=new Map();
+      for(const client of clients){
+        let parent=null;
+        if(client.parentId){
+          if(!groups.has(client.parentId)){
+            const group=document.createElement('section'),title=document.createElement('h3'),heading=client.parentId==='codex'?'Codex':'Claude';
+            group.className='client-management-group';group.setAttribute('aria-label',heading);title.textContent=heading;group.append(title);top.push(group);groups.set(client.parentId,group);
+          }
+          parent=groups.get(client.parentId);
+        }
+        const row=document.createElement('div');row.className='client-management-row';row.dataset.clientId=client.id;
+        const text=document.createElement('span'),name=document.createElement('strong'),description=client.description?document.createElement('small'):null,status=document.createElement('small'),reason=document.createElement('small'),control=document.createElement('span'),label=document.createElement('span'),toggle=document.createElement('button');
+        status.setAttribute('role','status');text.append(name);if(description)text.append(description);text.append(status,reason);
+        let methodsControl=null;
+        if(ClientLifecycle.connectionModes(client).length>1){const methods=document.createElement('div');text.append(methods);methodsControl=ClientLifecycle.mountConnectionModes(methods);}
+        control.className='client-management-control';label.className='client-toggle-status';label.setAttribute('role','status');
+        toggle.type='button';toggle.className='client-management-switch';toggle.setAttribute('role','switch');toggle.append(document.createElement('span'));
+        control.append(toggle,label);row.append(this.icon(client.id),text,control);
+        if(parent)parent.append(row);else top.push(row);
+        const entry={row,name,description,status,reason,control,toggle,label,methodsControl,actionEntries:[],client};
+        toggle.onclick=()=>this.toggle(entry.client.id,!entry.client.enabled).catch(error=>this.notify(error.message));
+        rows.set(client.id,entry);
+      }
+      list.replaceChildren(...top);
+      manager.rows=rows;manager.listNode=list;manager.structureKey=structureKey;
     }
-    note.textContent=BridgeI18n.t(this.gatewayRunning===false?'网关未启动，开关仅保存下次启动时的选择，不会打开或退出应用。':'安装和登录请在电脑端完成。关闭接入可保留或退出电脑 App。macOS Claude 默认后台启动并尝试恢复已有连接；“初始化连接”经确认后使用电脑前台。Windows 优先尝试后台初始化。')+' '+BridgeI18n.t(ClientLifecycle.sessionNotice(this.windowsSession));
+    for(const client of clients){
+      const entry=manager.rows.get(client.id);if(!entry)continue;
+      entry.client=client;
+      const {name,description,status,reason,control,toggle,label,methodsControl}=entry;
+      const state=this.connection(client),failure=this.operationFailures?.get(client.id),message=failure?ClientLifecycle.failureMessage(failure):state.reason;
+      const nextName=client.parentId==='codex'&&client.id==='codex'?'APP / CLI':client.name;
+      if(name.textContent!==nextName)name.textContent=nextName;
+      if(description){const descText=BridgeI18n.t(client.description);if(description.textContent!==descText)description.textContent=descText;}
+      const statusText=BridgeI18n.t(state.label)+(state.modeLabel?' · '+BridgeI18n.t(state.modeLabel):'');
+      if(status.textContent!==statusText)status.textContent=statusText;
+      status.setAttribute('aria-busy',String(state.waiting));
+      status.classList.toggle('client-connection-waiting',state.waiting);
+      status.dataset.status=state.ready?'ready':state.error?'error':state.waiting?'waiting':client.running?'running':'idle';
+      const reasonText=BridgeI18n.t(message);
+      if(reason.textContent!==reasonText)reason.textContent=reasonText;
+      reason.hidden=!message||reasonText===statusText;
+      const labelText=BridgeI18n.t(this.managementState(client));
+      if(label.textContent!==labelText)label.textContent=labelText;
+      toggle.setAttribute('aria-checked',String(client.enabled));
+      toggle.setAttribute('aria-label',BridgeI18n.t('启用')+' '+client.name);
+      toggle.setAttribute('aria-busy',String(this.pending.has(client.id)));
+      toggle.disabled=(!client.enabled&&!(client.selectable??client.configured))||this.pending.size>0||!!this.choosing||this.hasUncertain();
+      methodsControl?.update(client,{disabled:this.pending.size>0||!!this.choosing||this.hasUncertain(),select:mode=>this.selectConnectionMode(client.id,mode).catch(error=>this.notify(error.message))});
+      const actionSpecs=[];
+      if(!window.BridgeSharedRelay&&!failure&&(state.canConnectWsl||this.connectingWsl===client.id)&&this.gatewayRunning!==false){
+        actionSpecs.push({key:'wsl',className:'client-action-primary',text:BridgeI18n.t(this.connectingWsl===client.id?'正在连接，请稍候…':'启动并连接 WSL'),disabled:this.pending.size>0||!!this.choosing||this.hasUncertain(),onClick:()=>this.connectWsl(client.id).catch(error=>this.notify(error.message))});
+      }
+      const family=ClientIdentity.family(client.id),restartable=['codex','deepseek','claude'].includes(family)&&!['wsl-cli','wsl-claude-cli'].includes(client.kind)&&client.bindingMode!=='manual'&&client.canQuitDesktop!==false&&this.gatewayRunning!==false&&client.installed!==false&&client.running===true&&(client.enabled||(client.selectable??client.configured))&&!state.waiting&&!failure&&!state.canInitialize&&!state.canStartDesktop&&(family!=='deepseek'||state.ready||client.canForceQuit===true);
+      if(client.enabled){
+        actionSpecs.push({key:'open',className:'client-action-primary',text:BridgeI18n.t('查看聊天'),disabled:false,onClick:()=>{manager.dialog.close();this.choose(client.id).catch(error=>this.notify(error.message));}});
+      }
+      if(restartable){
+        const reconnectRestart=!state.ready||client.desktopRestartRecommended===true;
+        actionSpecs.push({key:'restart',className:reconnectRestart?'client-action-primary':'client-action-secondary',text:BridgeI18n.t(reconnectRestart?'重启并接入':'重启 App'),disabled:this.pending.size>0||!!this.choosing||this.hasUncertain(),onClick:()=>this.restart(client.id).catch(error=>this.notify(error.message))});
+      }
+      if(!client.enabled&&client.running&&client.canQuitDesktop!==false&&this.gatewayRunning!==false){
+        actionSpecs.push({key:'quit',className:'client-action-danger',text:BridgeI18n.t('关闭电脑 App…'),disabled:this.pending.size>0||!!this.choosing||this.hasUncertain(),onClick:()=>this.toggle(client.id,false).catch(error=>this.notify(error.message))});
+      }
+      if(failure){
+        actionSpecs.push({key:'failure',className:'client-action-primary',text:BridgeI18n.t(failure.uncertain?'刷新状态':ClientLifecycle.retryLabel(failure.action)),disabled:this.pending.size>0||!!this.choosing||!!this.loading||(!failure.uncertain&&this.hasUncertain()),onClick:()=>Promise.resolve(failure.uncertain?this.refresh():this.retryOperation(client.id)).catch(error=>this.notify(error.message))});
+      }
+      if(!failure&&state.retryable&&this.gatewayRunning!==false){
+        actionSpecs.push({key:'retry',className:'client-action-primary',text:BridgeI18n.t('重试连接'),disabled:this.pending.size>0||!!this.choosing||this.hasUncertain(),onClick:()=>this.toggle(client.id,true).catch(error=>this.notify(error.message))});
+      }
+      if(!failure&&state.canReconnect&&this.gatewayRunning!==false){
+        actionSpecs.push({key:'reconnect',className:'client-action-primary',text:BridgeI18n.t('重新连接'),disabled:this.pending.size>0||!!this.choosing||this.hasUncertain(),onClick:()=>this.reconnect(client.id).catch(error=>this.notify(error.message))});
+      }
+      if(!failure&&state.canInitialize&&this.gatewayRunning!==false){
+        actionSpecs.push({key:'initialize',className:'client-action-primary',text:BridgeI18n.t(state.initializeLabel),disabled:this.pending.size>0||!!this.choosing||this.hasUncertain(),onClick:()=>this.initialize(client.id).catch(error=>this.notify(error.message))});
+      }
+      if(!failure&&state.canStartDesktop&&this.gatewayRunning!==false){
+        actionSpecs.push({key:'start',className:'client-action-primary',text:BridgeI18n.t('启动 Desktop'),disabled:this.pending.size>0||!!this.choosing||this.hasUncertain(),onClick:()=>this.initialize(client.id).catch(error=>this.notify(error.message))});
+      }
+      const sameActions=entry.actionEntries.length===actionSpecs.length&&entry.actionEntries.every((item,idx)=>item.key===actionSpecs[idx].key);
+      if(sameActions){
+        entry.actionEntries.forEach((item,idx)=>{const spec=actionSpecs[idx],button=item.button;if(button.className!==spec.className)button.className=spec.className;if(button.textContent!==spec.text)button.textContent=spec.text;button.disabled=!!spec.disabled;button.onclick=spec.onClick;});
+      }else{
+        entry.actionEntries=actionSpecs.map(spec=>{const button=document.createElement('button');button.type='button';button.className=spec.className;button.textContent=spec.text;button.disabled=!!spec.disabled;button.onclick=spec.onClick;return {key:spec.key,button};});
+        control.replaceChildren(toggle,label,...entry.actionEntries.map(item=>item.button));
+      }
+    }
+    const nextNote=BridgeI18n.t(this.gatewayRunning===false?'网关未启动，开关仅保存下次启动时的选择，不会打开或退出应用。':'安装和登录请在电脑端完成。关闭接入可保留或退出电脑 App。macOS Claude 默认后台启动并尝试恢复已有连接；“初始化连接”经确认后使用电脑前台。Windows 优先尝试后台初始化。')+' '+BridgeI18n.t(ClientLifecycle.sessionNotice(this.windowsSession));
+    if(note.textContent!==nextNote)note.textContent=nextNote;
   }
   openManager(){
     if(this.manager?.dialog.open)return;

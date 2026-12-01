@@ -3,6 +3,24 @@ import CryptoKit
 
 final class ConnectionDiscovery: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     static func retryableStatus(_ status: Int) -> Bool { status == 404 || status == 410 || (500...599).contains(status) }
+    static func isPrivateLanIpv4(_ host: String) -> Bool {
+        let parts = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4 else { return false }
+        var octets = [Int]()
+        for part in parts {
+            guard !part.isEmpty, part.count <= 3, part.allSatisfy(\.isNumber), let value = Int(part),
+                  (0...255).contains(value), !(part.count > 1 && part.first == "0") else { return false }
+            octets.append(value)
+        }
+        return octets[0] == 10 || (octets[0] == 172 && (16...31).contains(octets[1])) || (octets[0] == 192 && octets[1] == 168)
+    }
+    static func isPrivateLanOrigin(_ url: String) -> Bool {
+        guard url.hasPrefix("http://"), let components = URLComponents(string: url),
+              components.scheme == "http", components.user == nil, components.password == nil,
+              components.path.isEmpty, components.query == nil, components.fragment == nil,
+              let host = components.host, let port = components.port, (1...65535).contains(port) else { return false }
+        return isPrivateLanIpv4(host) && url == "http://\(host):\(port)"
+    }
     private let lock = NSLock()
     private var stopped = false
     private let probeTimeout: TimeInterval?
@@ -52,6 +70,22 @@ final class ConnectionDiscovery: NSObject, URLSessionTaskDelegate, @unchecked Se
         var data = Data()
         for try await byte in bytes { guard !cancelled, data.count < 32768 else { throw URLError(.dataLengthExceedsMaximum) }; data.append(byte) }
         guard let value = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw URLError(.cannotParseResponse) }; return value
+    }
+    fileprivate func postPublic(_ address: String, body: [String: Any]) async throws -> [String: Any] {
+        guard !cancelled, let url = URL(string: address) else { throw URLError(.cancelled) }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("BridgeMobile/0.1-iOS", forHTTPHeaderField: "User-Agent")
+        request.setValue(GatewayURL.httpOrigin(address), forHTTPHeaderField: "Origin")
+        let (bytes, response) = try await session.bytes(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200, response.expectedContentLength <= 32768 else { throw URLError(.badServerResponse) }
+        var data = Data()
+        for try await byte in bytes { guard !cancelled, data.count < 32768 else { throw URLError(.dataLengthExceedsMaximum) }; data.append(byte) }
+        guard let value = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw URLError(.cannotParseResponse) }
+        return value
     }
     func resolve(_ old: String, descriptor: [String: String], secret: String) async -> String {
         defer { session.finishTasksAndInvalidate() }
@@ -155,5 +189,45 @@ enum GatewayChannels {
             }
         }
         next["anchor"]=anchor;return next
+    }
+    static func verifiers(_ root: String, anchor: String, renewal: String?) -> [String] {
+        var list = [ConnectionDiscovery.hash(sign(root, "gateway-route-renew-v1"))]
+        if renewal == "anchor", !anchor.isEmpty {
+            list.append(ConnectionDiscovery.hash("cmbroute1_" + sign(root, "gateway-route-v1\n" + anchor)))
+        }
+        return list
+    }
+    static func adoptLan(_ descriptor: [String: Any], candidate: String, name: String, root: String) async -> [String: Any]? {
+        guard let id = descriptor["deviceId"] as? String, let anchor = descriptor["anchor"] as? String,
+              ConnectionDiscovery.isPrivateLanOrigin(candidate) else { return nil }
+        if await proves(id, target: candidate, token: token(root, anchor: anchor, target: candidate)) {
+            return try? await refresh(descriptor, reached: candidate, name: name, root: root)
+        }
+        for verifier in verifiers(root, anchor: anchor, renewal: descriptor["renewal"] as? String) {
+            let client = ConnectionDiscovery(probeTimeout: 6)
+            defer { client.cancel() }
+            do {
+                let clientNonce = (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "").lowercased()
+                let verifierId = ConnectionDiscovery.hash(verifier)
+                let challenge = try await client.read("\(candidate)/api/connection/lan-challenge?device=\(id)&id=\(verifierId)&challenge=\(clientNonce)")
+                guard challenge["deviceId"] as? String == id,
+                      let serverNonce = challenge["nonce"] as? String,
+                      serverNonce.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil,
+                      let proof = challenge["proof"] as? String else { continue }
+                let expected = sign(verifier, ["lan-challenge-v1", id, candidate, clientNonce, serverNonce].joined(separator: "\n"))
+                guard proof.utf8.elementsEqual(expected.utf8) else { continue }
+                let derived = token(root, anchor: anchor, target: candidate)
+                let digest = ConnectionDiscovery.hash(derived)
+                let adoptProof = sign(verifier, ["lan-adopt-v1", id, candidate, digest, serverNonce].joined(separator: "\n"))
+                let adopted = try await client.postPublic("\(candidate)/api/connection/lan-adopt", body: [
+                    "deviceId": id, "nonce": serverNonce, "digest": digest, "proof": adoptProof
+                ])
+                guard adopted["adopted"] as? Bool == true, adopted["deviceId"] as? String == id else { continue }
+                return try? await refresh(descriptor, reached: candidate, name: name, root: root)
+            } catch {
+                continue
+            }
+        }
+        return nil
     }
 }

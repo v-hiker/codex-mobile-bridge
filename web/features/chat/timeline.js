@@ -219,7 +219,11 @@ class ChatTimeline {
   async start(){
     if(this.sync){
       const sync=this.sync;this.historyStatus();
-      try{await sync.start();}catch(error){if(sync.unavailable(error))return this.syncUnavailable();this.status(error.message);}
+      try{await sync.start();}catch(error){
+        if(this.abort.signal.aborted||this.sync!==sync)return;
+        if(sync.unavailable(error))return this.syncUnavailable();
+        if(this.active())this.status(error.message);
+      }
       if(!this.abort.signal.aborted&&this.sync===sync&&!this.syncTarget.offline)this.syncUpdates();
       return;
     }

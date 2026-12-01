@@ -14,6 +14,33 @@ import org.json.*;
 /** Address lookup is not authentication. Probe without cookies before relocating a binding. */
 final class ConnectionDiscovery {
  static boolean retryableStatus(int status){return status==404||status==410||status>=500&&status<=599;}
+ static boolean isPrivateLanIpv4(String host){
+  if(host==null)return false;
+  String[] parts=host.split("\\.",-1);
+  if(parts.length!=4)return false;
+  int[] octets=new int[4];
+  for(int i=0;i<4;i++){
+   if(parts[i].isEmpty()||parts[i].length()>3)return false;
+   for(int j=0;j<parts[i].length();j++)if(!Character.isDigit(parts[i].charAt(j)))return false;
+   int value=Integer.parseInt(parts[i]);
+   if(value<0||value>255||(parts[i].length()>1&&parts[i].charAt(0)=='0'))return false;
+   octets[i]=value;
+  }
+  return octets[0]==10||(octets[0]==172&&octets[1]>=16&&octets[1]<=31)||(octets[0]==192&&octets[1]==168);
+ }
+ static boolean isPrivateLanOrigin(String url){
+  if(url==null||!url.startsWith("http://"))return false;
+  try{
+   java.net.URI uri=new java.net.URI(url);
+   int port=uri.getPort();
+   if(!"http".equals(uri.getScheme())||uri.getRawUserInfo()!=null||port<1||port>65535)return false;
+   if((uri.getRawPath()!=null&&!uri.getRawPath().isEmpty())||uri.getRawQuery()!=null||uri.getRawFragment()!=null)return false;
+   String host=uri.getHost();
+   return isPrivateLanIpv4(host)&&url.equals("http://"+host+":"+port);
+  }catch(Exception ignored){
+   return false;
+  }
+ }
  private volatile boolean cancelled;
  private volatile HttpURLConnection active;
  void cancel(){cancelled=true;HttpURLConnection c=active;if(c!=null)c.disconnect();}
@@ -45,6 +72,31 @@ final class ConnectionDiscovery {
  }
  JSONObject request(String address,String discoveryKey,String cookie,String csrf,JSONObject body)throws Exception {
   return request(address,discoveryKey,cookie,csrf,body,0);
+ }
+ JSONObject postPublic(String address,JSONObject body)throws Exception {
+  if(cancelled)throw new InterruptedIOException();
+  long deadline=System.nanoTime()+10_000_000_000L;
+  HttpURLConnection c=(HttpURLConnection)new URL(address).openConnection();active=c;
+  c.setInstanceFollowRedirects(false);c.setUseCaches(false);c.setConnectTimeout(4000);c.setReadTimeout(6000);
+  c.setRequestMethod("POST");c.setDoOutput(true);
+  c.setRequestProperty("Accept","application/json");
+  c.setRequestProperty("Content-Type","application/json");
+  c.setRequestProperty("Origin",GatewayURL.httpOrigin(address));
+  c.setRequestProperty("User-Agent",EventClient.USER_AGENT);
+  try{
+   try(OutputStream out=c.getOutputStream()){out.write(body.toString().getBytes(StandardCharsets.UTF_8));}
+   if(cancelled||c.getResponseCode()!=200||c.getContentLengthLong()>32768)throw new IOException();
+   try(InputStream in=c.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){
+    byte[] bytes=new byte[2048];
+    while(true){
+     long remaining=(deadline-System.nanoTime())/1000000;if(cancelled||Thread.currentThread().isInterrupted())throw new InterruptedIOException();
+     if(remaining<=0)throw new InterruptedIOException();
+     c.setReadTimeout((int)Math.min(6000,Math.max(1,remaining)));int n=in.read(bytes);if(n==-1)break;
+     if(out.size()+n>32768||System.nanoTime()>deadline)throw new IOException();out.write(bytes,0,n);
+    }
+    return new JSONObject(out.toString("UTF-8"));
+   }
+  }finally{active=null;c.disconnect();}
  }
  private JSONObject request(String address,String discoveryKey,String cookie,String csrf,JSONObject body,long probeDeadline)throws Exception {
   if(cancelled)throw new InterruptedIOException();
