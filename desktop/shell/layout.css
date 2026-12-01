@@ -364,6 +364,11 @@ input:not([type="checkbox"]):not([type="radio"]):disabled,textarea:disabled{
 }
 .error{background:var(--error-bg);color:var(--error);border-color:var(--error-border)}
 .feedback{background:var(--soft);color:var(--accent);border-color:var(--accent-border)}
+.credential-migration{display:flex;align-items:center;gap:16px;flex-wrap:wrap;margin-bottom:20px}
+.credential-migration[hidden]{display:none}
+.credential-migration>div{flex:1 1 220px;min-width:0;overflow-wrap:anywhere}
+.credential-migration .hint{margin:6px 0 0}
+.credential-migration button{flex-shrink:0;max-width:100%;white-space:normal;overflow-wrap:anywhere}
 #update-banner{
   display:flex;
   align-items:center;
