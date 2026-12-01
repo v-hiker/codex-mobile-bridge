@@ -3,3 +3,7 @@
 .bridge-mobile .chat-head .chat-title-button{height:48px}
 .bridge-mobile .list-heading{height:56px;min-height:56px;padding:0 48px 0 4px}
 .bridge-mobile .list-heading #new-chat,.bridge-mobile .list-heading #refresh{height:48px;margin:0}
+.bridge-mobile .list-heading #new-chat{position:relative;isolation:isolate;border-color:transparent;background:transparent}
+.bridge-mobile .list-heading #new-chat::before{content:"";position:absolute;inset:7px 0;z-index:-1;border:1px solid color-mix(in srgb,var(--accent) 22%,transparent);border-radius:999px;background:var(--soft);transition:background-color .14s ease,border-color .14s ease}
+.bridge-mobile .list-heading #new-chat:hover::before{border-color:color-mix(in srgb,var(--accent) 36%,transparent);background:color-mix(in srgb,var(--accent) 16%,transparent)}
+.bridge-mobile .list-heading #new-chat:active::before{background:color-mix(in srgb,var(--accent) 20%,transparent)}

@@ -24,7 +24,7 @@
 .filter-dropdown-item:disabled{opacity:.45;cursor:default}
 .filter-dropdown-check{width:13px;height:13px;flex:none;opacity:0;background-color:currentColor;-webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12.5 9.5 17 19 7'/%3E%3C/svg%3E") center/contain no-repeat;mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12.5 9.5 17 19 7'/%3E%3C/svg%3E") center/contain no-repeat}
 .filter-dropdown-item[aria-selected="true"] .filter-dropdown-check{opacity:1}
-@media(pointer:coarse){.filter-dropdown-item{min-height:38px;padding:8px 12px;font-size:13.5px}}
+@media(pointer:coarse){.filter-dropdown-item{min-height:38px;padding:8px 12px;font-size:13.5px}.list-heading .list-more{width:44px;min-width:44px;height:44px}.filter-dropdown-trigger{min-height:40px;height:auto;padding:0 10px 0 12px}.chat-list-toolbar .archive{min-height:40px;padding:0 10px}}
 #source-filter-label[hidden]{display:none}
 .session:has(>.session-source){display:grid;grid-template-columns:minmax(0,1fr) max-content;column-gap:10px;align-items:center}
 .session>.session-source{padding:1px 5px;border:0;border-radius:5px;background:color-mix(in srgb,var(--text) 5.5%,transparent);font-size:9.5px;font-weight:600;letter-spacing:.04em;line-height:1.45;color:var(--muted);white-space:nowrap}

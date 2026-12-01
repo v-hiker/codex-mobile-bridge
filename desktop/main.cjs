@@ -173,9 +173,11 @@ async function installUpdate(candidate){
   }
   throw Error('无法启动应用更新进程。');
 }
+function windowBackground(){return nativeTheme.shouldUseDarkColors?'#11141a':'#f4f6fa';}
 function appearance(theme){
   if(theme!==undefined)saveAppearance(dataDir,theme);
   nativeTheme.themeSource=readAppearance(dataDir);
+  window?.setBackgroundColor?.(windowBackground());
   return {theme:nativeTheme.themeSource};
 }
 function setupUpdater(){
@@ -529,7 +531,7 @@ async function acknowledgeUpdate(){
   }
 }
 function createWindow(hidden=false){
-  window=new BrowserWindow({show:!hidden,width:1120,height:860,minWidth:860,minHeight:640,autoHideMenuBar:process.platform!=='darwin',title:t('Codex 手机网关'),icon:iconTheme.windowIcon(),backgroundColor:'#f4f6fa',webPreferences:{preload:path.join(__dirname,'preload.cjs'),nodeIntegration:false,contextIsolation:true,sandbox:true}});
+  window=new BrowserWindow({show:!hidden,width:1120,height:860,minWidth:860,minHeight:640,autoHideMenuBar:process.platform!=='darwin',title:t('Codex 手机网关'),icon:iconTheme.windowIcon(),backgroundColor:windowBackground(),webPreferences:{preload:path.join(__dirname,'preload.cjs'),nodeIntegration:false,contextIsolation:true,sandbox:true}});
   if(process.platform!=='darwin'){window.setMenuBarVisibility?.(false);window.removeMenu?.();}
   // The native title is owned by the main process, including locale changes.
   window.on('page-title-updated',event=>event.preventDefault());
@@ -553,6 +555,7 @@ else{
       language=normalize(app.getLocale());
       try{language=normalize(JSON.parse(fs.readFileSync(path.join(app.getPath('userData'),'language.json'),'utf8')).language);}catch{}
       dataDir=loadDataDir();publishLanguage(dataDir,language);appearance();
+      nativeTheme.on?.('updated',()=>window?.setBackgroundColor?.(windowBackground()));
       setupUpdater();register();
       if(process.platform!=='darwin')Menu?.setApplicationMenu?.(null);
       if(process.platform==='win32')app.setAppUserModelId('io.github.try2love.codexmobilebridge');

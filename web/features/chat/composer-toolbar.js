@@ -31,6 +31,7 @@ class ComposerToolbar {
     this.disposed = false;
     this.followUpMode = this.preferences.value.followUpMode;
     this.collapsed = false;
+    this.lastInputWidth = 0;
     this.buildLayout(hint);
     this.buildToolControls();
     this.buildSubmitControl(sendState);
@@ -376,8 +377,18 @@ class ComposerToolbar {
     });
     this.onLanguage = () => this.relabel();
     document.addEventListener('bridge-language', this.onLanguage);
-    this.overflowChanged = () => this.scheduleOverflow();
+    this.overflowChanged = () => {
+      this.scheduleOverflow();
+      if (!this.collapsed && !this.body.hidden) {
+        const width = this.input.clientWidth;
+        if (width > 0 && width !== this.lastInputWidth) {
+          this.lastInputWidth = width;
+          this.requestInputResize();
+        }
+      }
+    };
     this.resizeObserver = new ResizeObserver(this.overflowChanged);
+    this.resizeObserver.observe(this.frame);
     // Tool widths can change inside a group whose outer width stays fixed.
     for (const wrapper of Object.values(this.wrappers)) this.resizeObserver.observe(wrapper);
     this.scrollGroups = [this.groups.topLeft, this.groups.topRight, this.bottomScroll];
@@ -687,6 +698,7 @@ class ComposerToolbar {
       this.inputResizeFrame = null;
     }
     if (this.body.hidden) return;
+    if (this.input.clientWidth > 0) this.lastInputWidth = this.input.clientWidth;
     this.input.style.height = 'auto';
     this.input.style.height = Math.min(160, Math.max(48, this.input.scrollHeight)) + 'px';
   }
@@ -706,9 +718,7 @@ class ComposerToolbar {
     if (this.collapsed) {
       this.input.blur();
     } else {
-      this.input.style.height = 'auto';
-      this.input.style.height =
-        Math.min(160, Math.max(48, this.input.scrollHeight || 48)) + 'px';
+      this.resizeInput();
     }
     this.sync();
     if (moveFocus) {

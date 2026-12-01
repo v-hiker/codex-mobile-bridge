@@ -48,7 +48,7 @@
 @media(max-height:700px){:is(#model-dialog,.ds-model-dialog) .picker-head{margin-bottom:12px}:is(#model-form,.ds-model-form){gap:14px}:is(#model-dialog,.ds-model-dialog) .model-options{max-height:min(173px,24dvh)}}
 @media(max-width:350px){:is(#model-dialog,.ds-model-dialog) #model-refresh{justify-content:center;width:34px;padding:6px}:is(#model-dialog,.ds-model-dialog) #model-refresh span{display:none}}
 
-.goal-editor{display:block;width:100%;box-sizing:border-box;resize:vertical;min-height:5rem;margin:.5rem 0;padding:.6rem;font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:8px}
+.goal-editor{display:block;width:100%;box-sizing:border-box;resize:vertical;min-height:5rem;margin:.5rem 0;padding:.6rem;font:inherit;color:inherit;background:var(--raised);border:1px solid var(--line);border-radius:8px}
 
 .goal-state:has(.goal-editor){max-height:45dvh}
 

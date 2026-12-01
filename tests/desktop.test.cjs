@@ -1274,6 +1274,51 @@ test('native window title and local target copy respect their fixed origins',asy
   assert.match(opened[0],/#external$/);
 });
 
+test('desktop window background follows the saved appearance and system theme',async()=>{
+  const fs=require('node:fs'),vm=require('node:vm'),{EventEmitter}=require('node:events');
+  const main=path.resolve(__dirname,'../desktop/main.cjs'),requireMain=require('node:module').createRequire(main);
+  const windows=[];
+  let ready,savedTheme='dark',systemDark=false;
+  const nativeTheme=new class extends EventEmitter {
+    get shouldUseDarkColors(){return this.themeSource==='system'?systemDark:this.themeSource==='dark';}
+  }();
+  class Window extends EventEmitter {
+    constructor(options){
+      super();this.options=options;this.colors=[];windows.push(this);
+      this.webContents={setWindowOpenHandler(){},on(){},once(){}};
+    }
+    loadFile(){}
+    setBackgroundColor(color){this.colors.push(color);}
+  }
+  const app={requestSingleInstanceLock:()=>true,whenReady:()=>({then(fn){ready=fn;}}),on(){},getLocale:()=>'zh-CN',getPath:()=>'/fixture'};
+  const context=vm.createContext({__dirname:path.dirname(main),process:{platform:'linux',env:{}},require(name){
+    if(name==='electron')return {app,nativeTheme,BrowserWindow:Window};
+    if(name==='node:fs')return {readFileSync:()=>'{}'};
+    if(name==='./features/connections/qr.cjs')return {};
+    if(name==='./shell/appearance.cjs')return {readAppearance:()=>savedTheme,saveAppearance:(_dir,theme)=>{savedTheme=theme;}};
+    if(name==='./shell/icons.cjs')return {createIconTheme:()=>({windowIcon(){},start(){}})};
+    if(name==='./shared/gateway-language.cjs')return {publishLanguage(){}};
+    return requireMain(name);
+  }});
+  vm.runInContext(fs.readFileSync(main,'utf8'),context);
+  Object.assign(context,{loadDataDir:()=>'/fixture',setupUpdater(){},register(){},restoreOfficialService(){}});
+  await ready();
+  const [first]=windows;
+  assert.equal(first.options.backgroundColor,'#11141a');
+  assert.equal(first.options.show,true);
+  context.appearance('light');
+  assert.deepEqual(first.colors,['#f4f6fa']);
+  first.emit('closed');
+  context.appearance('system');
+  const second=context.createWindow(true);
+  assert.equal(second.options.backgroundColor,'#f4f6fa');
+  assert.equal(second.options.show,false);
+  systemDark=true;
+  nativeTheme.emit('updated');
+  assert.deepEqual(second.colors,['#11141a']);
+  assert.deepEqual(first.colors,['#f4f6fa']);
+});
+
 test('Windows and Linux desktop windows hide the native menu bar without affecting macOS',()=>{
   const fs=require('node:fs'),vm=require('node:vm'),requireMain=require('node:module').createRequire(path.resolve(__dirname,'../desktop/main.cjs'));
   for(const platform of ['win32','linux','darwin']){

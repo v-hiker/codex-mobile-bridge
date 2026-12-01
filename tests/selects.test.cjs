@@ -76,6 +76,7 @@ function createHarness() {
     constructor(type, init = {}) {
       this.type = type;
       this.bubbles = Boolean(init.bubbles);
+      this.key = init.key;
       this.defaultPrevented = false;
       this.propagationStopped = false;
       this.target = null;
@@ -593,6 +594,7 @@ function createHarness() {
   }
 
   return {
+    Event,
     window: windowObj,
     document: documentObj,
     body,
@@ -735,4 +737,82 @@ test('selects custom menu updates native select, emits input+change, and closes 
   assert.deepEqual(fired, ['input', 'change']);
   assert.equal(trigger.getAttribute('aria-expanded'), 'false');
   assert.equal(h.body.querySelector('.cmb-select-menu'), null);
+});
+
+test('open dialog hosts the listbox and keeps focus when choosing or dismissing an option', () => {
+  const h = createHarness();
+  const dialog = h.document.createElement('dialog');
+  dialog.setAttribute('open', '');
+  const field = h.document.createElement('label');
+  const select = h.document.createElement('select');
+  for (const value of ['stable', 'preview']) {
+    const option = h.document.createElement('option');
+    option.value = value;
+    option.textContent = value;
+    select.append(option);
+  }
+  field.append(select);
+  dialog.append(field);
+  h.body.append(dialog);
+  h.loadSelects();
+
+  const fired = [];
+  for (const type of ['input', 'change']) {
+    dialog.addEventListener(type, (e) => fired.push([e.type, e.target.value]));
+  }
+  const trigger = field.querySelector('.cmb-select-trigger');
+  trigger.click();
+  const menu = dialog.querySelector('[role="listbox"]');
+  assert.ok(menu && menu.parentNode === dialog, 'listbox must be a direct child of the open dialog');
+  const [stable, preview] = menu.querySelectorAll('[role="option"]');
+  assert.equal(h.document.activeElement, stable);
+  stable.dispatchEvent(new h.Event('keydown', { key: 'ArrowDown', bubbles: true }));
+  assert.equal(h.document.activeElement, preview);
+  preview.click();
+  assert.equal(select.value, 'preview');
+  assert.deepEqual(fired, [['input', 'preview'], ['change', 'preview']]);
+  assert.equal(h.body.querySelector('[role="listbox"]'), null);
+  assert.equal(h.document.activeElement, trigger);
+
+  trigger.dispatchEvent(new h.Event('keydown', { key: 'Enter', bubbles: true }));
+  const selected = dialog.querySelector('[aria-selected="true"]');
+  assert.equal(h.document.activeElement, selected);
+  const escape = new h.Event('keydown', { key: 'Escape', bubbles: true });
+  selected.dispatchEvent(escape);
+  assert.ok(escape.defaultPrevented);
+  assert.ok(escape.propagationStopped);
+  assert.equal(trigger.getAttribute('aria-expanded'), 'false');
+  assert.equal(h.body.querySelector('[role="listbox"]'), null);
+  assert.equal(h.document.activeElement, trigger);
+
+  trigger.click();
+  dialog.removeAttribute('open');
+  dialog.dispatchEvent(new h.Event('close'));
+  assert.equal(trigger.getAttribute('aria-expanded'), 'false');
+  assert.equal(h.body.querySelector('[role="listbox"]'), null);
+});
+
+test('appearance trigger keeps its field title and current value accessible beside the decorative SVG', () => {
+  const h = createHarness();
+  const title = h.document.createElement('span');
+  title.id = 'appearance-label';
+  title.textContent = '主题';
+  const select = h.document.createElement('select');
+  select.id = 'appearance';
+  select.setAttribute('aria-labelledby', title.id);
+  const option = h.document.createElement('option');
+  option.value = 'system';
+  option.textContent = '跟随系统';
+  select.append(option);
+  h.body.append(title, select);
+  h.loadSelects();
+
+  const trigger = h.body.querySelector('.cmb-select-trigger');
+  const [icon, label] = trigger.children;
+  assert.ok(icon.matches('svg.cmb-select-leading'));
+  assert.equal(icon.getAttribute('aria-hidden'), 'true');
+  assert.ok(label.matches('.cmb-select-label'));
+  assert.equal(label.textContent, '跟随系统');
+  assert.ok(label.id);
+  assert.deepEqual(trigger.getAttribute('aria-labelledby').split(/\s+/), [title.id, label.id]);
 });

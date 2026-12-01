@@ -2996,6 +2996,7 @@ const en={
   "正文字号": "Text size",
   "代码字号": "Code size",
   "阅读间距": "Reading spacing",
+  "外观与阅读细节": "Appearance & reading details",
   "紧凑": "Compact",
   "标准": "Standard",
   "宽松": "Relaxed",

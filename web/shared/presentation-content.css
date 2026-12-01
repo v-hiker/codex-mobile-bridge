@@ -89,6 +89,11 @@ dialog>.toast{top:14px}
 .range-label output{font-size:12px;color:var(--muted)}
 .picker input[type=range]{display:block;width:100%;padding:0;height:28px;border:0;background:none;margin:0}
 .appearance-note{color:var(--muted);margin:16px 0 0;font-size:11px!important}
+.appearance-disclosure>summary{display:flex;align-items:center;justify-content:space-between;min-height:36px;font-size:13px;font-weight:600;color:var(--text);cursor:pointer;list-style:none}
+.appearance-disclosure>summary::-webkit-details-marker{display:none}
+.appearance-disclosure>summary::after{content:"›";color:var(--muted);font-size:18px;font-weight:400;line-height:1;transition:transform .16s ease}
+.appearance-disclosure[open]>summary::after{transform:rotate(90deg)}
+.appearance-disclosure>.appearance-section:first-of-type{border-top:0;margin-top:8px;padding-top:8px}
 .appearance-actions{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-top:18px}
 .appearance-actions .primary{width:auto;min-width:92px}
 

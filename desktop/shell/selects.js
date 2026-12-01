@@ -20,6 +20,7 @@
   let flushesInTask = 0;
   let resetTaskScheduled = false;
   let openState = null;
+  let nextLabelId = 1;
 
   const valueDescriptor = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value');
   if (valueDescriptor && valueDescriptor.get && valueDescriptor.set && !HTMLSelectElement.prototype[VALUE_HOOK]) {
@@ -118,6 +119,21 @@
     return svg;
   }
 
+  function buildThemeIcon() {
+    const svg = svgEl('svg', {
+      class: 'cmb-select-leading',
+      viewBox: '0 0 16 16',
+      width: '14',
+      height: '14',
+      'aria-hidden': 'true',
+    });
+    svg.append(
+      svgEl('circle', { cx: '8', cy: '8', r: '6', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.35' }),
+      svgEl('path', { d: 'M8 2a6 6 0 0 0 0 12Z', fill: 'currentColor' })
+    );
+    return svg;
+  }
+
   function buildCheck() {
     const svg = svgEl('svg', {
       class: 'cmb-select-check',
@@ -177,6 +193,12 @@
     }
   }
 
+  function syncAriaAttribute(trigger, name, value) {
+    if (trigger.getAttribute(name) === value) return;
+    if (value === null) trigger.removeAttribute(name);
+    else trigger.setAttribute(name, value);
+  }
+
   function syncTrigger(select) {
     const state = enhanced.get(select);
     if (!state) return;
@@ -219,12 +241,10 @@
     if (wrap.classList.contains('is-unsaved') !== isUnsaved) {
       wrap.classList.toggle('is-unsaved', isUnsaved);
     }
-    const ariaLabel = select.getAttribute('aria-label') || '';
-    const currentAriaLabel = trigger.getAttribute('aria-label') || '';
-    if (ariaLabel !== currentAriaLabel) {
-      if (ariaLabel) trigger.setAttribute('aria-label', ariaLabel);
-      else trigger.removeAttribute('aria-label');
-    }
+    const labelledBy = select.getAttribute('aria-labelledby')?.trim();
+    if (labelledBy && !label.id) label.id = `cmb-select-value-${nextLabelId++}`;
+    syncAriaAttribute(trigger, 'aria-label', select.getAttribute('aria-label') || null);
+    syncAriaAttribute(trigger, 'aria-labelledby', labelledBy ? `${labelledBy} ${label.id}` : null);
 
     if (openState && openState.select === select) {
       if (trigger.disabled || wrap.hidden || !inDocument(select)) {
@@ -292,7 +312,8 @@
     menu.setAttribute('role', 'listbox');
     if (select.id === 'language' || select.id === 'appearance') menu.classList.add('cmb-select-menu-compact');
     populateMenu(select, menu);
-    document.body.append(menu);
+    const menuHost = state.trigger.closest('dialog[open]') || document.body;
+    menuHost.append(menu);
     positionMenu(state.trigger, menu);
 
     state.wrap.classList.add('is-open');
@@ -326,6 +347,7 @@
     const label = document.createElement('span');
     label.className = 'cmb-select-label';
     if (select.id === 'language') trigger.append(buildGlobe());
+    if (select.id === 'appearance') trigger.append(buildThemeIcon());
     trigger.append(label, buildChevron());
     wrap.append(trigger);
 
@@ -417,6 +439,12 @@
 
   document.addEventListener('change', (e) => {
     if (e.target?.tagName === 'SELECT') syncTrigger(e.target);
+  }, true);
+
+  document.addEventListener('close', (e) => {
+    if (openState?.menu.parentNode === e.target && e.target.matches('dialog:not([open])')) {
+      closeOpenMenu();
+    }
   }, true);
 
   document.addEventListener('pointerdown', (e) => {
@@ -513,7 +541,7 @@
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ['disabled', 'hidden', 'style', 'aria-invalid', 'data-unsaved', 'selected'],
+      attributeFilter: ['disabled', 'hidden', 'style', 'aria-invalid', 'aria-label', 'aria-labelledby', 'data-unsaved', 'selected'],
       characterData: true,
     });
   };
