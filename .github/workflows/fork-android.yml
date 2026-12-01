@@ -1,0 +1,74 @@
+name: Fork Android APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    if: github.repository == 'v-hiker/codex-mobile-bridge' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: android-signing
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Prepare Android SDK and dependencies
+        run: bash scripts/ci-android-build.sh --prepare-only
+      - name: Build signed fork APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          CMB_ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          keystore=$(mktemp "$RUNNER_TEMP/fork-android-XXXXXXXX.p12")
+          trap 'rm -f -- "$keystore"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          unset KEYSTORE_BASE64
+          python3 scripts/build-mobile-android.py --fork --keystore "$keystore" --output-dir dist/mobile-fork
+      - name: Verify certificate, installed identity and version
+        env:
+          CERT_SHA256: 97fc6fe2bdf3b6fb1b39f813fcde0b053ac6329a992dcafe7fb7da334d8dc76c
+        run: |
+          set -euo pipefail
+          sdk="$ANDROID_HOME/build-tools/35.0.0"
+          cd dist/mobile-fork
+          apks=(*.apk)
+          test "${#apks[@]}" -eq 1
+          apk=${apks[0]}
+          "$sdk/apksigner" verify --verbose --print-certs "$apk" | tee "$RUNNER_TEMP/apk-certs.txt"
+          actual=$(sed -n 's/^Signer #[0-9]\+ certificate SHA-256 digest: //p' "$RUNNER_TEMP/apk-certs.txt")
+          test "$actual" = "$CERT_SHA256"
+          "$sdk/aapt2" dump badging "$apk" > "$RUNNER_TEMP/apk-badging.txt"
+          python3 - <<'PY'
+          import json, os, re
+          from pathlib import Path
+          from xml.etree import ElementTree
+          root = Path(os.environ['GITHUB_WORKSPACE'])
+          manifest = ElementTree.parse(root / 'mobile/android/AndroidManifest.xml').getroot()
+          code = manifest.attrib['{http://schemas.android.com/apk/res/android}versionCode']
+          version = json.loads((root / 'package.json').read_text())['version']
+          badging = (Path(os.environ['RUNNER_TEMP']) / 'apk-badging.txt').read_text()
+          identity = re.search(r"^package: name='([^']+)' versionCode='(\d+)' versionName='([^']+)'", badging, re.M)
+          assert identity and identity.groups() == ('io.github.vhiker.codexbridge', code, version), 'Unexpected APK identity'
+          assert "application-label:'Codex Bridge (v-hiker)'" in badging, 'Unexpected launcher label'
+          print('Verified package, versionCode and versionName:', *identity.groups())
+          PY
+          sha256sum "$apk" | tee SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mobile-Android-v-hiker
+          path: |
+            dist/mobile-fork/*.apk
+            dist/mobile-fork/SHA256SUMS.txt
+          if-no-files-found: error

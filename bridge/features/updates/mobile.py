@@ -121,7 +121,7 @@ class MobileUpdates:
         selected = max(candidates, key=lambda r: version_key(r['version'])) if candidates else None
         if selected and (selected['size'] <= 0 or selected['sha256'] is None):
             raise ValueError('发布信息已变化或缺少校验信息，请重新检查更新')
-        return {'supported': True, 'release': selected}
+        return {'supported': True, 'repository': REPO, 'release': selected}
 
     def _cleanup(self):
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)

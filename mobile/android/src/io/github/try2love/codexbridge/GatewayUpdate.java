@@ -40,6 +40,7 @@ final class GatewayUpdate {
  MobileRelease check(String current)throws IOException {
   JSONObject value=request("/api/mobile/update?current="+URLEncoder.encode(current,"UTF-8"),null);
   if(!value.optBoolean("supported")||!value.has("release"))throw new IOException("此网关暂不支持协助更新，请先更新电脑网关");
+  if(!MobileRelease.acceptsGatewayRepository(value.optString("repository",null)))throw new IOException("电脑网关的更新来源与此应用不匹配，请使用同一发布来源的网关。");
   if(value.isNull("release"))return null;
   try{
    JSONObject row=value.getJSONObject("release");MobileRelease release=new MobileRelease(row.getString("version"),row.optString("notes"),row.getLong("size"),row.getString("sha256"));

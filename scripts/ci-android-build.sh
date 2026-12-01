@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Ephemeral CI only: adapt preinstalled Linux tools to the existing APK builder.
+# Adapt the hosted Linux runner's SDK and JDK to the APK builder.
 set -euo pipefail
 test "${GITHUB_ACTIONS:-}" = true
 test "$(uname -s)" = Linux
+case "${1:-}" in ''|--prepare-only) ;; *) exit 2 ;; esac
 tools=.tmp/mobile-tools
 test ! -e "$tools"
 "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
@@ -16,6 +17,9 @@ curl --fail --location --silent --show-error --retry 2 \
 printf '%s  %s\n' 8d8064c1636fdaef7189dd9055c7d59950a8940a12f2293956446ec3c109fd82 \
   "$tools/zxing-core-3.5.3.jar" | sha256sum --check
 printf '%s\n' ca1349214a356cd7958651b2d5a0e1f3811a9c4b > "$tools/zxing.sha1"
+if [[ "${1:-}" == --prepare-only ]]; then
+  exit 0
+fi
 export CMB_ANDROID_STORE_PASSWORD=ci-fixture-only
 "$JAVA_HOME/bin/keytool" -genkeypair -keystore "$tools/ci-fixture.p12" \
   -storepass:env CMB_ANDROID_STORE_PASSWORD -keypass:env CMB_ANDROID_STORE_PASSWORD \

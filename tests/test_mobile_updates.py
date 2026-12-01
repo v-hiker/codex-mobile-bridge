@@ -9,7 +9,7 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
-from bridge.features.updates.mobile import MobileUpdates, API, asset_name, asset_url, redirect_allowed, ReleaseRedirect
+from bridge.features.updates.mobile import MobileUpdates, API, REPO, asset_name, asset_url, redirect_allowed, ReleaseRedirect
 from urllib.request import Request
 import test_bridge as support
 
@@ -58,8 +58,10 @@ class MobileUpdateTests(unittest.TestCase):
 
     def test_channel_selection_and_metadata_cache(self):
         self.service._open = Mock(return_value=Response(json.dumps([row('2.0.4-beta.1'), row(), row('2.0.5', draft=True)]).encode()))
-        self.assertEqual(self.service.check('2.0.2')['release']['version'], '2.0.3')
-        self.assertIsNone(self.service.check('2.0.3')['release'])
+        available = self.service.check('2.0.2')
+        self.assertEqual(available['release']['version'], '2.0.3')
+        self.assertEqual(available['repository'], REPO)
+        self.assertEqual(self.service.check('2.0.3'), {'supported': True, 'repository': REPO, 'release': None})
         self.assertEqual(self.service.check('2.0.3-beta.1')['release']['version'], '2.0.4-beta.1')
         self.service._open.assert_called_once_with(API)
         with self.assertRaises(ValueError): self.service.check('../etc')

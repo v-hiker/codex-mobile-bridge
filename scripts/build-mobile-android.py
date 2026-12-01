@@ -9,13 +9,17 @@ import shutil
 import subprocess
 import sys
 import zipfile
+from android_build_variant import variant_inputs
 
 ROOT = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument('--output-dir', type=Path, default=ROOT/'dist/mobile-preview')
+parser.add_argument('--output-dir', type=Path)
 parser.add_argument('--keystore', type=Path, required=True)
 parser.add_argument('--store-pass-env', default='CMB_ANDROID_STORE_PASSWORD')
-parser.add_argument('--isolated-preview', action='store_true', help='Build the separate Bridge app (compatible with Bridge Preview); preserve the installed stable app.')
+target = parser.add_mutually_exclusive_group()
+target.add_argument('--isolated-preview', dest='variant', action='store_const', const='isolated-preview', help='Build the separate Bridge app (compatible with Bridge Preview).')
+target.add_argument('--fork', dest='variant', action='store_const', const='fork', help='Build Codex Bridge (v-hiker) under its independent Android package.')
+parser.set_defaults(variant='default')
 options = parser.parse_args()
 key = options.keystore.resolve()
 if not key.is_file():
@@ -33,7 +37,7 @@ android = next((sdk/'platforms').glob('*/android.jar'))
 zxing = tools/'zxing-core-3.5.3.jar'
 if hashlib.sha1(zxing.read_bytes()).hexdigest() != (tools/'zxing.sha1').read_text().strip():
     raise SystemExit('ZXing checksum mismatch')
-work = ROOT/'.tmp/mobile-preview/android-build'
+work = ROOT/'.tmp/mobile-preview'/('android-build-fork' if options.variant == 'fork' else 'android-build')
 work.mkdir(parents=True, exist_ok=True)
 for name in ('gen', 'classes', 'dex'):
     folder = work/name
@@ -44,15 +48,10 @@ env = {**os.environ, 'JAVA_HOME': str(jdk), 'PATH': str(jdk/'bin')+os.pathsep+os
 def run(*args):
     subprocess.run([str(a) for a in args], env=env, check=True, cwd=ROOT)
 source = ROOT/'mobile/android'
-manifest = source/'AndroidManifest.xml'
-if options.isolated_preview:
-    manifest = work/'AndroidManifest.xml'
-    manifest.write_text((source/'AndroidManifest.xml').read_text().replace(
-        'io.github.try2love.codexbridge.preview', 'io.github.try2love.codexbridge.previewchannel').replace(
-        'android:label="Codex Bridge"', 'android:label="Bridge"'))
+manifest, sources = variant_inputs(source, work, options.variant)
 run(build_tools/'aapt2','compile','--dir',source/'res','-o',work/'resources.zip')
 run(build_tools/'aapt2','link','-I',android,'--manifest',manifest,'--java',work/'gen','-o',work/'base.apk',work/'resources.zip')
-java = list((source/'src').rglob('*.java')) + list((work/'gen').rglob('*.java'))
+java = sources + list((work/'gen').rglob('*.java'))
 run(jdk/'bin/javac','-encoding','UTF-8','--release','8','-classpath',str(android)+os.pathsep+str(zxing),'-d',work/'classes',*java)
 run(build_tools/'d8','--lib',android,'--min-api','26','--output',work/'dex',*list((work/'classes').rglob('*.class')),zxing)
 shutil.copy2(work/'base.apk',work/'unsigned.apk')
@@ -74,7 +73,8 @@ with zipfile.ZipFile(work/'unsigned.apk','a') as archive:
     archive.write(ROOT/'mobile/NOTICE.md','assets/NOTICE.md')
     archive.write(ROOT/'mobile/licenses/ZXing-LICENSE.txt','assets/ZXing-LICENSE.txt')
 run(build_tools/'zipalign','-f','4',work/'unsigned.apk',work/'aligned.apk')
-out = options.output_dir.resolve()
+default_dir = ROOT/'dist'/('mobile-fork' if options.variant == 'fork' else 'mobile-preview')
+out = (options.output_dir or default_dir).resolve()
 out.mkdir(parents=True,exist_ok=True)
 version = json.loads((ROOT/'package.json').read_text())['version']
 apk = out/('Codex-Mobile-Bridge-'+version+'-Android.apk')

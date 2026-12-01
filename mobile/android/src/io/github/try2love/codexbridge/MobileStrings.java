@@ -345,6 +345,7 @@ values.put("请填写完整的 HTTPS 网关地址，或局域网 HTTP 地址，�
   values.put("电脑更新响应过大","The computer's update response is too large.");
   values.put("电脑更新响应无效","Invalid update response from the computer.");
   values.put("电脑返回的更新信息无效","Invalid release information from the computer.");
+  values.put("电脑网关的更新来源与此应用不匹配，请使用同一发布来源的网关。","This gateway uses a different update source. Connect to a gateway from the same publisher.");
   values.put("电脑下载失败，请重试","The computer download failed. Try again.");
   values.put("电脑下载超时，请稍后重试","The computer download timed out. Try again later.");
   values.put("更新信息无效","Invalid update information.");

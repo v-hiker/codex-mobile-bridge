@@ -1,5 +1,7 @@
 # Android 与 iOS App
 
+本 fork 的 Android 版本在 [Fork Android APK 构建记录](https://github.com/v-hiker/codex-mobile-bridge/actions/workflows/fork-android.yml) 中提供。打开成功的构建，下载 `mobile-Android-v-hiker` 并解压安装 APK。首次打开 **Codex Bridge (v-hiker)** 时重新扫码添加电脑；后续可覆盖安装同一 fork 的升级包。构建与备份约定见 [fork Android 签名说明](../.agents/notes/implemented/2026-12-01-fork-android-signing.md)。
+
 手机扫描网关二维码后连接 Codex、Claude Desktop 和 DeepSeek Harness，电脑继续执行任务。手机 App 保存多台电脑，提供原生扫码、剪贴板、文件下载和通知；浏览器入口同时保留。
 
 **[v2.2.1 发布页](https://github.com/try2love/codex-mobile-bridge/releases/tag/v2.2.1)** · [完整更新说明](../RELEASE_NOTES.md) · [桌面客户端接入](../docs/deepseek-harness.md)
