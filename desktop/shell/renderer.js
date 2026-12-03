@@ -225,7 +225,7 @@ function tab(name){const requested=name;name=moduleName(name);activeTab=name;
   }
   if(name==='accounts'&&!$('accounts-content').hidden&&!$('accounts-content').closest('[data-client-config]')?.classList.contains('client-config-hidden'))accountsPanel?.refresh();else accountsPanel?.resume();
   document.querySelectorAll('[data-tab]').forEach(node=>node.classList.toggle('active',node.dataset.tab===name));
-  window.GatewayLayout?.tab(name,{section:requested});$('page-title').textContent=t(titles[name]);if(snapshot)updateDirty();if(name==='advanced')loadLogs();if(name==='devices')loadDevices();if(snapshot)renderUpdate();
+  window.GatewayLayout?.tab(name,{section:requested});$('page-title').textContent=t(titles[name]);if(snapshot)updateDirty();if(name==='advanced'){loadLogs();if(activeMaintenanceTab==='general')requestLoginStartupRefresh();}if(name==='devices')loadDevices();if(snapshot)renderUpdate();
   if(['desktop-sessions','harness'].includes(requested))document.querySelectorAll('[data-panel="'+requested+'"] > details').forEach(node=>node.open=true);
 }
 document.querySelectorAll('[data-tab]').forEach(button=>button.onclick=()=>tab(button.dataset.tab));
@@ -474,8 +474,9 @@ function render(value,watchRevision=watchPanel.revision){
   renderUpdate();
   loadSavedSecrets();
 }
-let renderedSnapshot='',renderedDirty=false,renderedRevision=-1;
-async function refresh(force=false){if(loading||(document.hidden&&force!==true))return;loading=true;try{const revision=watchPanel.revision,networkRevision=networkAdaptationRevision,value=await api.snapshot();if(networkRevision!==networkAdaptationRevision)value.networkAdaptation=networkAdaptationState;const signature=JSON.stringify(value);if(signature!==renderedSnapshot||renderedDirty!==dirty||renderedRevision!==revision||startingUntil){render(value,revision);renderedSnapshot=signature;renderedDirty=dirty;renderedRevision=revision;}}catch(e){feedback(e.message,true);}finally{loading=false;}}
+let renderedSnapshot='',renderedDirty=false,renderedRevision=-1,loginStartupRefreshPending=false;
+function requestLoginStartupRefresh(){loginStartupRefreshPending=true;if(snapshot)refresh();}
+async function refresh(force=false){if(loading||(document.hidden&&force!==true))return;loading=true;const refreshLoginStartup=loginStartupRefreshPending;loginStartupRefreshPending=false;let failed=false;try{const revision=watchPanel.revision,networkRevision=networkAdaptationRevision,value=await (refreshLoginStartup?api.snapshot({refreshLoginStartup:true}):api.snapshot());if(networkRevision!==networkAdaptationRevision)value.networkAdaptation=networkAdaptationState;const signature=JSON.stringify(value);if(signature!==renderedSnapshot||renderedDirty!==dirty||renderedRevision!==revision||startingUntil){render(value,revision);renderedSnapshot=signature;renderedDirty=dirty;renderedRevision=revision;}}catch(e){failed=true;if(refreshLoginStartup)loginStartupRefreshPending=true;feedback(e.message,true);}finally{loading=false;if(!failed&&loginStartupRefreshPending&&!document.hidden)refresh();}}
 function collect(){const rows=snapshot?.networkInterfaces||[],selected=rows.filter(row=>lanDraft.includes(row.id));return {...(snapshot?.loginStartup?.supported?{loginStartup:$('login-startup').checked}:{}),preferences:{autoStart:$('auto-start').checked,port:Number($('port').value),lan:$('lan').checked,lanInterfaces:$('lan-scope').value==='all'?null:[...lanDraft],lanAddresses:$('lan-scope').value==='all'?null:[...new Set(selected.flatMap(row=>row.addresses||[]))],localAccess:$('local-access').checked,connections:connectionDraft.map(row=>row.accessMode==='external'||row.accessMode==='nas'?{...row,publicUrl:normalizeExternalUrl(row.publicUrl||'')}:row),cloudflared:$('cloudflared').value.trim(),codexHome:$('codex-home').value.trim(),ipcPath:$('ipc-path').value.trim(),codexBin:$('codex-bin').value.trim()},auth:{sessionHours:Number($('session-hours').value),mode:$('auth-mode').value,username:$('username').value.trim(),password:submittedSecret('password'),revokeBoundDevices:$('revoke-bound-devices').checked},origins:$('origins').value.split('\n').map(s=>s.trim()).filter(Boolean),notifications:{mobileEnabled:$('mobile-enabled').checked,mobileAppLinks:$('mobile-app-links').checked,securityEnabled:$('security-enabled').checked,addressEnabled:$('address-enabled').checked,addressName:$('address-name').value.trim(),pushplusEnabled:$('pushplus-enabled').checked,pushplusToken:submittedSecret('pushplus-token'),clearPushplusToken:$('clear-pushplus-token').checked,enabled:$('ntfy-enabled').checked,server:$('ntfy-server').value.trim(),topic:$('ntfy-topic').value.trim(),token:submittedSecret('ntfy-token'),clearToken:$('clear-token').checked,barkEnabled:$('bark-enabled').checked,barkServer:$('bark-server').value.trim(),barkKey:submittedSecret('bark-key'),clearBarkKey:$('clear-bark-key').checked,clickBase:$('click-base').value.trim(),includeTitle:$('include-title').checked,includeAnswer:$('include-answer').checked}};}
 $('settings').onsubmit=async event=>{
   event.preventDefault();if(saving||busyActions.size)return;const invalid=[...$('settings').querySelectorAll('input,textarea,select')].find(node=>(gatewayFieldIds.has(node.id)||node.dataset.connectionField)&&!node.disabled&&!node.validity.valid&&(!node.closest('.connection-card')||connectionDraft.find(row=>row.id===node.closest('.connection-card').dataset.connectionId)?.enabled));if(invalid){focusField(invalid);feedback(invalid.validationMessage,true);return;}saving=true;$('save').disabled=true;const submitted=fieldValues(),submittedConnections=JSON.stringify(connectionDraft),submittedLan=JSON.stringify(lanDraft);
@@ -575,7 +576,7 @@ $('refresh-logs').onclick=loadLogs;
 for(const id of ['password','ntfy-token','bark-key','pushplus-token'])secretControl($(id));
 api.language().then(applyLanguage).catch(error=>feedback(error.message,true)).then(()=>refresh(true)).then(()=>{if(snapshot?.preferences.autoStart&&!snapshot.updateManaged&&!snapshot.runtime.running&&!snapshot.runtime.portOccupied)$('start').click();});
 let refreshTimer=setInterval(refresh,3000);
-document.addEventListener('visibilitychange',()=>{clearInterval(refreshTimer);refreshTimer=null;if(!document.hidden){refresh();refreshTimer=setInterval(refresh,3000);}});
+document.addEventListener('visibilitychange',()=>{clearInterval(refreshTimer);refreshTimer=null;if(!document.hidden){if(activeTab==='advanced'&&activeMaintenanceTab==='general')loginStartupRefreshPending=true;refresh();refreshTimer=setInterval(refresh,3000);}});
 
 function applyLanguage(value){
   BridgeI18n.setLanguage(value==='en'?'en':'zh');BridgeI18n.apply();if(typeof accountsPanel!=="undefined")accountsPanel?.render();
@@ -720,7 +721,7 @@ $('update-versions-download').onclick=async()=>{
   finally{updateBusy=false;updateCacheState.stale=true;renderUpdate();}
 };
 $('update-versions-install').onclick=()=>{if(updateVersionsState.candidateId&&updateVersionsState.candidateId===snapshot?.update?.candidateId)return $('install-update').onclick();};
-document.querySelectorAll('[data-maintenance-tab]').forEach(button=>button.addEventListener('click',()=>{activeMaintenanceTab=button.dataset.maintenanceTab;if(activeMaintenanceTab==='updates'){loadUpdateCache();loadUpdateVersions();}}));
+document.querySelectorAll('[data-maintenance-tab]').forEach(button=>button.addEventListener('click',()=>{activeMaintenanceTab=button.dataset.maintenanceTab;if(activeMaintenanceTab==='updates'){loadUpdateCache();loadUpdateVersions();}else if(activeMaintenanceTab==='general')requestLoginStartupRefresh();}));
 function renderUpdate(){
   const value=snapshot?.update;if(!value)return;
   const busy=['downloading','preparing','restarting'].includes(value.state)||updateBusy||updateCacheState.deleting;

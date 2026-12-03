@@ -40,8 +40,10 @@ function createLoginStartup(app,{platform=process.platform,executable=process.ex
         return {supported:true,enabled:values.Type==='Application'&&values.Hidden!=='true'&&values['X-GNOME-Autostart-enabled']!=='false'&&values.Exec===linuxCommand()};
       }catch(error){if(error.code==='ENOENT')return {supported:true,enabled:false};throw error;}
     }
+    // Electron 44's Windows lookup misses quoted executable paths containing spaces,
+    // and its GetLoginItemSettingsHelper leaks a StartupApproved\Run registry key handle
+    // whenever a matching entry is read; callers on Windows must not poll status() on timers.
     let settings=app.getLoginItemSettings(options);
-    // Electron 44's Windows lookup misses quoted executable paths containing spaces.
     if(executable.includes(' ')&&!settings.launchItems?.some(item=>item.name===options.name)){
       settings=app.getLoginItemSettings({...options,path:'"'+executable+'"'});
     }
@@ -72,6 +74,7 @@ function createLoginStartup(app,{platform=process.platform,executable=process.ex
     }else app.setLoginItemSettings(platform==='darwin'?{openAtLogin:enabled}:{...options,openAtLogin:enabled});
     const current=status();
     if(current.enabled!==enabled&&!(enabled&&current.requiresApproval))throw Error('登录自启设置保存失败，请重试。');
+    return current;
   }
   return {status,validate,set,hidden:(argv,initial=false)=>supported&&platform!=='linux'&&(argv.includes(argument)||(initial&&platform==='darwin'&&!!app.getLoginItemSettings().wasOpenedAtLogin))};
 }

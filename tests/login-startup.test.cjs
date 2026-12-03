@@ -6,12 +6,12 @@ const temporary=()=>fs.mkdtempSync(path.join(__dirname,'../.tmp/login-startup-')
 test('macOS registration reports approval and distinguishes login from manual reopening',()=>{
   let settings={openAtLogin:false,status:'not-registered',wasOpenedAtLogin:true},written;
   const app={isPackaged:true,getLoginItemSettings:()=>settings,setLoginItemSettings:value=>{written=value;settings={...settings,status:value.openAtLogin?'requires-approval':'not-registered',openAtLogin:false};}};
-  const startup=createLoginStartup(app,{platform:'darwin'});
-  startup.set(true);assert.deepEqual(written,{openAtLogin:true});
-  assert.equal(startup.status().requiresApproval,true);assert.equal(startup.status().enabled,false);
-  assert.equal(startup.hidden([],true),true);assert.equal(startup.hidden([]),false);
-  settings={...settings,openAtLogin:true,status:'enabled'};assert.equal(startup.status().enabled,true);
-  startup.set(false);assert.equal(startup.status().requiresApproval,false);
+    const startup=createLoginStartup(app,{platform:'darwin'});
+    assert.deepEqual(startup.set(true),{supported:true,enabled:false,requiresApproval:true});assert.deepEqual(written,{openAtLogin:true});
+    assert.equal(startup.status().requiresApproval,true);assert.equal(startup.status().enabled,false);
+    assert.equal(startup.hidden([],true),true);assert.equal(startup.hidden([]),false);
+    settings={...settings,openAtLogin:true,status:'enabled'};assert.equal(startup.status().enabled,true);
+    assert.deepEqual(startup.set(false),{supported:true,enabled:false,requiresApproval:false});assert.equal(startup.status().requiresApproval,false);
 });
 
 test('Linux autostart uses a permanent AppImage path and disabling writes a user override',()=>{

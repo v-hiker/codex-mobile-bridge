@@ -17,6 +17,11 @@ relaunchMacUpdate({app,process});
 const {createLoginStartup,restoreDevelopmentEnvironment}=require('./login-startup.cjs');
 restoreDevelopmentEnvironment(app);
 const loginStartup=createLoginStartup(app);
+let loginStartupState=null;
+function readLoginStartup(refresh=false){
+  if(refresh||!loginStartupState)loginStartupState=loginStartup.status();
+  return loginStartupState;
+}
 const {spawn}=require('node:child_process');
 const {randomUUID}=require('node:crypto');
 const {interfaces}=require('./features/connections/network.cjs');
@@ -123,7 +128,7 @@ function worker(action,payload){
   if(writes)workerWrites++;
   if(action==='snapshot'&&snapshotPending)return snapshotPending;
   const options=workerFor({packaged:app.isPackaged,resources:process.resourcesPath,root,dataDir});
-  const result=(action==='snapshot'&&!updater?.busy?snapshotWorker.read(options):['accounts','account','cli-access','desktop-sessions','start','stop','save'].includes(action)?managementWorker.call(options,action,payload):runWorker(options,action,payload)).then(value=>['snapshot','save'].includes(action)?{...value,networkInterfaces:value.networkInterfaces??interfaces(),cloudflaredInstall:installStatus,update:updater?.status(),updateResult:updateResult(),updateManaged:updateManaged(),loginStartup:loginStartup.status()}:value).finally(()=>{if(writes)workerWrites--;});
+  const result=(action==='snapshot'&&!updater?.busy?snapshotWorker.read(options):['accounts','account','cli-access','desktop-sessions','start','stop','save'].includes(action)?managementWorker.call(options,action,payload):runWorker(options,action,payload)).then(value=>['snapshot','save'].includes(action)?{...value,networkInterfaces:value.networkInterfaces??interfaces(),cloudflaredInstall:installStatus,update:updater?.status(),updateResult:updateResult(),updateManaged:updateManaged(),loginStartup:readLoginStartup()}:value).finally(()=>{if(writes)workerWrites--;});
   if(action==='snapshot')snapshotPending=result.then(value=>{lastSnapshot=value;return value;}).finally(()=>{snapshotPending=null;});
   return action==='snapshot'?snapshotPending:result;
 }
@@ -358,9 +363,23 @@ function register(){
       if(payload.loginStartup)payload={...payload,preferences:{...payload.preferences,autoStart:true}};
     }
     try{
-      const value=await worker(action,payload);
-      if(action==='save'&&payload?.loginStartup!==undefined){loginStartup.set(payload.loginStartup);value.loginStartup=loginStartup.status();}
-      if(action==='snapshot')tray?.observe(value);
+      const value=await worker(action,action==='snapshot'?undefined:payload);
+      if(action==='save'&&payload?.loginStartup!==undefined){
+        const current=readLoginStartup();
+        if(current.enabled!==payload.loginStartup||current.requiresApproval){
+          loginStartupState=null;
+          const updated=loginStartup.set(payload.loginStartup);
+          loginStartupState=updated||loginStartup.status();
+        }
+        value.loginStartup=loginStartupState;
+      }
+      if(action==='snapshot'){
+        const refreshLogin=!updateQuitting&&(process.platform!=='win32'||Boolean(payload?.refreshLoginStartup));
+        const snapshotValue=refreshLogin?{...value,loginStartup:readLoginStartup(true)}:value;
+        if(refreshLogin&&lastSnapshot===value)lastSnapshot=snapshotValue;
+        tray?.observe(snapshotValue);
+        return snapshotValue;
+      }
       return value;
     }catch(error){if(error.validation)return {validationError:{message:error.message,...error.validation}};throw error;}
   });

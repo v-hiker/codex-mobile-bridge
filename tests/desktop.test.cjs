@@ -1573,3 +1573,147 @@ test('desktop answer preview can be saved as the only changed notification setti
  assert.equal(submitted,true);
  assert.equal(ui.nodes.get('save-bar').hidden,true);
 });
+
+test('main process caches Windows login startup status across polls and refreshes on demand',async()=>{
+  const fs=require('node:fs'),vm=require('node:vm'),requireMain=require('node:module').createRequire(path.resolve(__dirname,'../desktop/main.cjs'));
+  function loadMain(platform){
+    const handlers={},snapshotPayloads=[];let instance,statusReads=0,setCalls=0,failSet=false,enabled=false,requiresApproval=false;
+    class Window{
+      constructor(){instance=this;this.webContents={mainFrame:{url:require('node:url').pathToFileURL(path.resolve(__dirname,'../desktop/index.html')).href},setWindowOpenHandler(){},on(){},once(){}};}
+      on(){}loadFile(){}getTitle(){return 'Codex 手机网关';}setTitle(){}
+    }
+    const context=vm.createContext({__dirname:path.resolve(__dirname,'../desktop'),process:{env:{},platform,argv:[],execPath:'C:/Program Files/Codex Mobile Bridge.exe',resourcesPath:'/res'},require(name){
+      if(name==='electron')return {app:{isPackaged:true,getVersion:()=>'2.2.2',requestSingleInstanceLock:()=>true,whenReady:()=>({then(){}}),on(){},getPath:()=>'.tmp'},nativeTheme:{shouldUseDarkColors:false},BrowserWindow:Window,ipcMain:{handle:(channel,handler)=>handlers[channel]=handler},clipboard:{writeText(){}},shell:{openExternal(){}}};
+      if(name==='node:fs')return {...fs,mkdirSync(){},writeFileSync(){},readFileSync:(p,...a)=>String(p).endsWith('desktop-update-result.json')?'':fs.readFileSync(p,...a)};
+      if(name==='./features/connections/qr.cjs')return {};
+      if(name==='./shared/gateway-language.cjs')return {publishLanguage(){}};
+      if(name==='./features/connections/network.cjs')return {interfaces:()=>[]};
+      if(name==='./shared/controller.cjs')return {
+        workerFor:options=>options,
+        runWorker:async()=>{throw Error('unexpected runWorker');},
+        createSnapshotWorker:()=>({read:async options=>{snapshotPayloads.push(options);return {runtime:{running:false},urls:[]};},close(){}}),
+        createManagementWorker:()=>({call:async(_options,action,payload)=>({action,preferences:payload?.preferences||{}}),close(){}}),
+      };
+      if(name==='./login-startup.cjs')return {
+        restoreDevelopmentEnvironment(){},
+        createLoginStartup:()=>({
+          status:()=>{statusReads++;return {supported:true,enabled,...(requiresApproval?{requiresApproval:true}:{})};},
+          validate(){},
+          set:next=>{setCalls++;if(failSet)throw Error('保存失败');enabled=next;return {supported:true,enabled};},
+          hidden:()=>false,
+        }),
+      };
+      return requireMain(name);
+    }});
+    vm.runInContext(fs.readFileSync(path.resolve(__dirname,'../desktop/main.cjs'),'utf8'),context);
+    vm.runInContext("dataDir='/fixture';updater={busy:false,status(){return {};}};",context);
+    context.createWindow();context.register();
+    const event={sender:instance.webContents,senderFrame:instance.webContents.mainFrame};
+    return {context,handlers,event,snapshotPayloads,
+      counts:()=>({statusReads,setCalls}),
+      setExternal:value=>{enabled=value;},
+      setApproval:value=>{requiresApproval=value;},
+      setFail:value=>{failSet=value;}};
+  }
+
+  const win=loadMain('win32');
+  for(let i=0;i<5;i++)await win.context.worker('snapshot');
+  assert.equal(win.counts().statusReads,1);
+  for(let i=0;i<4;i++){
+    const snap=await win.handlers['bridge:snapshot'](win.event);
+    assert.equal(snap.loginStartup.enabled,false);
+  }
+  assert.equal(win.counts().statusReads,1);
+
+  win.setExternal(true);
+  assert.equal((await win.handlers['bridge:snapshot'](win.event)).loginStartup.enabled,false);
+  assert.equal(win.counts().statusReads,1);
+  const refreshed=await win.handlers['bridge:snapshot'](win.event,{refreshLoginStartup:true});
+  assert.equal(refreshed.loginStartup.enabled,true);
+  assert.equal(win.counts().statusReads,2);
+  assert.equal(win.snapshotPayloads.every(item=>item.refreshLoginStartup===undefined),true);
+
+  const unchanged=await win.handlers['bridge:save'](win.event,{loginStartup:true,preferences:{autoStart:true}});
+  assert.equal(unchanged.loginStartup.enabled,true);
+  assert.deepEqual(win.counts(),{statusReads:2,setCalls:0});
+
+  const changed=await win.handlers['bridge:save'](win.event,{loginStartup:false,preferences:{autoStart:false}});
+  assert.equal(changed.loginStartup.enabled,false);
+  assert.deepEqual(win.counts(),{statusReads:2,setCalls:1});
+  assert.equal((await win.handlers['bridge:snapshot'](win.event)).loginStartup.enabled,false);
+  assert.equal(win.counts().statusReads,2);
+
+  win.setFail(true);
+  await assert.rejects(win.handlers['bridge:save'](win.event,{loginStartup:true,preferences:{autoStart:true}}),/保存失败/);
+  win.setFail(false);win.setExternal(true);
+  assert.equal((await win.handlers['bridge:snapshot'](win.event)).loginStartup.enabled,true);
+  assert.equal(win.counts().statusReads,3);
+
+  const mac=loadMain('darwin');
+  await mac.context.worker('snapshot');
+  await mac.context.worker('snapshot');
+  assert.equal(mac.counts().statusReads,1);
+  mac.setApproval(true);
+  const macSnap=await mac.handlers['bridge:snapshot'](mac.event);
+  assert.equal(macSnap.loginStartup.requiresApproval,true);
+  assert.equal(mac.counts().statusReads,2);
+});
+
+test('preload and renderer request login-startup refresh only when entering maintenance general tab',async()=>{
+  const fs=require('node:fs'),vm=require('node:vm');
+  let exposedApi;const ipcCalls=[];
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../desktop/preload.cjs'),'utf8'),{
+    process:{platform:'win32'},
+    require:()=>({contextBridge:{exposeInMainWorld(_name,value){exposedApi=value;}},ipcRenderer:{invoke:(...args)=>ipcCalls.push(args)}}),
+  });
+  exposedApi.snapshot();
+  exposedApi.snapshot({});
+  exposedApi.snapshot({refreshLoginStartup:true,extra:'ignored'});
+  assert.deepEqual(structuredClone(ipcCalls),[['bridge:snapshot'],['bridge:snapshot'],['bridge:snapshot',{refreshLoginStartup:true}]]);
+
+  const ui=await renderer('zh-CN',{platform:'win32',loginStartup:{supported:true,enabled:false}});
+  const snapshotCalls=[];
+  ui.api.snapshot=async options=>{snapshotCalls.push(options);return structuredClone(ui.value);};
+  const maintListeners={};
+  const maintButtons=[
+    {dataset:{maintenanceTab:'general'},addEventListener(type,fn){maintListeners.general=fn;}},
+    {dataset:{maintenanceTab:'updates'},addEventListener(type,fn){maintListeners.updates=fn;}},
+  ];
+  ui.context.document.querySelectorAll=selector=>selector==='[data-maintenance-tab]'?maintButtons:[];
+  const code=fs.readFileSync(path.join(__dirname,'../desktop/shell/renderer.js'),'utf8');
+  ui.run(code.split('\n').find(line=>line.startsWith("document.querySelectorAll('[data-maintenance-tab]')")));
+
+  const calls=()=>structuredClone(snapshotCalls);
+  await ui.poll();
+  assert.deepEqual(calls(),[undefined]);
+
+  ui.run("tab('updates')");await new Promise(setImmediate);
+  assert.deepEqual(calls(),[undefined]);
+
+  ui.run("tab('advanced')");await new Promise(setImmediate);
+  assert.deepEqual(calls(),[undefined,{refreshLoginStartup:true}]);
+
+  await ui.poll();
+  assert.deepEqual(calls(),[undefined,{refreshLoginStartup:true},undefined]);
+
+  maintListeners.updates();
+  await new Promise(setImmediate);
+  assert.deepEqual(calls(),[undefined,{refreshLoginStartup:true},undefined]);
+
+  maintListeners.general();
+  await new Promise(setImmediate);
+  assert.deepEqual(calls(),[undefined,{refreshLoginStartup:true},undefined,{refreshLoginStartup:true}]);
+
+  ui.context.document.hidden=true;await ui.context.document.visibilitychange();
+  ui.context.document.hidden=false;await ui.context.document.visibilitychange();
+  await new Promise(setImmediate);
+  assert.equal(snapshotCalls.length,5);
+  assert.deepEqual(calls()[4],{refreshLoginStartup:true});
+
+  ui.run("tab('overview')");
+  ui.context.document.hidden=true;await ui.context.document.visibilitychange();
+  ui.context.document.hidden=false;await ui.context.document.visibilitychange();
+  await new Promise(setImmediate);
+  assert.equal(snapshotCalls.length,6);
+  assert.equal(snapshotCalls[5],undefined);
+});
