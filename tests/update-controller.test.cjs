@@ -27,6 +27,7 @@ function controller({ready='valid',readyAt=0,pending=false,spawnError=false,exit
         shell:{openExternal:async url=>calls.opened.push(url),openPath:async file=>{calls.opened.push(file);return shellError;},showItemInFolder:file=>calls.revealed.push(file)}};
       if(name==='./features/updates/mac-handoff.cjs')return {...requireMain(name),relaunchMacUpdate(){}};
       if(name==='./features/connections/qr.cjs')return {};
+      if(name==='./features/connections/cloud.cjs')return {validateCloud:v=>v,withWebAddressQR:async v=>v,advertisedWebOrigin:()=>'',webOpenAllowed:()=>false};
       if(name==='node:crypto')return {randomUUID:()=> 'verified-token'};
       if(name==='node:fs')return fixtureFiles?fs:{mkdirSync(){},writeFileSync(){},renameSync(){},openSync:()=>0,closeSync(){},
         readFileSync(file){

@@ -69,6 +69,7 @@ const context=vm.createContext({__dirname:path.dirname(${JSON.stringify(main)}),
   require(name){
     if(name==='electron')return {app};
     if(name==='./features/connections/qr.cjs')return {};
+    if(name==='./features/connections/cloud.cjs')return {validateCloud:v=>v,withWebAddressQR:async v=>v,advertisedWebOrigin:()=>'',webOpenAllowed:()=>false};
     if(name==='./shared/controller.cjs')return {createSnapshotWorker:()=>({close(){}}),createManagementWorker:()=>({close(){}}),workerFor:()=>({}),runWorker:async(_,action,payload)=>{
       if(action!=='update-prepare')throw Error(action);
       fs.writeFileSync(f.plan,JSON.stringify(payload));return {helper:f.helper,plan:f.plan};
