@@ -15,7 +15,7 @@ DESKTOP_ACTIONS = [
 ]
 PRIVATE_ACTIONS = [
     'codex-desktop-launch', 'codex-desktop-runtime', '--terminal-child',
-    'zcode-pipe-host', 'local-service-host', 'antigravity-hook', '-h', '--help',
+    'zcode-pipe-host', 'local-service-host', 'antigravity-hook',
 ]
 if sys.argv[1:2] == ['codex-desktop-launch']:
     parser = argparse.ArgumentParser()
@@ -34,14 +34,15 @@ if '--' in gateway_arguments:
 gateway_action = (bool(gateway_arguments) and gateway_arguments[0] in DESKTOP_ACTIONS
                   and any(value == '--data-dir' or value.startswith('--data-dir=') for value in gateway_arguments[1:]))
 private_action = bool(sys.argv[1:]) and sys.argv[1] in PRIVATE_ACTIONS
-if __name__ == '__main__' and sys.platform == 'win32' and not gateway_action and not private_action and sys.argv[1:]:
+if sys.platform == 'win32' and not gateway_action and not private_action:
     from bridge.clients.codex.desktop_runtime_windows import inherited_cli, run_cli_passthrough
     inherited_result = inherited_cli(sys.argv[1:])
     if inherited_result is not None:
         raise SystemExit(inherited_result)
-    code = run_cli_passthrough(sys.argv[1:])
-    if code is not None:
-        raise SystemExit(code)
+    if __name__ == '__main__' and sys.argv[1:]:
+        code = run_cli_passthrough(sys.argv[1:])
+        if code is not None:
+            raise SystemExit(code)
 if sys.argv[1:2] == ['codex-desktop-runtime']:
     parser = argparse.ArgumentParser()
     parser.add_argument('--configuration', required=True)
