@@ -1791,3 +1791,18 @@ test('preload and renderer request login-startup refresh only when entering main
   assert.equal(snapshotCalls.length,6);
   assert.equal(snapshotCalls[5],undefined);
 });
+
+test('renderUpdate shows protected Windows installer prompt and live download MiB and mirror status',async()=>{
+  const ui=await renderer('zh-CN',{platform:'win32'});
+  const base={current:'2.2.2',version:'2.2.3-preview.1',candidateId:'c1',intent:'update',requiresConfirmation:false};
+  ui.publish({update:{...base,state:'available',manualInstall:true,format:'exe',installDirProtected:true,assetName:'Codex-Mobile-Bridge-2.2.3-preview.1-Windows-x64-Setup.exe'}});
+  assert.match(ui.nodes.get('update-state').textContent,/管理员权限/);
+  assert.equal(ui.nodes.get('install-update').textContent,'下载并启动安装程序');
+  assert.equal(ui.nodes.get('install-update').hidden,false);
+
+  ui.publish({update:{...base,state:'downloading',source:'mirror',received:52428800,total:104857600}});
+  const half=ui.run('updateCacheSize(52428800)'),total=ui.run('updateCacheSize(104857600)');
+  assert.equal(ui.nodes.get('update-state').textContent,`正在通过镜像通道下载更新… ${half} / ${total} (50%)`);
+  assert.equal(ui.nodes.get('update-progress').hidden,false);
+  assert.equal(ui.nodes.get('update-progress').value,50);
+});

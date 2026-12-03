@@ -8,6 +8,10 @@ const RELEASES=`https://api.github.com/repos/${REPO}/releases?per_page=100`;
 // manifest signature, and the ZIP is checked against its signed SHA-256.
 const MIRROR='https://gh-proxy.com/';
 const MIRROR_RETRIES=new Set([403,429,500,502,503,504]);
+const OFFICIAL_CONNECT_TIMEOUT_MS=12000;
+const OFFICIAL_STALL_TIMEOUT_MS=20000;
+const MIRROR_CONNECT_TIMEOUT_MS=25000;
+const MIRROR_STALL_TIMEOUT_MS=45000;
 const MAX_PACKAGE=1024*1024*1024;
 // The helper hands these values to its new GUI. Launch Services may also pass
 // the same environment to a different installation well after the swap.
@@ -68,26 +72,49 @@ function allowedMirrorUrl(value){
   return allowedUrl(value);
 }
 function isAbort(error){return error?.name==='AbortError'||error?.code==='ABORT_ERR';}
-async function fetchWithMirror(fetch,url,{signal,headers}){
-  const officialHeaders={...headers};
-  const attempts=[['official',url,officialHeaders]];
-  if(signal?.aborted)return fetch(allowedUrl(url),{signal,headers:officialHeaders});
-  try{allowedUrl(url);}catch(error){if(isAbort(error))throw error;throw error;}
-  attempts.push(['mirror',mirrorUrl(url),officialHeaders]);
-  let lastError;
-  for(const [index,[label,target,requestHeaders]] of attempts.entries()){
-    try{
-      const response=await fetch(allowedMirrorUrl(target),{signal,headers:requestHeaders});
-      if(response.ok||label==='mirror'||!MIRROR_RETRIES.has(response.status))return response;
-      await response.body?.cancel();
-      lastError=Error(`更新服务返回 ${response.status}。`);
-    }catch(error){
-      if(isAbort(error))throw error;
-      lastError=error;
-      if(index===attempts.length-1)throw error;
+function abortReason(signal,fallback='Aborted'){return signal?.reason instanceof Error?signal.reason:Object.assign(Error(String(signal?.reason||fallback)),{name:'AbortError'});}
+function startTimer(fn,ms){const timer=typeof setTimeout==='function'&&ms>0?setTimeout(fn,ms):null;timer?.unref?.();return timer;}
+function stopTimer(timer){if(timer&&typeof clearTimeout==='function')clearTimeout(timer);}
+function withAbortRace(promise,signal){
+  if(!signal)return promise;
+  if(signal.aborted)return Promise.reject(abortReason(signal));
+  return new Promise((resolve,reject)=>{
+    const onAbort=()=>reject(abortReason(signal));
+    signal.addEventListener('abort',onAbort,{once:true});
+    Promise.resolve(promise).then(
+      value=>{signal.removeEventListener('abort',onAbort);resolve(value);},
+      error=>{signal.removeEventListener('abort',onAbort);reject(error);}
+    );
+  });
+}
+async function readTransferResponse(response,{limit,signal,stallMs,file,onProgress,source,abortController}){
+  let reader=null,chunks=[],hash=createHash('sha256'),size=0,handle=null,stallTimer=null;
+  const resetStall=()=>{
+    stopTimer(stallTimer);stallTimer=null;
+    if(abortController)stallTimer=startTimer(()=>abortController.abort(Object.assign(Error('更新下载长时间无响应。'),{code:'CMB_ATTEMPT_TIMEOUT'})),stallMs);
+  };
+  try{
+    reader=response.body.getReader();
+    if(file)handle=await fs.open(file,'wx',0o600);
+    onProgress(0,{source});
+    for(;;){
+      resetStall();
+      const {done,value}=await withAbortRace(reader.read(),signal);
+      stopTimer(stallTimer);stallTimer=null;
+      if(done)break;
+      size+=value.length;
+      if(size>limit)throw Error('更新下载超出大小限制。');
+      const bytes=Buffer.from(value);
+      hash.update(bytes);
+      if(handle)await handle.writeFile(bytes);else chunks.push(bytes);
+      onProgress(size,{source});
     }
+    return {size,sha256:hash.digest('hex'),bytes:file?undefined:Buffer.concat(chunks)};
+  }finally{
+    stopTimer(stallTimer);stallTimer=null;
+    await handle?.close();
+    await reader?.cancel?.().catch(()=>{});
   }
-  throw lastError||Error('无法获取更新，请检查网络后重试。');
 }
 function assetName(v,platform,arch,format=platform==='linux'?'deb':'zip'){
   version(v);
@@ -125,27 +152,59 @@ function manifest(bytes,key,{current,platform,arch,expected,format=platform==='l
   }
   // Historical releases without signed Linux hashes can only offer the official
   // release page. Their public checksum file is not an authenticated manifest.
-  if(platform==='linux'&&!asset)return {version:value.version,notes:typeof value.notes==='string'?value.notes.slice(0,20000):'',manualRelease:true,
-    releasePage:`https://github.com/${REPO}/releases/tag/v${value.version}`,transition:{intent,from:current,to:value.version,dataFormat:value.dataFormat||'bridge-data-v1'}};
+  if((platform==='linux'||platform==='win32'&&format==='exe')&&!asset)return {version:value.version,notes,manualRelease:true,
+    releasePage:`https://github.com/${REPO}/releases/tag/v${value.version}`,transition};
   if(!asset||asset.name!==name||!Number.isSafeInteger(asset.size)||asset.size<=0||asset.size>MAX_PACKAGE||!/^[a-f0-9]{64}$/.test(asset.sha256))throw Error('更新包校验信息不完整。');
-  return {version:value.version,notes:typeof value.notes==='string'?value.notes.slice(0,20000):'',asset:{...asset,url:releaseUrl(value.version,name)},
-    transition:{intent,from:current,to:value.version,dataFormat:value.dataFormat||'bridge-data-v1'}};
+  return {version:value.version,notes,asset:{...asset,url:releaseUrl(value.version,name)},
+    ...(platform==='win32'&&format==='exe'?{manualInstall:true,format:'exe'}:{}),transition};
 }
-async function transfer(fetch,url,{limit,signal,file,onProgress=()=>{},catalogue=false}){
-  const options={signal,headers:{'User-Agent':'Codex-Mobile-Bridge','Accept':url===RELEASES||catalogue?'application/vnd.github+json':'application/octet-stream'}};
-  const response=await (catalogue?fetch(allowedCatalogueUrl(url),options):fetchWithMirror(fetch,url,options));
-  if(catalogue&&response.url&&response.url!==url){await response.body?.cancel();throw Error('更新地址未通过来源检查。');}
-  if(!response.ok){await response.body?.cancel();throw Error('无法获取更新，请检查网络后重试。');}
-  const reader=response.body.getReader(),chunks=[],hash=createHash('sha256');let size=0,handle;
-  try{
-    if(file)handle=await fs.open(file,'wx',0o600);
-    for(;;){const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>limit)throw Error('更新下载超出大小限制。');
-      const bytes=Buffer.from(value);hash.update(bytes);
-      if(handle)await handle.writeFile(bytes);else chunks.push(bytes);
-      onProgress(size);
+async function transfer(fetch,url,{limit,signal,file,onProgress=()=>{},catalogue=false,connectTimeoutMs,stallTimeoutMs,mirrorConnectTimeoutMs,mirrorStallTimeoutMs}){
+  const accept=url===RELEASES||catalogue?'application/vnd.github+json':'application/octet-stream';
+  const headers={'User-Agent':'Codex-Mobile-Bridge','Accept':accept};
+  if(catalogue){
+    const response=await withAbortRace(fetch(allowedCatalogueUrl(url),{signal,headers}),signal);
+    if(response.url&&response.url!==url){await response.body?.cancel();throw Error('更新地址未通过来源检查。');}
+    if(!response.ok){await response.body?.cancel();throw Error('无法获取更新，请检查网络后重试。');}
+    return readTransferResponse(response,{limit,signal,stallMs:0,file,onProgress,source:'official'});
+  }
+  allowedUrl(url);
+  const attempts=signal?.aborted
+    ?[['official',url,connectTimeoutMs??OFFICIAL_CONNECT_TIMEOUT_MS,stallTimeoutMs??OFFICIAL_STALL_TIMEOUT_MS]]
+    :[['official',url,connectTimeoutMs??OFFICIAL_CONNECT_TIMEOUT_MS,stallTimeoutMs??OFFICIAL_STALL_TIMEOUT_MS],
+      ['mirror',mirrorUrl(url),mirrorConnectTimeoutMs??MIRROR_CONNECT_TIMEOUT_MS,mirrorStallTimeoutMs??MIRROR_STALL_TIMEOUT_MS]];
+  let lastError;
+  for(const [index,[label,target,connectMs,stallMs]] of attempts.entries()){
+    const attemptController=new AbortController();
+    const combined=signal?AbortSignal.any([signal,attemptController.signal]):attemptController.signal;
+    let connectTimer=null;
+    try{
+      if(!combined.aborted)connectTimer=startTimer(()=>attemptController.abort(Object.assign(Error('更新连接超时。'),{code:'CMB_ATTEMPT_TIMEOUT'})),connectMs);
+      const response=await withAbortRace(fetch(allowedMirrorUrl(target),{signal:combined,headers}),combined);
+      stopTimer(connectTimer);connectTimer=null;
+      if(!response.ok){
+        await response.body?.cancel();
+        if(label==='official'&&attempts.length>1&&MIRROR_RETRIES.has(response.status)){
+          lastError=Error(`更新服务返回 ${response.status}。`);
+          continue;
+        }
+        throw Error('无法获取更新，请检查网络后重试。');
+      }
+      return await readTransferResponse(response,{limit,signal:combined,stallMs,file,onProgress,source:label,abortController:attemptController});
+    }catch(error){
+      stopTimer(connectTimer);connectTimer=null;
+      if(file)await fs.rm(file,{force:true}).catch(()=>{});
+      lastError=error;
+      const nonRetryable=signal?.aborted
+        ||error?.message==='更新下载超出大小限制。'
+        ||error?.message==='更新地址未通过来源检查。'
+        ||error?.message==='无法获取更新，请检查网络后重试。';
+      if(nonRetryable||index===attempts.length-1){
+        if(!signal?.aborted&&error?.code==='CMB_ATTEMPT_TIMEOUT')throw Error('更新下载超时，请检查网络后重试。');
+        throw error;
+      }
     }
-    return {size,sha256:hash.digest('hex'),bytes:file?undefined:Buffer.concat(chunks)};
-  }finally{await handle?.close();await reader.cancel();}
+  }
+  throw lastError||Error('无法获取更新，请检查网络后重试。');
 }
 function cacheName(candidate,platform,arch,format){
   if(platform==='linux')return `verified-${candidate.asset.sha256}-${candidate.asset.name}`;
@@ -191,9 +250,9 @@ async function cleanDownloadStaging(directory){
   }catch(error){if(error.code!=='ENOENT')throw error;}
 }
 class Updater{
-  constructor({current,platform=process.platform,arch=process.arch,format=platform==='linux'?'deb':'zip',key,fetch,catalogueFetch=fetch,directory,install,preflight,supported=true,installSupported=supported,skipFile,onChange}){
+  constructor({current,platform=process.platform,arch=process.arch,format=platform==='linux'?'deb':'zip',key,fetch,catalogueFetch=fetch,directory,install,preflight,supported=true,installSupported=supported,skipFile,onChange,installDirProtected=false,transferOptions={}}){
     if(platform!=='linux'&&format==='deb')format='zip';
-    Object.assign(this,{current,platform,arch,format,key,fetch,catalogueFetch,directory,apply:install,preflight,supported,installSupported,skipFile,onChange});
+    Object.assign(this,{current,platform,arch,format,key,fetch,catalogueFetch,directory,apply:install,preflight,supported,installSupported,skipFile,onChange,installDirProtected:!!installDirProtected,transferOptions:transferOptions||{}});
     this.currentChannel=currentChannel(current);this.channel=this.currentChannel;this.checkToken=0;
     this.catalogueAssets=new Map();this.cacheHandoffs=new Set();this.catalogueToken=0;
     this.set(supported?'idle':'unsupported');
@@ -202,8 +261,14 @@ class Updater{
   status(){return {...this.state};}
   get busy(){return ['downloading','preparing','restarting'].includes(this.state.state);}
   set(state,extra={}){this.state={current:this.current,currentChannel:this.currentChannel,channel:this.channel,canInstall:this.supported&&this.installSupported,...extra,state};this.onChange?.();return this.status();}
-  details(candidate){return {version:candidate.version,notes:candidate.notes,candidateId:candidate.id,intent:candidate.transition.intent,
-    requiresConfirmation:candidate.transition.intent!=='update',...(candidate.selected?{selected:true,format:candidate.format,assetName:candidate.asset.name,manualInstall:!!candidate.manualInstall}:this.platform==='linux'?{manualInstall:true}:{}),...(candidate.manualRelease?{manualRelease:true}:{})};}
+  details(candidate){
+    const manual=!!(candidate.manualInstall||this.platform==='linux');
+    return {version:candidate.version,notes:candidate.notes,candidateId:candidate.id,intent:candidate.transition.intent,
+      requiresConfirmation:candidate.transition.intent!=='update',...(this.installDirProtected?{installDirProtected:true}:{}),
+      ...(candidate.selected?{selected:true,format:candidate.format,assetName:candidate.asset.name,manualInstall:!!candidate.manualInstall}:
+        manual?{manualInstall:true,...(candidate.format||this.format?{format:candidate.format||this.format}:{}),...(candidate.asset?.name?{assetName:candidate.asset.name}:{})}:{}),
+      ...(candidate.manualRelease?{manualRelease:true}:{})};
+  }
   async listVersions(){
     if(!this.supported)throw Error('此系统暂无应用内更新包。');
     const token=++this.catalogueToken,assets=new Map(),releases=[],seen=new Set();
@@ -388,8 +453,15 @@ class Updater{
         await fs.rm(archive,{force:true});
         staging=await fs.mkdtemp(path.join(this.directory,'download-'));
         const temporary=path.join(staging,'package.tmp');
-        const downloaded=await transfer(this.fetch,candidate.asset.url,{signal:AbortSignal.timeout(15*60*1000),limit:candidate.asset.size,file:temporary,
-          onProgress:received=>this.set('downloading',{...details,received,total:candidate.asset.size})});
+        let lastEmit=0,lastSource=null;
+        const downloaded=await transfer(this.fetch,candidate.asset.url,{signal:AbortSignal.timeout(15*60*1000),limit:candidate.asset.size,file:temporary,...this.transferOptions,
+          onProgress:(received,meta={})=>{
+            const source=meta.source||null,now=Date.now();
+            if(received===0||received>=candidate.asset.size||source!==lastSource||now-lastEmit>=120){
+              lastEmit=now;lastSource=source;
+              this.set('downloading',{...details,received,total:candidate.asset.size,...(source?{source}:{})});
+            }
+          }});
         if(downloaded.size!==candidate.asset.size||downloaded.sha256!==candidate.asset.sha256)throw Error('更新包校验失败，已取消安装。');
         await fs.rename(temporary,archive);
         await fs.rm(staging,{recursive:true,force:true});
@@ -416,7 +488,7 @@ class Updater{
     this.set('preparing',details);
     try{
       if(candidate.manualRelease){await this.apply(candidate);return this.set('manual-release',details);}
-      await this.preflight?.();
+      if(!(this.installDirProtected&&candidate.manualInstall))await this.preflight?.();
       archive=await this.package(candidate,details);
       this.set('preparing',details);
       // Complete packages remain available after a successful restart and may
@@ -428,4 +500,4 @@ class Updater{
     }catch(error){return this.set('error',{...details,message:error.message,...(archive&&(candidate.manualInstall||this.platform==='linux')?{path:archive}:{})});}
   }
 }
-module.exports={Updater,activeUpdateHandoff,version,compare,manifest,assetName,allowedUrl,allowedCatalogueUrl,allowedMirrorUrl,mirrorUrl,releaseUrl,RELEASES,MIRROR,transfer,cacheName,validCache,cleanDownloadStaging};
+module.exports={Updater,activeUpdateHandoff,version,compare,manifest,assetName,allowedUrl,allowedCatalogueUrl,allowedMirrorUrl,mirrorUrl,releaseUrl,RELEASES,MIRROR,OFFICIAL_CONNECT_TIMEOUT_MS,OFFICIAL_STALL_TIMEOUT_MS,MIRROR_CONNECT_TIMEOUT_MS,MIRROR_STALL_TIMEOUT_MS,transfer,cacheName,validCache,cleanDownloadStaging};

@@ -6,7 +6,7 @@ const requireMain=require('node:module').createRequire(main);
 
 // Exercise the real controller with a virtual helper and clock. No app, files,
 // gateway, or actual update process is started by these failure-path tests.
-function controller({ready='valid',readyAt=0,pending=false,spawnError=false,exited=false,platform='win32',packaged=true,environment={},execPath='/fixture/app/Bridge.exe',userData='/fixture/user',fixtureFiles=false,packageName='codex-mobile-bridge-desktop',confirm=async()=>({response:0}),shellError=''}={}){
+function controller({ready='valid',readyAt=0,pending=false,spawnError=false,exited=false,platform='win32',packaged=true,environment={},execPath='/fixture/app/Bridge.exe',userData='/fixture/user',fixtureFiles=false,unwritable=false,packageName='codex-mobile-bridge-desktop',confirm=async()=>({response:0}),shellError=''}={}){
   let now=0;
   const calls={exit:[],quit:0,closed:0,managementClosed:0,workers:[],dialogs:[],opened:[],revealed:[]},timers=[],intervals=[],handlers=new Map();
   const app={isPackaged:packaged,setPath(){},requestSingleInstanceLock:()=>true,whenReady:()=>({then(){}}),on(){},
@@ -29,7 +29,7 @@ function controller({ready='valid',readyAt=0,pending=false,spawnError=false,exit
       if(name==='./features/connections/qr.cjs')return {};
       if(name==='./features/connections/cloud.cjs')return {validateCloud:v=>v,withWebAddressQR:async v=>v,advertisedWebOrigin:()=>'',webOpenAllowed:()=>false};
       if(name==='node:crypto')return {randomUUID:()=> 'verified-token'};
-      if(name==='node:fs')return fixtureFiles?fs:{mkdirSync(){},writeFileSync(){},renameSync(){},openSync:()=>0,closeSync(){},
+      if(name==='node:fs')return fixtureFiles?fs:{mkdirSync(){},writeFileSync(){},renameSync(){},openSync(){if(unwritable)throw Object.assign(Error('EPERM'),{code:'EPERM'});return 0;},closeSync(){},unlinkSync(){},
         readFileSync(file){
           if(file===path.join(path.dirname(main),'features/updates/update-public-key.pem'))return fs.readFileSync(file);
           if(ready==='missing'||now<readyAt)throw Error('ENOENT');
@@ -372,4 +372,14 @@ test('Windows install-update auto-stops blocking instances and retries install c
   assert.equal(states[0].state,'preparing');
   assert.match(states[0].message,/自动停止关联实例/);
   assert.deepEqual(JSON.parse(JSON.stringify(f.calls.workers)),[{action:'update-stop-blockers',payload:{target:path.dirname('/fixture/app/Bridge.exe'),force:true}}]);
+});
+
+test('Windows unwritable install target configures protected exe updater and rejects in-place preflight',async()=>{
+  const f=controller({platform:'win32',packaged:true,unwritable:true});
+  f.context.setupUpdater();
+  const updater=vm.runInContext('updater',f.context);
+  assert.equal(updater.format,'exe');
+  assert.equal(updater.installDirProtected,true);
+  await assert.rejects(updater.preflight(),/管理员权限.*\.exe/i);
+  assert.equal(f.calls.workers.length,0);
 });

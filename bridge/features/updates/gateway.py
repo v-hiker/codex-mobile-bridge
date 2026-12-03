@@ -681,22 +681,28 @@ def registry_version(target, version):
     if os.name != 'nt':
         return
     import winreg
-    # Only update an existing per-user registration for this exact installation.
+    # Update existing Uninstall registrations (HKCU per-user or HKLM all-users
+    # when elevated) for this exact installation directory.
     base = r'Software\Microsoft\Windows\CurrentVersion\Uninstall'
-    try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, base) as root:
-            for index in range(winreg.QueryInfoKey(root)[0]):
-                with winreg.OpenKey(root, winreg.EnumKey(root, index), 0, winreg.KEY_READ | winreg.KEY_SET_VALUE) as key:
+    for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        try:
+            with winreg.OpenKey(hive, base) as root:
+                for index in range(winreg.QueryInfoKey(root)[0]):
                     try:
-                        uninstall = winreg.QueryValueEx(key, 'UninstallString')[0]
-                        match = re.match(r'^"([^"]+)"', uninstall)
-                        name = winreg.QueryValueEx(key, 'DisplayName')[0]
-                        if name == APP and match and Path(match[1]).parent.resolve() == target.resolve():
-                            winreg.SetValueEx(key, 'DisplayVersion', 0, winreg.REG_SZ, version)
+                        subkey_name = winreg.EnumKey(root, index)
+                        with winreg.OpenKey(root, subkey_name, 0, winreg.KEY_READ | winreg.KEY_SET_VALUE) as key:
+                            uninstall = winreg.QueryValueEx(key, 'UninstallString')[0]
+                            match = re.match(r'^"([^"]+)"', uninstall)
+                            name = winreg.QueryValueEx(key, 'DisplayName')[0]
+                            matched_name = name == APP or (isinstance(name, str) and name.startswith(APP + ' '))
+                            if matched_name and match and Path(match[1]).parent.resolve() == target.resolve():
+                                winreg.SetValueEx(key, 'DisplayVersion', 0, winreg.REG_SZ, version)
+                                if name != APP:
+                                    winreg.SetValueEx(key, 'DisplayName', 0, winreg.REG_SZ, f'{APP} {version}')
                     except OSError:
                         continue
-    except OSError:
-        pass  # Portable installations have no registration.
+        except OSError:
+            continue  # Hive unreadable (e.g. non-admin HKLM) or portable install.
 
 
 def move_app(source, destination):

@@ -112,6 +112,55 @@ cmb_stop_done:
       ${If} $CustomElevatedDir != ""
         StrCpy $INSTDIR $CustomElevatedDir
       ${EndIf}
+    ${Else}
+      Push $R0
+      Push $R1
+      Push $R2
+      Push $R3
+      Push $R4
+      Push $0
+      Push $1
+      ReadRegStr $R0 HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation
+      ${If} $R0 == ""
+        ReadRegStr $R1 HKLM "${INSTALL_REGISTRY_KEY}" InstallLocation
+        ${If} $R1 != ""
+          ; Restore machine-wide InstallLocation (e.g. D:\Program Files\Codex Mobile Bridge)
+          ; when no per-user location exists and the user did not pass /D=... on the CLI.
+          StrLen $R2 "$CMDLINE"
+          StrCpy $R3 0
+          StrCpy $R4 "0"
+          ${Do}
+            ${If} $R3 >= $R2
+              ${Break}
+            ${EndIf}
+            StrCpy $0 "$CMDLINE" 3 $R3
+            ${If} $0 == "/D="
+              ${If} $R3 == 0
+                StrCpy $R4 "1"
+                ${Break}
+              ${EndIf}
+              IntOp $1 $R3 - 1
+              StrCpy $1 "$CMDLINE" 1 $1
+              ${If} $1 == " "
+              ${OrIf} $1 == '"'
+                StrCpy $R4 "1"
+                ${Break}
+              ${EndIf}
+            ${EndIf}
+            IntOp $R3 $R3 + 1
+          ${Loop}
+          ${If} $R4 == "0"
+            StrCpy $INSTDIR $R1
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
+      Pop $1
+      Pop $0
+      Pop $R4
+      Pop $R3
+      Pop $R2
+      Pop $R1
+      Pop $R0
     ${EndIf}
   !macroend
 

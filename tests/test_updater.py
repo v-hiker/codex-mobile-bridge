@@ -441,5 +441,61 @@ class TransactionTests(unittest.TestCase):
         self.assertIn('start-old', self.calls)
 
 
+class RegistryVersionTests(unittest.TestCase):
+    def test_registry_version_updates_hkcu_and_hklm_and_ignores_denied_hklm(self):
+        import sys
+        import types
+        target = Path(r'D:\Program Files\Codex Mobile Bridge')
+        uninstall_str = f'"{target / "Uninstall Codex Mobile Bridge.exe"}" /allusers'
+        other_str = r'"C:\OtherApp\Uninstall.exe"'
+        stores = {
+            ('HKCU', 'sub-user'): {'UninstallString': uninstall_str, 'DisplayName': updater.APP, 'DisplayVersion': '2.2.1'},
+            ('HKLM', '36883bea-4af2-555e-ace9-54ede116018b'): {'UninstallString': uninstall_str, 'DisplayName': f'{updater.APP} 2.2.2', 'DisplayVersion': '2.2.2'},
+            ('HKLM', 'other-app'): {'UninstallString': other_str, 'DisplayName': updater.APP, 'DisplayVersion': '1.0.0'},
+        }
+        fake_winreg = types.SimpleNamespace(
+            HKEY_CURRENT_USER='HKCU',
+            HKEY_LOCAL_MACHINE='HKLM',
+            KEY_READ=1,
+            KEY_SET_VALUE=2,
+            REG_SZ=1,
+        )
+        deny_hklm = False
+
+        class FakeKey:
+            def __init__(self, hive, sub=None):
+                self.hive = hive
+                self.sub = sub
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+
+        def open_key(root_or_hive, subkey, reserved=0, access=0):
+            if isinstance(root_or_hive, FakeKey):
+                return FakeKey(root_or_hive.hive, subkey)
+            if root_or_hive == 'HKLM' and deny_hklm:
+                raise PermissionError('Access is denied')
+            return FakeKey(root_or_hive)
+
+        fake_winreg.OpenKey = open_key
+        fake_winreg.QueryInfoKey = lambda key: (sum(1 for h, _ in stores if h == key.hive),)
+        fake_winreg.EnumKey = lambda key, idx: [s for h, s in stores if h == key.hive][idx]
+        fake_winreg.QueryValueEx = lambda key, name: (stores[(key.hive, key.sub)][name], 1)
+        fake_winreg.SetValueEx = lambda key, name, r, t, val: stores[(key.hive, key.sub)].__setitem__(name, val)
+
+        with patch.dict(sys.modules, {'winreg': fake_winreg}), patch.object(updater.os, 'name', 'nt'):
+            updater.registry_version(target, '2.2.3-preview.1')
+            self.assertEqual(stores[('HKCU', 'sub-user')]['DisplayVersion'], '2.2.3-preview.1')
+            self.assertEqual(stores[('HKCU', 'sub-user')]['DisplayName'], updater.APP)
+            self.assertEqual(stores[('HKLM', '36883bea-4af2-555e-ace9-54ede116018b')]['DisplayVersion'], '2.2.3-preview.1')
+            self.assertEqual(stores[('HKLM', '36883bea-4af2-555e-ace9-54ede116018b')]['DisplayName'], f'{updater.APP} 2.2.3-preview.1')
+            self.assertEqual(stores[('HKLM', 'other-app')]['DisplayVersion'], '1.0.0')
+
+            deny_hklm = True
+            updater.registry_version(target, '2.2.4')
+            self.assertEqual(stores[('HKCU', 'sub-user')]['DisplayVersion'], '2.2.4')
+
+
 if __name__ == '__main__':
     unittest.main()

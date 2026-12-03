@@ -58,6 +58,22 @@ function restoreOfficialService(){
   service.start({standby:true}).catch(()=>{service.serviceAvailable=false;service.reason='官方远控连接服务不可用。';});
 }
 function updateTarget(){return process.platform==='darwin'?path.resolve(process.execPath,'../../..'):path.dirname(process.execPath);}
+function windowsInstallTargetWritable(target){
+  if(process.platform!=='win32')return true;
+  const probeName=`.cmb-write-probe-${process.pid}-${Date.now()}-${randomUUID().slice(0,8)}.tmp`;
+  for(const dir of [target,path.dirname(target)]){
+    const probe=path.join(dir,probeName);
+    try{
+      const fd=fs.openSync(probe,'wx',0o600);
+      fs.closeSync(fd);
+      try{fs.unlinkSync?.(probe);}catch{}
+    }catch(error){
+      if(['EACCES','EPERM','EROFS'].includes(error?.code))return false;
+      return true;
+    }
+  }
+  return true;
+}
 let handoff=null;
 function currentHandoff(){return activeUpdateHandoff(process.env,updateTarget(),app.getVersion(),process.pid);}
 function readSavedDataDir(file){
@@ -236,15 +252,18 @@ function setupUpdater(){
   const packageName=require(path.join(root,'package.json')).name;
   const supported=app.isPackaged&&['codex-mobile-bridge-desktop','codex-mobile-bridge-test'].includes(packageName)&&['darwin','win32','linux'].includes(process.platform);
   const installSupported=supported&&packageName==='codex-mobile-bridge-desktop';
+  const winProtected=process.platform==='win32'&&!windowsInstallTargetWritable(updateTarget());
   updater=new Updater({current:app.getVersion(),key:fs.readFileSync(path.join(__dirname,'features/updates/update-public-key.pem')),
     fetch:cloudflared.electronFetch(net,allowedMirrorUrl),directory:updateDirectory,
     catalogueFetch:cloudflared.electronFetch(net,allowedCatalogueUrl),
-    skipFile:path.join(app.getPath('userData'),'skipped-update.json'),format:process.platform==='linux'?(process.env.APPIMAGE?'AppImage':'deb'):'zip',
-    supported,installSupported,onChange:()=>desktopEvents.publish('update'),
+    skipFile:path.join(app.getPath('userData'),'skipped-update.json'),format:process.platform==='linux'?(process.env.APPIMAGE?'AppImage':'deb'):winProtected?'exe':'zip',
+    installDirProtected:winProtected,supported,installSupported,onChange:()=>desktopEvents.publish('update'),
     preflight:process.platform==='win32'?async()=>{
+      const target=updateTarget();
+      if(!windowsInstallTargetWritable(target))throw Error('当前安装目录需要管理员权限，无法应用内直接替换。请使用 .exe 安装包完成升级（会弹出管理员确认并自动覆盖原目录）。');
       await startupCleanup;
       await updateTools.cleanDownloadStaging(updateDirectory);
-      await worker('update-preflight',{target:updateTarget()});
+      await worker('update-preflight',{target});
     }:undefined,install:installUpdate});
   startupCleanup=updateTools.cleanDownloadStaging(updateDirectory);
   startupCleanup.catch(()=>{});
@@ -372,7 +391,7 @@ function register(){
         const answer=await dialog.showMessageBox(window,{type:'warning',title:t('应用更新'),
           message:t(choosing?'确认切换到所选版本？':value.intent==='return-stable'?'确认返回稳定版？':'确认安装预览版？'),
           detail:`${value.current} → ${value.version}${value.assetName?'\n'+value.assetName:''}\n\n${t(choosing?(manual?'安装包校验后会备份网关配置，并交由系统安装器或你手动完成替换。旧版可能无法识别较新的配置功能；安装完成前，当前版本继续运行。':'切换版本会备份网关配置、替换当前应用并重启，继续使用现有资料。预览版可能存在未解决的问题。'):manual?(value.manualRelease?'此版本缺少签名的 Linux 更新包信息，将打开官方发布页供你手动下载。':'下载通过签名与摘要校验后，由系统安装器或你手动完成替换。安装完成前，当前版本继续运行。'):value.intent==='return-stable'?'返回稳定版会替换当前应用并重启。已保存的配置和登录会保留。':'预览版可能存在未解决的问题。安装会替换当前应用并重启。')}`,
-          buttons:[t('取消'),t(choosing?(manual?'下载并打开安装包':'切换版本并重启'):manual?(value.manualRelease?'打开官方发布页':'下载所选版本'):value.intent==='return-stable'?'返回稳定版并重启':'安装预览版并重启')],defaultId:0,cancelId:0,noLink:true});
+          buttons:[t('取消'),t(choosing?(manual?(value.format==='exe'?'下载并启动安装程序':'下载并打开安装包'):'切换版本并重启'):manual?(value.manualRelease?'打开官方发布页':value.format==='exe'?'下载并启动安装程序':'下载所选版本'):value.intent==='return-stable'?'返回稳定版并重启':'安装预览版并重启')],defaultId:0,cancelId:0,noLink:true});
         updateConfirmation=false;
         if(answer.response!==1)return updater.status();
         if(blocked())throw Error('请等待当前操作完成后再更新。');

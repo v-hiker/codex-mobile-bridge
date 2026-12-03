@@ -32,3 +32,7 @@ test('installer and uninstaller define custom app-running check with animated as
   assert.match(include,/Page custom CmbStopPageCreate CmbStopPageLeave/);
   assert.match(include,/自动停止并继续/);
 });
+
+test('installer customInit restores HKLM InstallLocation when HKCU is empty and respects /D=',()=>{
+  assert.match(include,/!macro customInit[\s\S]*ReadRegStr \$R0 HKCU "\$\{INSTALL_REGISTRY_KEY\}" InstallLocation[\s\S]*ReadRegStr \$R1 HKLM "\$\{INSTALL_REGISTRY_KEY\}" InstallLocation[\s\S]*\$CMDLINE[\s\S]*\/D=[\s\S]*StrCpy \$INSTDIR \$R1/);
+});

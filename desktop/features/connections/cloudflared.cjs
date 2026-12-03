@@ -25,22 +25,40 @@ function allowedUrl(value){
 function electronFetch(net,validate=allowedUrl){
   // net.fetch cancels manual redirects instead of returning their Location.
   // net.request lets us inspect each hop before following it, with system proxy support.
-  return (url,{signal,headers})=>new Promise((resolve,reject)=>{
+  return (url,{signal,headers}={})=>new Promise((resolve,reject)=>{
     const request=net.request({url:validate(url),redirect:'manual',credentials:'omit',useSessionCookies:false});
-    let redirects=0;
-    const abort=()=>{reject(signal.reason);request.abort();};
-    request.on('error',reject);
-    request.on('close',()=>signal.removeEventListener('abort',abort));
+    let redirects=0,incoming=null,settled=false;
+    const detach=()=>signal?.removeEventListener?.('abort',abort);
+    const fail=error=>{
+      detach();
+      if(!settled){settled=true;reject(error);}
+      try{incoming?.destroy?.(error);}catch{}
+      try{request.abort();}catch{}
+    };
+    const abort=()=>{
+      const reason=signal?.reason||Object.assign(Error('The operation was aborted'),{name:'AbortError'});
+      fail(reason);
+    };
+    request.on('error',fail);
+    request.on('close',()=>{if(!incoming)detach();});
     request.on('redirect',(_status,_method,next)=>{
       try{validate(next);if(++redirects>5)throw Error('官方下载跳转次数过多。');request.followRedirect();}
-      catch(error){reject(error);request.abort();}
+      catch(error){fail(error);}
     });
     request.on('response',response=>{
-      resolve({ok:response.statusCode>=200&&response.statusCode<300,status:response.statusCode,body:Readable.toWeb(response)});
+      incoming=response;
+      response.on?.('end',detach);
+      response.on?.('close',detach);
+      response.on?.('error',detach);
+      if(!settled){
+        settled=true;
+        resolve({ok:response.statusCode>=200&&response.statusCode<300,status:response.statusCode,body:Readable.toWeb(response)});
+      }
+      if(signal?.aborted)abort();
     });
-    for(const [name,value] of Object.entries(headers))request.setHeader(name,value);
-    signal.addEventListener('abort',abort,{once:true});
-    if(signal.aborted)abort();else request.end();
+    for(const [name,value] of Object.entries(headers||{}))request.setHeader(name,value);
+    signal?.addEventListener?.('abort',abort,{once:true});
+    if(signal?.aborted)abort();else request.end();
   });
 }
 async function download(fetch,url,limit,signal,progress=()=>{}){

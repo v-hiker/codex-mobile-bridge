@@ -325,12 +325,12 @@ function renderTransferEntries(value,running){
       if(previous?.node.open){previous.node.open=false;clearPairing(previous);}
       selectedTransferUrl=next;
       code.replaceChildren();
-      appendPairing(code,next,running,true);
+      appendPairing(code,next,running,{transfer:true});
     });
     picker.classList.add('transfer-picker');
     transferEntries.append(picker);
   }
-  appendPairing(code,selectedTransferUrl,running,true);
+  appendPairing(code,selectedTransferUrl,running,{transfer:true});
   transferEntries.append(code);
 }
 function renderAccessEntries(value,running){
@@ -707,8 +707,18 @@ function renderUpdate(){
   updateChannel??=value.channel||(value.current.includes('-')?'preview':'stable');
   $('update-channel').value=updateChannel;
   $('update-channel').disabled=busy||value.state==='unsupported';
+  const downloadText=()=>{
+    if(value.cached)return t('已复用本地校验缓存，正在准备安装…');
+    if(value.total>0&&value.received>0){
+      const pct=Math.min(100,Math.round(100*value.received/value.total));
+      const label=value.source==='mirror'?'正在通过镜像通道下载更新…':'正在下载更新…';
+      return `${t(label)} ${updateCacheSize(value.received)} / ${updateCacheSize(value.total)} (${pct}%)`;
+    }
+    return t(value.source==='mirror'?'正在连接镜像加速通道…':'正在连接更新服务器…');
+  };
+  const availableText=value.selected?t('已选择安装版本。'):value.installDirProtected&&value.manualInstall?t('发现新版本。当前安装目录需要管理员权限，将自动下载已签名安装包并启动安装程序完成覆盖升级。'):updateMessages[value.state]||'';
   $('update-version').textContent=t('当前版本：')+value.current+(value.version?' → '+value.version:'');
-  $('update-state').textContent=(value.canInstall===false?t('Test 版支持下载和缓存管理，请手动安装所选版本。')+'\n':'')+(value.selected&&value.state==='available'?t('已选择安装版本。'):value.message?t(value.message):t(value.skipped?'已跳过此版本。手动检查仍可更新。':value.selected&&!value.manualInstall&&value.state==='downloaded'?'所选安装包已校验并缓存，点击“切换版本并重启”完成安装。当前版本仍在运行。':value.manualRelease&&value.state==='available'?'此版本缺少签名的 Linux 更新包信息，请从官方发布页手动安装。':updateMessages[value.state]||''))+(value.path?'\n'+value.path:'');
+  $('update-state').textContent=(value.canInstall===false?t('Test 版支持下载和缓存管理，请手动安装所选版本。')+'\n':'')+(value.state==='downloading'?downloadText():value.selected&&value.state==='available'?t('已选择安装版本。'):value.message?t(value.message):value.skipped?t('已跳过此版本。手动检查仍可更新。'):value.selected&&!value.manualInstall&&value.state==='downloaded'?t('所选安装包已校验并缓存，点击“切换版本并重启”完成安装。当前版本仍在运行。'):value.manualRelease&&value.state==='available'?t('此版本缺少签名的 Linux 更新包信息，请从官方发布页手动安装。'):t(availableText))+(value.path?'\n'+value.path:'');
   $('update-badge').hidden=value.state!=='available'||!!value.selected;
   $('update-banner').hidden=value.state!=='available'||!!value.selected||activeTab==='advanced';
   $('update-banner').textContent=t('发现新版本，点击查看：')+(value.version||'');
@@ -716,7 +726,7 @@ function renderUpdate(){
   $('skip-update').hidden=value.state!=='available'||value.skipped===true||!!value.selected;
   $('skip-update').disabled=busy||value.state==='checking';
   $('install-update').hidden=value.canInstall===false||!value.version||value.selected||['current','unsupported','downloaded','installer-handoff','manual-release'].includes(value.state);
-  $('install-update').textContent=t(value.manualRelease?'打开官方发布页':value.manualInstall?'下载所选版本':value.intent==='return-stable'?'返回稳定版并重启':value.intent==='opt-in-preview'?'安装预览版并重启':'更新并重启');
+  $('install-update').textContent=t(value.manualRelease?'打开官方发布页':value.manualInstall&&value.format==='exe'?'下载并启动安装程序':value.manualInstall?'下载所选版本':value.intent==='return-stable'?'返回稳定版并重启':value.intent==='opt-in-preview'?'安装预览版并重启':'更新并重启');
   $('install-update').disabled=busy||value.state==='checking';
   $('update-notes').hidden=!value.notes;$('update-notes').textContent=value.notes||'';
   const progressBar=$('update-progress'),indeterminate=['preparing','restarting'].includes(value.state)||updateBusy&&value.state!=='downloading';

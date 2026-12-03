@@ -582,3 +582,99 @@ test('download-only installations verify and retain packages without invoking an
  const downloaded=await u.download({candidateId:state.candidateId});assert.equal(downloaded.state,'downloaded');assert.deepEqual(await fs.readFile(downloaded.path),bytes);
  assert.equal(installed,0);assert.equal(preflight,0);assert.equal(u.cacheStatus().entries.length,1);
 });
+
+test('transfer fails over quickly to mirror when official connection hangs without responding',async()=>{
+  const requests=[];
+  const fetch=async url=>{
+    requests.push(url);
+    if(!url.startsWith(MIRROR))return new Promise(()=>{});
+    return new Response('fixture-json',{status:200});
+  };
+  const target=releaseUrl(next,'bridge-update.json');
+  const result=await transfer(fetch,target,{limit:100,connectTimeoutMs:40,mirrorConnectTimeoutMs:200});
+  assert.equal(result.bytes.toString(),'fixture-json');
+  assert.deepEqual(requests,[target,mirrorUrl(target)]);
+});
+
+test('transfer aborts stalled mid-stream official file downloads, deletes partials, and completes via mirror',async t=>{
+  await fs.mkdir(path.join(__dirname,'../.tmp'),{recursive:true});
+  const directory=await fs.mkdtemp(path.join(__dirname,'../.tmp/update-stall-'));
+  t.after(()=>fs.rm(directory,{recursive:true,force:true}));
+  const outFile=path.join(directory,'package.tmp'),requests=[],progressSources=[];
+  const fetch=async url=>{
+    requests.push(url);
+    if(!url.startsWith(MIRROR)){
+      const body=new ReadableStream({
+        start(controller){controller.enqueue(Buffer.from('stale-partial-'));}
+      });
+      return new Response(body,{status:200});
+    }
+    return new Response(bytes,{status:200});
+  };
+  const target=releaseUrl(next,assetName(next,platform,arch));
+  const result=await transfer(fetch,target,{
+    limit:1024,file:outFile,stallTimeoutMs:40,mirrorStallTimeoutMs:200,
+    onProgress:(_received,meta)=>{if(meta?.source)progressSources.push(meta.source);}
+  });
+  assert.equal(result.size,bytes.length);
+  assert.equal(result.sha256,createHash('sha256').update(bytes).digest('hex'));
+  assert.equal(await fs.readFile(outFile,'utf8'),bytes.toString());
+  assert.deepEqual(requests,[target,mirrorUrl(target)]);
+  assert.ok(progressSources.includes('mirror'));
+});
+
+test('transfer never falls back to mirror when the caller AbortSignal cancels',async()=>{
+  const requests=[],controller=new AbortController();
+  const fetch=async url=>{
+    requests.push(url);
+    const body=new ReadableStream({
+      start(){setTimeout(()=>controller.abort(Error('user aborted')),20);}
+    });
+    return new Response(body,{status:200});
+  };
+  const target=releaseUrl(next,assetName(next,platform,arch));
+  await assert.rejects(transfer(fetch,target,{limit:1024,signal:controller.signal,stallTimeoutMs:500}),/user aborted/);
+  assert.deepEqual(requests,[target]);
+});
+
+test('Windows protected install directory uses signed exe installer and skips zip preflight',async t=>{
+  await fs.mkdir(path.join(__dirname,'../.tmp'),{recursive:true});
+  const directory=await fs.mkdtemp(path.join(__dirname,'../.tmp/update-win-exe-'));
+  t.after(()=>fs.rm(directory,{recursive:true,force:true}));
+  const exeBytes=Buffer.from('MZ-fixture-setup-exe');
+  const exeName=assetName(next,'win32','x64','exe'),zipName=assetName(next,'win32','x64','zip');
+  const winManifest={
+    schema:1,version:next,notes:'Protected install test',
+    assets:{
+      'win32-x64':{name:zipName,size:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex')},
+      'win32-x64-exe':{name:exeName,size:exeBytes.length,sha256:createHash('sha256').update(exeBytes).digest('hex')}
+    }
+  };
+  let preflightCalls=0;const applied=[];
+  const fetch=async url=>new Response(
+    url===RELEASES?JSON.stringify([{tag_name:'v'+next,prerelease:true,assets:[{name:'bridge-update.json'}]}]):
+    url.endsWith('.json')?signed(winManifest):exeBytes
+  );
+  const updater=new Updater({
+    current,platform:'win32',arch:'x64',format:'exe',installDirProtected:true,
+    key:keys.publicKey,fetch,directory,
+    preflight:async()=>{preflightCalls++;throw Error('preflight should not block exe handoff');},
+    install:async candidate=>{applied.push(candidate);return {state:'installer-handoff'};}
+  });
+  const checked=await updater.check();
+  assert.equal(checked.state,'available');
+  assert.equal(checked.manualInstall,true);
+  assert.equal(checked.installDirProtected,true);
+  assert.equal(checked.format,'exe');
+  assert.equal(checked.assetName,exeName);
+  const installed=await updater.install({candidateId:checked.candidateId});
+  assert.equal(preflightCalls,0);
+  assert.equal(installed.state,'installer-handoff');
+  assert.equal(installed.manualInstall,true);
+  assert.equal(installed.format,'exe');
+  assert.equal(applied.length,1);
+  assert.equal(applied[0].manualInstall,true);
+  assert.equal(await fs.readFile(applied[0].archive,'utf8'),exeBytes.toString());
+  assert.equal(updater.cacheStatus().entries[0].format,'exe');
+  assert.equal(updater.cacheStatus().entries[0].inUse,true);
+});
