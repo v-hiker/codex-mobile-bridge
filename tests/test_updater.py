@@ -441,6 +441,7 @@ class TransactionTests(unittest.TestCase):
         self.assertIn('start-old', self.calls)
 
 
+@unittest.skipIf(os.name != 'nt', 'Windows registry')
 class RegistryVersionTests(unittest.TestCase):
     def test_registry_version_updates_hkcu_and_hklm_and_ignores_denied_hklm(self):
         import sys

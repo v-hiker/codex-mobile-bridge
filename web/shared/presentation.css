@@ -5,7 +5,7 @@
 :root[data-list-density=relaxed]{--session-padding:14px;--session-meta-gap:6px;--session-gap:4px;--session-group-padding:10px;--session-group-gap:6px}
 body,.chat-head,.composer,.picker{background:var(--page);color:var(--text)}
 button,input,textarea,select{color:inherit}
-button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible{outline-color:var(--green)}
+button:focus-visible,input:focus-visible,textarea:focus-visible{outline-color:var(--green)}
 [data-touch-focus]:focus{outline-style:none!important}
 input:not([type=checkbox]),textarea,.picker select,.approval select{background:var(--raised);border-color:var(--line)}
 select:focus-visible,button[aria-haspopup]:focus-visible,.tool-button:focus-visible{background-color:var(--soft)}
@@ -20,7 +20,7 @@ aside{background:var(--surface)}
 .search:hover{background-color:color-mix(in srgb,var(--text) 7%,transparent)!important}
 .search:focus{background-color:var(--raised)!important;border-color:color-mix(in srgb,var(--accent) 50%,var(--line))!important}
 .skill-option{background:var(--user)}
-.session{padding:8px 10px;border:1px solid transparent;border-radius:10px;margin-bottom:2px;transition:background-color .14s ease,border-color .14s ease,box-shadow .14s ease}
+.session{padding:var(--session-padding) 10px;border:1px solid transparent;border-radius:10px;margin-bottom:var(--session-gap);transition:background-color .14s ease,border-color .14s ease,box-shadow .14s ease}
 .session:hover{background:color-mix(in srgb,var(--text) 4.5%,transparent)}
 .session.selected{background:var(--raised);border-color:color-mix(in srgb,var(--line) 90%,transparent);box-shadow:inset 2.5px 0 0 var(--accent),var(--shadow-xs)}
 .session strong{font-weight:540;line-height:1.4}
