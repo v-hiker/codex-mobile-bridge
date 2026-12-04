@@ -1337,6 +1337,7 @@ test('native window title and local target copy respect their fixed origins',asy
     if(name==='electron')return {app:{requestSingleInstanceLock:()=>true,whenReady:()=>({then(){}}),on(){},getPath:()=>'.tmp'},nativeTheme:{shouldUseDarkColors:false},BrowserWindow:Window,ipcMain:{handle:(name,handler)=>handlers[name]=handler},clipboard:{writeText:value=>copied.push(value)},shell:{openExternal:url=>opened.push(url)}};
     if(name==='node:fs')return {...fs,mkdirSync(){},writeFileSync(){}};
     if(name==='./features/connections/qr.cjs')return {};
+    if(name==='./features/connections/cloud.cjs')return {validateCloud:v=>v,withWebAddressQR:async v=>v,advertisedWebOrigin:()=>'',webOpenAllowed:()=>false};
     if(name==='./shared/gateway-language.cjs')return {publishLanguage(){}};
     return requireMain(name);
   }});
@@ -1387,8 +1388,11 @@ test('desktop window background follows the saved appearance and system theme',a
     if(name==='electron')return {app,nativeTheme,BrowserWindow:Window};
     if(name==='node:fs')return {readFileSync:()=>'{}'};
     if(name==='./features/connections/qr.cjs')return {};
+    if(name==='./features/connections/cloud.cjs')return {validateCloud:v=>v,withWebAddressQR:async v=>v,advertisedWebOrigin:()=>'',webOpenAllowed:()=>false};
+    if(name==='./shared/events.cjs')return {createDesktopEvents:()=>({publish(){},follow(){},monitor(){},snapshotReady(){},retrySnapshot(){},close(){}})};
+    if(name==='./shared/controller.cjs')return {createSnapshotWorker:()=>({close(){}}),createManagementWorker:()=>({close(){}}),workerFor:()=>({})};
     if(name==='./shell/appearance.cjs')return {readAppearance:()=>savedTheme,saveAppearance:(_dir,theme)=>{savedTheme=theme;}};
-    if(name==='./shell/icons.cjs')return {createIconTheme:()=>({windowIcon(){},start(){}})};
+    if(name==='./shell/icons.cjs')return {createIconTheme:()=>({windowIcon(){},start(){},dispose(){}})};
     if(name==='./shared/gateway-language.cjs')return {publishLanguage(){}};
     return requireMain(name);
   }});
@@ -1409,6 +1413,7 @@ test('desktop window background follows the saved appearance and system theme',a
   nativeTheme.emit('updated');
   assert.deepEqual(second.colors,['#11141a']);
   assert.deepEqual(first.colors,['#f4f6fa']);
+  context.releaseTray();
 });
 
 test('Windows and Linux desktop windows hide the native menu bar without affecting macOS',()=>{
@@ -1432,6 +1437,7 @@ test('Windows and Linux desktop windows hide the native menu bar without affecti
       };
       if(name==='node:fs')return {...fs,mkdirSync(){},writeFileSync(){},readFileSync:(p,...a)=>p.endsWith('bridge-location.json')?JSON.stringify({dataDir:path.resolve(__dirname,'../.tmp')}):fs.readFileSync(p,...a)};
       if(name==='./features/connections/qr.cjs')return {};
+      if(name==='./features/connections/cloud.cjs')return {validateCloud:v=>v,withWebAddressQR:async v=>v,advertisedWebOrigin:()=>'',webOpenAllowed:()=>false};
       if(name==='./shared/gateway-language.cjs')return {publishLanguage(){}};
       if(name==='./shell/tray.cjs')return {createTray:()=>({observe(){},destroy(){}})};
       if(name==='./shell/icons.cjs')return {createIconTheme:()=>({windowIcon:()=>'i',trayIcon:()=>'t',start(){},stop(){}})};
@@ -1660,6 +1666,7 @@ test('main process caches Windows login startup status across polls and refreshe
       if(name==='electron')return {app:{isPackaged:true,getVersion:()=>'2.2.2',requestSingleInstanceLock:()=>true,whenReady:()=>({then(){}}),on(){},getPath:()=>'.tmp'},nativeTheme:{shouldUseDarkColors:false},BrowserWindow:Window,ipcMain:{handle:(channel,handler)=>handlers[channel]=handler},clipboard:{writeText(){}},shell:{openExternal(){}}};
       if(name==='node:fs')return {...fs,mkdirSync(){},writeFileSync(){},readFileSync:(p,...a)=>String(p).endsWith('desktop-update-result.json')?'':fs.readFileSync(p,...a)};
       if(name==='./features/connections/qr.cjs')return {};
+      if(name==='./features/connections/cloud.cjs')return {validateCloud:v=>v,withWebAddressQR:async v=>v,advertisedWebOrigin:()=>'',webOpenAllowed:()=>false};
       if(name==='./shared/gateway-language.cjs')return {publishLanguage(){}};
       if(name==='./features/connections/network.cjs')return {interfaces:()=>[]};
       if(name==='./shared/controller.cjs')return {
