@@ -40,10 +40,11 @@ class QuickConnection:
 
 
 class NetworkRuntime:
-    def __init__(self, server, config, directory, preferences, origins, monitor, create):
+    def __init__(self, server, config, directory, preferences, origins, monitor, create, on_lan_changed=None):
         self.server, self.config, self.directory = server, config, directory
         self.preferences, self.origins = deepcopy(preferences), set(origins)
         self.monitor, self.create = monitor, create
+        self.on_lan_changed = on_lan_changed
         self.entries, self.secrets = {}, {}
         self.lock = threading.RLock()
         self.origin_lock = threading.Lock()
@@ -144,10 +145,13 @@ class NetworkRuntime:
             desktop.check_startup({**new, 'connections': changed}, temporary)
             previous_secrets = self.secrets
             lan_changed = any(new[key] != self.preferences[key] for key in ('lan', 'lanInterfaces'))
+            lan_toggle_changed = bool(new.get('lan')) != bool(self.preferences.get('lan'))
             try:
                 self._reconcile(new, temporary)
                 if lan_changed:
                     self.monitor.apply_preferences(new)
+                if lan_toggle_changed and self.on_lan_changed is not None:
+                    self.on_lan_changed(bool(new.get('lan')))
                 with self.origin_lock:
                     self.origins = set(origins)
                     self._publish_origins()
@@ -161,6 +165,8 @@ class NetworkRuntime:
                     self._reconcile(self.preferences, previous_secrets)
                     if lan_changed:
                         self.monitor.apply_preferences(self.preferences)
+                    if lan_toggle_changed and self.on_lan_changed is not None:
+                        self.on_lan_changed(bool(self.preferences.get('lan')))
                     with self.origin_lock:
                         self.origins = set(prior_origins)
                         self._publish_origins()

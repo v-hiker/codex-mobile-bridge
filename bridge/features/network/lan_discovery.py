@@ -406,7 +406,17 @@ class LanDiscoveryResponder:
                 elif sock is self._mdns_sock:
                     self._handle_mdns_packet(data, peer)
 
-    def close(self):
+    def set_enabled(self, enabled):
+        target = bool(enabled)
+        with self._lock:
+            if target:
+                self.enabled = True
+                self.start()
+                return
+            self.enabled = False
+        self._stop_responder()
+
+    def _stop_responder(self):
         self._stop.set()
         with self._lock:
             if self._mdns_sock is not None and self._addresses:
@@ -417,6 +427,7 @@ class LanDiscoveryResponder:
             self._thread = None
             udp_sock, mdns_sock = self._udp_sock, self._mdns_sock
             self._udp_sock = self._mdns_sock = None
+            self._reannounce_at = 0.0
         for sock in (udp_sock, mdns_sock):
             if sock is not None:
                 try:
@@ -425,3 +436,8 @@ class LanDiscoveryResponder:
                     pass
         if thread and thread is not threading.current_thread():
             thread.join(timeout=2)
+
+    def close(self):
+        with self._lock:
+            self.enabled = False
+        self._stop_responder()

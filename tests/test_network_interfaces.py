@@ -368,3 +368,20 @@ class NativeSocketEventTests(unittest.TestCase):
             with self.subTest(platform=module.__name__), \
                     patch.object(module.socket, 'socket', side_effect=PermissionError):
                 self.assertIsNone(module.watch_changes(Mock()))
+
+    def test_windows_description_virtual_filtering_and_default_route_priority(self):
+        raw = [
+            {'id': '{A}', 'name': '以太网 2', 'description': 'Hyper-V Virtual Ethernet Adapter', 'addresses': ['172.28.0.1'], 'index': 12, 'if_type': 6},
+            {'id': '{B}', 'name': '以太网 3', 'description': 'Clash Tunnel', 'addresses': ['198.18.0.1'], 'index': 13, 'if_type': 6},
+            {'id': '{C}', 'name': '以太网', 'description': 'Intel(R) Ethernet Controller', 'addresses': ['192.168.10.2'], 'index': 5, 'if_type': 6},
+            {'id': '{D}', 'name': 'WLAN', 'description': 'Intel(R) Wi-Fi 6E', 'addresses': ['192.168.1.50'], 'index': 8, 'if_type': 71},
+        ]
+        normalized = interfaces._rows(raw)
+        by_id = {row['id']: row for row in normalized}
+        self.assertTrue(by_id['{A}']['virtual'])
+        self.assertTrue(by_id['{B}']['virtual'])
+        self.assertFalse(by_id['{C}']['virtual'])
+        self.assertFalse(by_id['{D}']['virtual'])
+        with patch.object(interfaces, 'enumerate_interfaces', return_value=normalized), \
+                patch.object(interfaces, 'default_route', return_value={'type': 'default', 'index': 8, 'gateway': '192.168.1.1'}):
+            self.assertEqual(interfaces.eligible_lan_addresses(), ['192.168.1.50', '192.168.10.2'])

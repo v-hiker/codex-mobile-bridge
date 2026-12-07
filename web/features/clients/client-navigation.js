@@ -7,12 +7,12 @@ function bindChatListToolbar(toolbar){
   const hiddenDescriptor=typeof HTMLElement!=='undefined'?Object.getOwnPropertyDescriptor(HTMLElement.prototype,'hidden'):null;
   const setup=select=>{
     select.classList.add('filter-select-native');
-    select.tabIndex=-1;
-    select.setAttribute('aria-hidden','true');
     select.style.width='';
     const trigger=document.createElement('button');
     trigger.type='button';
+    trigger.tabIndex=-1;
     trigger.className='filter-dropdown-trigger';
+    trigger.setAttribute('aria-hidden','true');
     trigger.setAttribute('aria-haspopup','listbox');
     trigger.setAttribute('aria-expanded','false');
     const label=document.createElement('span');
@@ -22,15 +22,26 @@ function bindChatListToolbar(toolbar){
     caret.setAttribute('aria-hidden','true');
     trigger.append(label,caret);
     select.after(trigger);
-    let menu=null,cleanup=null,frame=0;
+    let menu=null,cleanup=null,frame=0,highlighted=-1,suppressNextClick=false,openedBySelect=false;
+    const setHighlight=index=>{
+      if(!menu)return;
+      const items=[...menu.querySelectorAll('.filter-dropdown-item:not(:disabled)')];
+      if(!items.length){highlighted=-1;return;}
+      highlighted=((index%items.length)+items.length)%items.length;
+      for(let i=0;i<items.length;i++){
+        if(i===highlighted)items[i].dataset.highlighted='true';
+        else delete items[i].dataset.highlighted;
+      }
+      items[highlighted]?.scrollIntoView?.({block:'nearest'});
+    };
     const close=(restoreFocus=false)=>{
       if(!menu)return;
-      const currentMenu=menu;menu=null;
+      const currentMenu=menu,focusSelect=openedBySelect;menu=null;highlighted=-1;openedBySelect=false;
       trigger.setAttribute('aria-expanded','false');
       cleanup?.();cleanup=null;
       currentMenu.remove();
       if(activeFilterDropdown===close)activeFilterDropdown=null;
-      if(restoreFocus)trigger.focus();
+      if(restoreFocus)(focusSelect?select:trigger).focus();
     };
     const renderMenu=()=>{
       if(!menu)return;
@@ -52,6 +63,7 @@ function bindChatListToolbar(toolbar){
         check.className='filter-dropdown-check';
         check.setAttribute('aria-hidden','true');
         item.append(text,check);
+        item.onmousedown=event=>{event.preventDefault();};
         item.onclick=event=>{
           event.preventDefault();event.stopPropagation();
           if(option.disabled)return;
@@ -78,10 +90,11 @@ function bindChatListToolbar(toolbar){
       menu.style.top=Math.round(top)+'px';
       menu.style.left=Math.round(left)+'px';
     };
-    const open=()=>{
-      if(trigger.disabled||trigger.hidden)return;
+    const open=(viaSelect=false)=>{
+      if(select.disabled||select.hidden||trigger.disabled||trigger.hidden)return;
       if(activeFilterDropdown&&activeFilterDropdown!==close)activeFilterDropdown(false);
       activeFilterDropdown=close;
+      openedBySelect=viaSelect;
       menu=document.createElement('div');
       menu.className='filter-dropdown-menu';
       menu.setAttribute('role','listbox');
@@ -91,17 +104,20 @@ function bindChatListToolbar(toolbar){
       document.body.append(menu);
       trigger.setAttribute('aria-expanded','true');
       position();
-      const onPointerDown=event=>{if(!menu?.contains(event.target)&&!trigger.contains(event.target))close(false);};
+      const onPointerDown=event=>{if(!menu?.contains(event.target)&&!trigger.contains(event.target)&&event.target!==select)close(false);};
       const onKeyDown=event=>{
         if(!menu)return;
         const items=[...menu.querySelectorAll('.filter-dropdown-item:not(:disabled)')];
-        const current=items.indexOf(document.activeElement);
         if(event.key==='Escape'){event.preventDefault();event.stopPropagation();close(true);}
         else if(event.key==='Tab'){close(false);}
-        else if(event.key==='ArrowDown'){event.preventDefault();(items[(current+1)%items.length]||items[0])?.focus();}
-        else if(event.key==='ArrowUp'){event.preventDefault();(items[(current<=0?items.length:current)-1])?.focus();}
-        else if(event.key==='Home'){event.preventDefault();items[0]?.focus();}
-        else if(event.key==='End'){event.preventDefault();items.at(-1)?.focus();}
+        else if(document.activeElement===select||menu.contains(document.activeElement)){
+          const current=highlighted>=0?highlighted:items.indexOf(document.activeElement);
+          if(event.key==='ArrowDown'){event.preventDefault();setHighlight(current+1);}
+          else if(event.key==='ArrowUp'){event.preventDefault();setHighlight(current<=0?items.length-1:current-1);}
+          else if(event.key==='Home'){event.preventDefault();setHighlight(0);}
+          else if(event.key==='End'){event.preventDefault();setHighlight(items.length-1);}
+          else if((event.key==='Enter'||event.key===' ')&&document.activeElement===select&&highlighted>=0&&items[highlighted]){event.preventDefault();items[highlighted].click();}
+        }
       };
       const onResize=()=>{close(false);};
       const onScroll=event=>{if(menu&&event.target instanceof Node&&menu.contains(event.target))return;close(false);};
@@ -115,8 +131,9 @@ function bindChatListToolbar(toolbar){
         window.removeEventListener('resize',onResize);
         window.removeEventListener('scroll',onScroll,true);
       };
-      const activeItem=menu.querySelector('[aria-selected="true"]:not(:disabled)')||menu.querySelector('.filter-dropdown-item:not(:disabled)');
-      activeItem?.focus();
+      const items=[...menu.querySelectorAll('.filter-dropdown-item:not(:disabled)')];
+      const activeIndex=items.findIndex(item=>item.getAttribute('aria-selected')==='true');
+      setHighlight(activeIndex>=0?activeIndex:0);
     };
     const sync=()=>{
       const options=[...select.options];
@@ -125,6 +142,7 @@ function bindChatListToolbar(toolbar){
       if(label.textContent!==text)label.textContent=text;
       trigger.hidden=!!select.hidden;
       trigger.disabled=!!select.disabled;
+      if(select.parentElement?.classList?.contains?.('list-mode'))select.parentElement.hidden=!!select.hidden;
       if(trigger.hidden&&menu)close(false);
       trigger.dataset.active=String((select.id==='source-filter'||select.classList.contains('ds-surface'))&&!!select.value&&select.value!=='all');
       const baseLabel=select.getAttribute('aria-label')||'';
@@ -136,9 +154,24 @@ function bindChatListToolbar(toolbar){
       cancelAnimationFrame(frame);
       frame=requestAnimationFrame(sync);
     };
+    select.addEventListener('mousedown',event=>{
+      if(event.button!==0||select.disabled||select.hidden)return;
+      event.preventDefault();
+      suppressNextClick=true;
+      setTimeout(()=>{suppressNextClick=false;},350);
+      select.focus();
+      if(menu)close(true);else open(true);
+    });
+    select.addEventListener('click',event=>{
+      event.preventDefault();
+      if(suppressNextClick){suppressNextClick=false;return;}
+      if(select.disabled||select.hidden)return;
+      select.focus();
+      if(menu)close(true);else open(true);
+    });
     trigger.onclick=event=>{
       event.preventDefault();event.stopPropagation();
-      if(menu)close(false);else open();
+      if(menu)close(false);else open(false);
     };
     if(selectDescriptor?.get&&selectDescriptor?.set){
       Object.defineProperty(select,'value',{

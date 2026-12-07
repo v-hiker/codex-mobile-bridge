@@ -366,3 +366,24 @@ class LanDiscoveryTests(unittest.TestCase):
         a2 = [rdata for _, rtype, _, _, rdata in _parse_mdns_answers(sendtos[1][1]) if rtype == TYPE_A]
         self.assertEqual(a1, [socket.inet_aton('192.168.0.16')])
         self.assertEqual(a2, [socket.inet_aton('192.168.196.215')])
+
+    def test_set_enabled_toggles_live_udp_responder_and_retains_addresses(self):
+        from bridge.features.network.interfaces import eligible_lan_addresses, enumerate_interfaces
+        lan_ips = eligible_lan_addresses(enumerate_interfaces())
+        if not lan_ips:
+            self.skipTest('No private LAN interface available for live UDP toggle test')
+        target_ip = lan_ips[0]
+        device = 'a' * 32
+        responder = LanDiscoveryResponder(device, 8787, mdns_port=0, udp_port=0, enabled=False)
+        responder.update_addresses([target_ip])
+        self.assertIsNone(responder.actual_udp_port)
+        responder.set_enabled(True)
+        self.addCleanup(responder.close)
+        udp_port = responder.actual_udp_port
+        self.assertIsNotNone(udp_port)
+        self.assertEqual(responder.addresses(), [target_ip])
+        responder.set_enabled(False)
+        self.assertIsNone(responder.actual_udp_port)
+        self.assertEqual(responder.addresses(), [target_ip])
+        responder.set_enabled(True)
+        self.assertIsNotNone(responder.actual_udp_port)

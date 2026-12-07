@@ -15,8 +15,15 @@ VIRTUAL_PREFIXES = (
 )
 VIRTUAL_TOKENS = {
     'virtual', 'vmware', 'virtualbox', 'hyper-v', 'wsl', 'docker', 'tap',
-    'tun', 'wireguard', 'vpn', 'tailscale', 'openvpn',
+    'tun', 'wireguard', 'vpn', 'tailscale', 'openvpn', 'wintun', 'zerotier',
 }
+_VIRTUAL_DESCRIPTION_SUBSTRINGS = (
+    'hyper-v', 'vethernet', 'wsl', 'vmware', 'virtualbox', 'vbox', 'parallels',
+    'wintun', 'wireguard', 'tailscale', 'zerotier', 'tap-windows', 'openvpn',
+    'npcap', 'loopback', 'wi-fi direct', 'radmin', 'hamachi', 'clash', 'mihomo',
+    'sing-box', 'easyconnect', 'sangfor', 'anyconnect', 'fortinet', 'nordlynx',
+    'mullvad', 'bluetooth', 'virtual ethernet', 'host-only',
+)
 _VIRTUAL_IF_TYPES = {IF_TYPE_SOFTWARE_LOOPBACK, IF_TYPE_TUNNEL}
 
 
@@ -88,11 +95,14 @@ def _rows(rows):
             existing['addresses'] = list(dict.fromkeys(existing['addresses'] + addresses))
             continue
         seen.add(key)
+        description_virtual = bool(row.get('description')) and is_virtual_interface({
+            'id': '', 'name': '', 'description': row.get('description', ''),
+        })
         result.append({
             'id': identifier, 'name': name,
             'addresses': sorted(addresses, key=lambda value: tuple(map(int, value.split('.')))),
             'index': row.get('index'), 'if_type': row.get('if_type'),
-            'virtual': bool(row.get('virtual')),
+            'virtual': bool(row.get('virtual')) or description_virtual,
         })
     return sorted(result, key=lambda row: (row['name'].lower(), row['id'],
                                            tuple(map(int, row['addresses'][0].split('.'))) if row['addresses'] else ()))
@@ -136,7 +146,7 @@ def watch_changes(callback):
 
 
 def _name_text(row):
-    return ' '.join((str(row.get('id', '')), str(row.get('name', '')))).lower()
+    return ' '.join((str(row.get('id', '')), str(row.get('name', '')), str(row.get('description', '')))).lower()
 
 
 def is_virtual_interface(row):
@@ -148,7 +158,7 @@ def is_virtual_interface(row):
     if any(identity.startswith(prefix) for prefix in VIRTUAL_PREFIXES):
         return True
     tokens = set(identity.replace('-', ' ').replace('_', ' ').split())
-    return bool(tokens.intersection(VIRTUAL_TOKENS)) or any(token in identity for token in ('vmware', 'virtualbox'))
+    return bool(tokens.intersection(VIRTUAL_TOKENS)) or any(token in identity for token in _VIRTUAL_DESCRIPTION_SUBSTRINGS)
 
 
 def eligible_lan_addresses(rows=None):
@@ -158,21 +168,33 @@ def eligible_lan_addresses(rows=None):
     entries merely because they have an RFC1918 address. Public and carrier NAT
     addresses are never published as LAN entries.
     """
-    rows = enumerate_interfaces() if rows is None else rows
+    preferred_index = None
+    if rows is None:
+        rows = enumerate_interfaces()
+        route = default_route()
+        preferred_index = route.get('index') if isinstance(route, dict) else None
+    preferred = []
     result = []
     for row in rows:
         if is_virtual_interface(row):
             continue
+        is_preferred = preferred_index is not None and row.get('index') == preferred_index
         for value in row.get('addresses', []):
             address = valid_ipv4(value)
             if not address:
                 continue
             number = ipaddress.IPv4Address(address)
             excluded = number.is_loopback or number.is_link_local or not _is_private_lan(number)
-            if excluded or address in result:
+            if excluded:
                 continue
-            result.append(address)
-    return sorted(result, key=ipaddress.IPv4Address)
+            if is_preferred and address not in preferred:
+                preferred.append(address)
+            if address not in result:
+                result.append(address)
+    ordered_other = sorted((addr for addr in result if addr not in preferred), key=ipaddress.IPv4Address)
+    if not preferred:
+        return ordered_other
+    return sorted(preferred, key=ipaddress.IPv4Address) + ordered_other
 
 
 def selected_interfaces(value):

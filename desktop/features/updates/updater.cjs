@@ -187,7 +187,7 @@ async function transfer(fetch,url,{limit,signal,file,onProgress=()=>{},catalogue
           lastError=Error(`更新服务返回 ${response.status}。`);
           continue;
         }
-        throw Error('无法获取更新，请检查网络后重试。');
+        throw Object.assign(Error('无法获取更新，请检查网络后重试。'),{updateSource:label});
       }
       return await readTransferResponse(response,{limit,signal:combined,stallMs,file,onProgress,source:label,abortController:attemptController});
     }catch(error){
@@ -199,7 +199,8 @@ async function transfer(fetch,url,{limit,signal,file,onProgress=()=>{},catalogue
         ||error?.message==='更新地址未通过来源检查。'
         ||error?.message==='无法获取更新，请检查网络后重试。';
       if(nonRetryable||index===attempts.length-1){
-        if(!signal?.aborted&&error?.code==='CMB_ATTEMPT_TIMEOUT')throw Error('更新下载超时，请检查网络后重试。');
+        if(!signal?.aborted&&error?.code==='CMB_ATTEMPT_TIMEOUT')throw Object.assign(Error('更新下载超时，请检查网络后重试。'),{updateSource:label});
+        if(error&&typeof error==='object'&&!error.updateSource)error.updateSource=label;
         throw error;
       }
     }
@@ -477,7 +478,7 @@ class Updater{
     try{
       const archive=await this.package(candidate,details);
       return this.set('downloaded',{...details,path:archive});
-    }catch(error){return this.set('error',{...details,message:error.message});}
+    }catch(error){return this.set('error',{...details,message:error.message,...(error?.updateSource?{source:error.updateSource}:{})});}
   }
   async install({candidateId,confirmed=false}={}){
     if(!this.installSupported)throw Error('此运行方式仅支持下载，请手动安装所选版本。');
@@ -497,7 +498,7 @@ class Updater{
       if(outcome?.state==='installer-handoff')this.cacheHandoffs.add(path.basename(archive));
       if(candidate.manualInstall||this.platform==='linux')return this.set(outcome?.state==='installer-handoff'?'installer-handoff':'downloaded',{...details,path:archive});
       return this.set('restarting',details);
-    }catch(error){return this.set('error',{...details,message:error.message,...(archive&&(candidate.manualInstall||this.platform==='linux')?{path:archive}:{})});}
+    }catch(error){return this.set('error',{...details,message:error.message,...(error?.updateSource?{source:error.updateSource}:{}),...(archive&&(candidate.manualInstall||this.platform==='linux')?{path:archive}:{})});}
   }
 }
 module.exports={Updater,activeUpdateHandoff,version,compare,manifest,assetName,allowedUrl,allowedCatalogueUrl,allowedMirrorUrl,mirrorUrl,releaseUrl,RELEASES,MIRROR,OFFICIAL_CONNECT_TIMEOUT_MS,OFFICIAL_STALL_TIMEOUT_MS,MIRROR_CONNECT_TIMEOUT_MS,MIRROR_STALL_TIMEOUT_MS,transfer,cacheName,validCache,cleanDownloadStaging};

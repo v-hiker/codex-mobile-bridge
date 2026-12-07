@@ -45,10 +45,26 @@ def inspect_update_blockers(worker):
     return blockers
 
 
+def _blocker_summary(blockers):
+    entries = []
+    for blocker in blockers:
+        argv = blocker.get('argv') or []
+        role = next((item for item in argv[1:] if item in _CODEX_ROLES), None) or (
+            'zcode-pipe-host' if blocker.get('provider') == 'zcode' else 'worker')
+        label = f"{blocker['provider']} {role} PID {blocker['pid']}"
+        if label not in entries:
+            entries.append(label)
+        if len(entries) >= 4:
+            break
+    extra = f' 等共 {len(blockers)} 个' if len(blockers) > len(entries) else ''
+    return '，'.join(entries) + extra
+
+
 def require_update_ready(worker):
     blockers = inspect_update_blockers(worker)
     if blockers:
-        raise ValueError(_PROVIDER_MESSAGES[blockers[0]['provider']])
+        summary = _blocker_summary(blockers)
+        raise ValueError(f'{_PROVIDER_MESSAGES[blockers[0]["provider"]]}（检测到占用进程：{summary}）')
 
 
 def _blocker_hosts(blockers, worker_path):
@@ -141,12 +157,72 @@ def _force_terminate_image(executable):
             native.close(handle)
 
 
+def _blocker_matches_worker_role(argv, expected_worker):
+    if not argv or os.path.normcase(argv[0]) != expected_worker:
+        return False
+    if any(role in argv[1:] for role in _CODEX_ROLES):
+        return True
+    return len(argv) == 6 and argv[1:3] == ['zcode-pipe-host', '--data-dir'] and argv[4] == '--application'
+
+
+def _terminate_verified_blockers(worker_path, blockers):
+    expected = force_exit._path(worker_path)
+    native = force_exit._Native()
+    if expected in native.protected_paths:
+        raise ValueError(force_exit.PROTECTED)
+    held = []
+    try:
+        for blocker in blockers:
+            pid = blocker['pid']
+            if pid in native.protected_pids:
+                raise ValueError(force_exit.PROTECTED)
+            try:
+                handle = native.open(pid, terminate=True)
+            except OSError as exc:
+                if getattr(exc, 'winerror', None) == 87:
+                    continue
+                raise
+            try:
+                info = native.identity(handle)
+                if info['image'] != expected or info['session'] != native.session:
+                    native.close(handle)
+                    continue
+                if info['image'] in native.protected_paths:
+                    native.close(handle)
+                    raise ValueError(force_exit.PROTECTED)
+                try:
+                    argv = process_args(pid)
+                except ProcessLookupError:
+                    native.close(handle)
+                    continue
+                except OSError as exc:
+                    native.close(handle)
+                    if getattr(exc, 'winerror', None) == 87:
+                        continue
+                    raise
+                if not _blocker_matches_worker_role(argv, os.path.normcase(str(worker_path))):
+                    native.close(handle)
+                    continue
+                held.append(handle)
+            except Exception:
+                native.close(handle)
+                raise
+        for handle in held:
+            if native.alive(handle):
+                native.terminate(handle)
+    finally:
+        for handle in held:
+            native.close(handle)
+
+
 def stop_update_blockers(worker, *, force=False, timeout=10.0):
     worker_path = Path(worker).resolve(strict=True)
     blockers = inspect_update_blockers(worker_path)
     if not blockers:
         return {'stopped': [], 'ready': True}
     hosts = _blocker_hosts(blockers, worker_path)
+    if not hosts and not force:
+        require_update_ready(worker_path)
     for provider, executable in hosts:
         app = SimpleNamespace(executable=executable)
         try:
@@ -159,10 +235,17 @@ def stop_update_blockers(worker, *, force=False, timeout=10.0):
                 raise
             _force_terminate_image(executable)
     deadline = time.monotonic() + timeout
+    grace_until = time.monotonic() + min(1.5, timeout / 2) if hosts else time.monotonic()
+    orphan_terminated = False
     while True:
         remaining = inspect_update_blockers(worker_path)
         if not remaining:
             return {'stopped': sorted({p for p, _ in hosts} or {b['provider'] for b in blockers}), 'ready': True}
-        if time.monotonic() >= deadline:
+        now = time.monotonic()
+        if force and not orphan_terminated and now >= grace_until:
+            orphan_terminated = True
+            _terminate_verified_blockers(worker_path, remaining)
+            continue
+        if now >= deadline:
             require_update_ready(worker_path)
-        time.sleep(min(0.25, max(0.01, deadline - time.monotonic())))
+        time.sleep(min(0.25, max(0.01, deadline - now)))

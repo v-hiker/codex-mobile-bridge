@@ -453,8 +453,8 @@ test('native chat routing rejects login screens and malformed targets',async()=>
  assert.deepEqual(Array.from(ui.run('window.nativeRoutes')),['#target']);
 });
 
-test('opening a chat reads its timeline before starting model or skill catalogs',async()=>{
- const ui=await fixture(r=>r(official),'chatgpt',{models:[],skills:[]});
+test('opening a chat reads its timeline first and defers skills and notifications until needed',async()=>{
+ const ui=await fixture(r=>r(official),'chatgpt',{models:[{id:'m1',efforts:[]}],cache:{identity:'acct-1',updatedAt:Date.now()},skills:[{id:'s1',name:'Skill 1'}]});
  ui.nodes.get('app').classList.contains=()=>true;
  const opening=ui.run(`
   workbench.open=(id,host)=>workbench.current={id,host,active:'chat'};
@@ -472,14 +472,20 @@ test('opening a chat reads its timeline before starting model or skill catalogs'
  assert.equal([...ui.timers.values()].some(timer=>timer.delay===0),false);
  ui.run('window.rendered()');await opening;
  assert.equal(ui.requests.some(url=>url.includes('/catalog')),false);
- ui.run('scheduleCatalog();scheduleCatalog()');
+ assert.equal(ui.requests.some(url=>url.includes('/notifications')),false);
+ ui.run("state={provider:'openai',modelCatalogIdentity:'acct-1'};scheduleCatalog();scheduleCatalog()");
  const scheduled=[...ui.timers.values()].filter(timer=>timer.delay===0);assert.equal(scheduled.length,1);
  await scheduled[0].fn();await new Promise(setImmediate);
  assert.equal(ui.requests.filter(url=>url.includes('/catalog?kind=models')).length,1);
- assert.equal(ui.requests.filter(url=>url.includes('/catalog?kind=skills')).length,1);
+ assert.equal(ui.requests.filter(url=>url.includes('/catalog?kind=skills')).length,0);
  ui.run('catalogStarted=false;scheduleCatalog();chatOpenGeneration++');
  const stale=[...ui.timers.values()].filter(timer=>timer.delay===0).at(-1);await stale.fn();
- assert.equal(ui.requests.filter(url=>url.includes('/catalog?')).length,2);
+ assert.equal(ui.requests.filter(url=>url.includes('/catalog?')).length,1);
+ // Warm model cache reuses models with 0 network calls, and pre-selected skills load immediately.
+ ui.run("chatOpenGeneration=0;catalogStarted=false;selectedSkills=new Set(['s1']);startCatalog()");
+ await new Promise(setImmediate);
+ assert.equal(ui.requests.filter(url=>url.includes('/catalog?kind=models')).length,1);
+ assert.equal(ui.requests.filter(url=>url.includes('/catalog?kind=skills')).length,1);
 });
 
 test('deferred startup refresh is discarded after leaving the authenticated page',async()=>{

@@ -141,8 +141,13 @@ def enumerate_interfaces():
     seen = set()
     while adapter:
         item = adapter.contents
+        if item.OperStatus not in (0, 1):
+            adapter = item.Next
+            continue
         identifier = item.AdapterName.decode('utf-8', 'replace') if item.AdapterName else ''
-        name = _string(item.FriendlyName) or _string(item.Description) or identifier
+        friendly = _string(item.FriendlyName)
+        description = _string(item.Description)
+        name = friendly or description or identifier
         addresses = []
         unicast = item.FirstUnicastAddress
         for _ in range(256):
@@ -155,8 +160,11 @@ def enumerate_interfaces():
         key = (identifier, name)
         if key not in seen:
             seen.add(key)
-            rows.append({'id': identifier, 'name': name, 'addresses': addresses,
-                         'index': item.Alignment.IfIndex, 'if_type': item.IfType})
+            row = {'id': identifier, 'name': name, 'addresses': addresses,
+                   'index': item.Alignment.IfIndex, 'if_type': item.IfType}
+            if description:
+                row['description'] = description
+            rows.append(row)
         adapter = item.Next
     return rows
 

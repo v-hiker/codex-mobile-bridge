@@ -2564,3 +2564,18 @@ test('cold CreationModelPicker outage shows truthful refresh guidance instead of
  assert.match(picker.feedback.textContent,/刷新模型确认账号后方可创建/);
  picker.dispose();
 });
+
+test('desktop chat open skips eager notification policy and pauses cross-provider prefetch while reading',async()=>{
+ const ui=fixture(),view=ui.view;
+ ui.setHandler(async url=>{
+  if(url.includes('/detail'))return {connected:true,session:{id:'a',title:'A',status:'idle'},capabilities:{send:true,notifications:true},messages:[]};
+  return {sessions:[{id:'a',title:'A',status:'idle'}]};
+ });
+ await view.choose('antigravity');
+ await view.open('a');
+ assert.equal(ui.calls.some(c=>c.url.includes('/notifications')),false);
+ const before=ui.calls.length;
+ view.clientStates=[{id:'antigravity',enabled:true,connected:true},{id:'deepseek',enabled:true,connected:true}];
+ view.prefetchLists();
+ assert.equal(ui.calls.length,before);
+});

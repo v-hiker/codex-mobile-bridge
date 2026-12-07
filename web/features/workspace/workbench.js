@@ -650,7 +650,28 @@ class Workbench {
       const head = this.node('div', 'wb-preview-head'), title = this.node('div', 'wb-preview-title'), actions = this.node('div', 'wb-preview-actions');
       title.append(this.raw(this.node('strong', '', result.name)), this.node('small', '', this.size(result.size) + ' · ' + entry.path));
       head.append(title, actions);
-      { const download = this.node('a', 'wb-download', '下载'); download.href = pdf && result.size > result.clickDownloadMiB * 1024 * 1024 ? downloadUrl + '&explicit=1' : downloadUrl; download.download = result.name; download.dataset.i18nAriaLabel = '下载文件'; download.setAttribute('aria-label', BridgeI18n.t('下载文件')); actions.append(download); }
+      {
+        if (this.composer) {
+          const quote = this.button('引用到消息', async () => {
+            quote.disabled = true;
+            try {
+              const info = typeof result.absolutePath === 'string' && result.absolutePath
+                ? {name: result.name, path: entry.path, absolutePath: result.absolutePath, projectPath: result.projectPath, kind: 'file', size: result.size}
+                : await this.request(this.url(session, 'info', entry.path));
+              if (session !== this.current) return;
+              if (this.referenceFile(session, info)) this.notify(BridgeI18n.t('已加入草稿，尚未发送'));
+            } catch (error) {
+              if (session === this.current) this.notify(BridgeI18n.t(error.message));
+            } finally {
+              quote.disabled = !this.composer || this.composer.disabled || this.composer.readOnly;
+            }
+          });
+          quote.className = 'wb-preview-ref';
+          quote.disabled = this.composer.disabled || this.composer.readOnly;
+          actions.append(quote);
+        }
+        const download = this.node('a', 'wb-download', '下载'); download.href = pdf && result.size > result.clickDownloadMiB * 1024 * 1024 ? downloadUrl + '&explicit=1' : downloadUrl; download.download = result.name; download.dataset.i18nAriaLabel = '下载文件'; download.setAttribute('aria-label', BridgeI18n.t('下载文件')); actions.append(download);
+      }
       const content = this.node('div', 'wb-preview-content');
       let modes = null, copyAction = null;
       if (result.kind === 'pdf') {

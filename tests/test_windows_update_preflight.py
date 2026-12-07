@@ -100,3 +100,18 @@ class WindowsUpdatePreflightTests(unittest.TestCase):
             result = updates.stop_update_blockers(self.worker, force=True, timeout=1.0)
         self.assertEqual(result, {'stopped': ['codex'], 'ready': True})
         force_term.assert_called_once_with(codex_exe)
+
+    def test_stop_update_blockers_cleans_orphan_worker_when_forced_and_details_pid(self):
+        blocker = [{'provider': 'codex', 'pid': 77, 'argv': [str(self.worker), 'app-server']}]
+        with patch.object(updates, 'inspect_update_blockers', side_effect=[blocker, blocker, []]), \
+                patch.object(updates, '_blocker_hosts', return_value=[]), \
+                patch.object(updates, '_terminate_verified_blockers') as term_orphan:
+            result = updates.stop_update_blockers(self.worker, force=True, timeout=0.5)
+        self.assertEqual(result, {'stopped': ['codex'], 'ready': True})
+        term_orphan.assert_called_once_with(self.worker.resolve(), blocker)
+
+        with patch.object(updates, 'process_inventory', return_value={self.worker: {'pids': [7], 'commands': {}}}), \
+                patch.object(updates, 'identity', side_effect=[self.owner, self.owner]), \
+                patch.object(updates, 'process_args', return_value=[str(self.worker), 'app-server']):
+            with self.assertRaisesRegex(ValueError, r'正常退出 Codex.*app-server PID 7'):
+                updates.require_update_ready(self.worker)

@@ -1798,4 +1798,21 @@ test('renderUpdate shows protected Windows installer prompt and live download Mi
   assert.equal(ui.nodes.get('update-state').textContent,`正在通过镜像通道下载更新… ${half} / ${total} (50%)`);
   assert.equal(ui.nodes.get('update-progress').hidden,false);
   assert.equal(ui.nodes.get('update-progress').value,50);
+
+  ui.publish({update:{...base,state:'error',source:'mirror',manualInstall:true,format:'exe',message:'更新下载超时，请检查网络后重试。'}});
+  assert.match(ui.nodes.get('update-state').textContent,/镜像通道同样失败/);
+  assert.equal(ui.nodes.get('install-update').hidden,false);
+  assert.equal(ui.nodes.get('install-update').textContent,'重试下载安装程序');
+});
+
+test('desktop network interfaces filter link-local addresses and prioritize physical adapters',()=>{
+  const {interfaces}=require('../desktop/features/connections/network.cjs');
+  const rows=interfaces({
+    'vEthernet (WSL)':[{family:'IPv4',internal:false,address:'172.25.0.1'}],
+    'Wi-Fi':[{family:'IPv4',internal:false,address:'169.254.10.2'},{family:'IPv4',internal:false,address:'192.168.1.9'}],
+  });
+  assert.deepEqual(rows.map(r=>[r.name,r.virtual,r.addresses]),[
+    ['Wi-Fi',false,['192.168.1.9']],
+    ['vEthernet (WSL)',true,['172.25.0.1']],
+  ]);
 });

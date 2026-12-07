@@ -80,3 +80,16 @@ class NetworkRuntimeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '实例已变化'):
             self.runtime.control({'instanceId': 'old', 'edit': {'setting': 'localAccess', 'value': False}})
         self.assertTrue(self.server.local_access)
+
+    def test_live_lan_toggle_notifies_discovery_callback_and_rolls_back(self):
+        events = []
+        self.runtime.on_lan_changed = events.append
+        self.runtime.control({'instanceId': self.server.instance_id, 'edit': {'setting': 'lan', 'value': True}})
+        self.assertEqual(events, [True])
+        self.assertTrue(self.desktop.preferences()['lan'])
+        self.runtime.control({'instanceId': self.server.instance_id, 'edit': {'setting': 'lan', 'value': False}})
+        self.assertEqual(events, [True, False])
+        with patch.object(self.monitor, 'apply_preferences', side_effect=[OSError('boom'), None]):
+            with self.assertRaisesRegex(ValueError, '已恢复原配置'):
+                self.runtime.control({'instanceId': self.server.instance_id, 'edit': {'setting': 'lan', 'value': True}})
+        self.assertEqual(events, [True, False, False])

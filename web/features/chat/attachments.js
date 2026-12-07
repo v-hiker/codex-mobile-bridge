@@ -171,6 +171,17 @@ class ChatAttachments {
       if(this.drafts.get(key)===rows){this.save(key,rows);if(this.key===key){this.render();this.onDraftChange?.();}}
     }
   }
+  retryFailed(){
+    if(!this.key||this.locked||!this.canUpload())return false;
+    let queued=false;
+    for(const row of this.rows){
+      if(row.status==='failed'&&!row.needsReselect&&row.file){
+        row.status='pending';delete row.error;queued=true;
+      }
+    }
+    if(queued){this.render();this.uploadPending(this.key,this.rows);}
+    return queued;
+  }
   ready(){return this.rows.every(r=>r.status==='ready');}
   ids(){return this.rows.filter(r=>!r.reference).map(r=>r.id);}
   references(){return this.rows.filter(r=>r.reference).map(r=>({...r.reference}));}
@@ -215,6 +226,12 @@ class ChatAttachments {
     const t=BridgeI18n.t,node=(tag,text,cls)=>{const n=document.createElement(tag);if(text)n.textContent=text;if(cls)n.className=cls;return n;};
     this.root.replaceChildren();this.button.disabled=!this.key||this.locked;
     if(this.error)this.root.append(node('p',t(this.error),'error'));
+    const failedRetryable=this.rows.filter(row=>row.status==='failed'&&!row.needsReselect&&row.file);
+    if(failedRetryable.length>1){
+      const retryAll=node('button',t('全部重试'),'plain attachment-retry-all');retryAll.type='button';
+      retryAll.disabled=this.locked||!this.canUpload();retryAll.onclick=()=>this.retryFailed();
+      this.root.append(retryAll);
+    }
     for(const row of this.rows){
       const card=node('div',null,'attachment-chip'),info=node('div',null,'attachment-info');
       if(row.image){
@@ -232,7 +249,7 @@ class ChatAttachments {
         retry.onclick=()=>{if(this.locked||!this.canUpload())return;row.status='pending';this.uploadPending(this.key,this.rows);};card.append(retry);
       }
       const remove=node('button','×','attachment-remove');remove.type='button';remove.disabled=this.locked&&!globalThis.window?.OfflineChatReader?.enabled;remove.setAttribute('aria-label',t('移除附件')+' '+row.name);
-      remove.onclick=()=>{this.rows.splice(this.rows.indexOf(row),1);this.error='';this.save(this.key,this.rows);this.render();this.onDraftChange?.();};card.append(remove);this.root.append(card);
+      remove.onclick=()=>{if(row.objectUrl&&typeof URL?.revokeObjectURL==='function'){URL.revokeObjectURL(row.objectUrl);delete row.objectUrl;}this.rows.splice(this.rows.indexOf(row),1);this.error='';this.save(this.key,this.rows);this.render();this.onDraftChange?.();};card.append(remove);this.root.append(card);
     }
     this.root.hidden=!this.rows.length&&!this.error;this.onChange?.();
   }

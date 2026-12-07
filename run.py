@@ -255,6 +255,7 @@ def main(connections=None, connection_secrets=None, *, defer_legacy_credentials=
     listener_manager.configure = lambda listener: setattr(listener, 'connection_discovery', discovery)
     lan_discovery = LanDiscoveryResponder(discovery.gateway_id, args.port, enabled=bool(args.lan))
     listener_manager.on_addresses_changed = lan_discovery.update_addresses
+    network_runtime.on_lan_changed = lan_discovery.set_enabled
     try:
         monitor.scan(initial=True)
     except Exception:

@@ -25,7 +25,10 @@ const english={...dictionary,
   '正在自动停止关联实例并释放文件锁…':'Stopping blocking instances and releasing file locks…',
   '选择访问入口':'Select access entry',
   '共 {count} 个入口':'{count} entries',
-  '暂无可用访问地址':'No access URLs available'
+  '暂无可用访问地址':'No access URLs available',
+  '重试更新':'Retry update',
+  '重试下载安装程序':'Retry installer download',
+  '镜像通道同样失败，请检查网络或代理设置，或前往发布页手动下载。':'The mirror channel also failed. Check your network or proxy settings, or download manually from Releases.'
 };
 function normalize(value){return typeof value==='string'&&/^en(?:-|$)/i.test(value)?'en':'zh-CN';}
 function translate(text,language){

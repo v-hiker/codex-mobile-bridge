@@ -58,6 +58,9 @@ window.runHostFileReferenceChecks=async()=>{
   workspace.request=async url=>{calls.push(url);return {name:'inside.txt',path:'inside.txt',size:4,clickDownloadMiB:1,locatable:true,kind:'file'};};
   const anchor=chat.querySelector('.timeline-attachments a');anchor.click();await tick();dialog=document.querySelector('dialog[open]');check(!!dialog?.querySelector('[data-direct-download]'),'in-project native attachment offers threshold-limited download');find('定位并打开所在文件夹').click();await tick();check(located[0]==='inside.txt','native attachment locates exact project file');
   workspace.request=async()=>({name:'inside.txt',path:'inside.txt',size:2*1024*1024,clickDownloadMiB:1,locatable:true,kind:'file'});anchor.click();await tick();check(!document.querySelector('dialog[open] [data-direct-download]')&&!!find('定位并打开所在文件夹'),'over-threshold file retains locate without direct download');
+  workspace.request=async()=>({name:'outside.txt',path:'/outside/sub/outside.txt',absolutePath:'/outside/sub/outside.txt',size:4,clickDownloadMiB:1,locatable:false,kind:'file'});
+  anchor.click();await tick();check(!!find('引用到消息')&&!!find('浏览宿主机文件'),'non-locatable file still offers quick reference and host browse');
+  find('引用到消息').click();await tick();check(panel.references().some(ref=>ref.absolutePath==='/outside/sub/outside.txt'),'non-locatable file can be referenced directly into draft');
   const rich=document.createElement('article');chat.append(rich);
   const body=document.createElement('div');body.className='message-body';rich.append(body);
   renderMarkdown(body,'附件：[one.png](https://example.invalid/one)、[two.png](https://example.invalid/two)');

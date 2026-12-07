@@ -20,6 +20,11 @@ async function chatSyncSaved(cache,scope,mode,params,source,legacyScope){
   // Bound cache work for a manual read or a process not yet opened in this page.
   return chatSyncWithin(lookup);
 }
+function defaultRecentLimit(source){
+  if(source==='prefetch')return 8;
+  if(source==='manual'&&globalThis.navigator?.connection?.saveData===true)return 12;
+  return undefined;
+}
 async function readChatSync(target,mode,params={},source='manual',active=chatSyncForeground,signal){
   if(signal?.aborted)return null;
   const reader=window.OfflineChatReader;
@@ -33,6 +38,8 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
     const query=new URLSearchParams({mode,...params});
     return target.request(target.url+(target.url.includes('?')?'&':'?')+query,undefined,signal,target.authorized);
   }
+  const limit=mode==='recent'&&params.limit===undefined?defaultRecentLimit(source):undefined;
+  const queryParams=limit?{...params,limit}:params;
   const cache=window.BridgeChatSyncCache;
   const independent=source!=='prefetch'&&cache?.onlineKnown;
   let known=independent&&target.scope?cache.onlineKnown(target.scope,mode,params,source):undefined;
@@ -48,7 +55,7 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
   const fetchPage=async known=>{
     let scan='',restarted=false;
     while(!signal?.aborted&&active()&&(!target.authorized||target.authorized())){
-      const query=new URLSearchParams({mode,...params});
+      const query=new URLSearchParams({mode,...queryParams});
       for(const [key,value] of known||[])query.append(key,value);
       if(scan)query.set('scan',scan);
       const value=await target.request(target.url+(target.url.includes('?')?'&':'?')+query,undefined,signal,target.authorized);

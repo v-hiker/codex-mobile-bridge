@@ -422,6 +422,29 @@ if(window.OfflineChatReader){
     if(!$('app').classList.contains('chat-open'))return false;
     $('back').click();return true;
   };
+  let offlineReconnectPending=false;
+  async function triggerOfflineReconnect(button){
+    if(offlineReconnectPending||!offlineReader.enabled)return;
+    offlineReconnectPending=true;
+    const original=button?.textContent||'';
+    if(button){button.disabled=true;button.setAttribute('aria-busy','true');button.textContent=t('正在重新连接…');}
+    try{
+      await offlineReader.reconnect();
+    }finally{
+      offlineReconnectPending=false;
+      if(button){
+        button.disabled=false;
+        button.removeAttribute('aria-busy');
+        if(original)button.textContent=original;
+      }
+      if(offlineReader.enabled){
+        const codex=isCodexClient(clientNavigation.provider);
+        const label=codex?$('status'):desktopSessions.status;
+        if(label)label.textContent=t('离线');
+        toast(t('仍未连接，请检查网络或网关状态后重试'));
+      }
+    }
+  }
   offlineReader.showStatus=(syncedAt,gaps=false)=>{
     const codex=isCodexClient(clientNavigation.provider);
     const label=codex?$('status'):desktopSessions.status;
@@ -433,10 +456,10 @@ if(window.OfflineChatReader){
     label.textContent=t(window.BridgeHotOffline?.cloudPreview?'正在连接…':'离线');
     if(info&&notice){
       info.textContent=parts.join(' · ');notice.hidden=false;
-      if(!codex){const reconnect=el('button','plain',t('重新连接'));reconnect.type='button';reconnect.onclick=()=>offlineReader.reconnect();notice.append(reconnect);}
+      if(!codex){const reconnect=el('button','plain',t('重新连接'));reconnect.type='button';reconnect.onclick=()=>void triggerOfflineReconnect(reconnect);notice.append(reconnect);}
     }
   };
-  $('reconnect').addEventListener('click',event=>{if(offlineReader.enabled){event.preventDefault();event.stopImmediatePropagation();void offlineReader.reconnect();}},true);
+  $('reconnect').addEventListener('click',event=>{if(offlineReader.enabled){event.preventDefault();event.stopImmediatePropagation();void triggerOfflineReconnect($('reconnect'));}},true);
   offlineReader.capture=()=>{
     const timeline=isCodexClient(clientNavigation.provider)?chatTimeline:desktopSessions.syncTimeline;
     const anchor=timeline?.capture();
@@ -1294,7 +1317,7 @@ timeline=chatTimeline=new ChatTimeline({cacheKey,active,syncTarget,initialSync,u
   if(openingAccess.source==='desktop'&&openingAccess.canReconnect)api(sessionUrl(id,'reconnect',host),{activate:true},timeline.abort.signal).catch(error=>{if(!timeline.abort.signal.aborted)toast(error.message);});
   await reading;
   if(!timeline.abort.signal.aborted&&workbench.current?.chatScroll?.has(id))$('timeline').scrollTop=workbench.current.chatScroll.get(id);
-  if(!timeline.abort.signal.aborted){scheduleCatalog();loadNotificationState(id,host);}
+  if(!timeline.abort.signal.aborted){scheduleCatalog();}
 }
 let notificationState={available:false,watching:false,notifyOnCompletion:false},notificationRequest=0;
 async function loadNotificationState(id=currentId,host=currentHost){
@@ -1844,8 +1867,17 @@ function scheduleCatalog(){
   setTimeout(()=>{if(generation===chatOpenGeneration&&catalogGeneration===modelCatalogGeneration&&timeline===chatTimeline&&!timeline?.abort.signal.aborted)startCatalog();},0);
 }
 function startCatalog(){
-  loadCatalogKind('models').catch(()=>{});
-  resetSkillCatalog();loadSkills().catch(()=>{});
+  const identity=state?.modelCatalogIdentity||'';
+  const cached=window.BridgeModelCatalogCache?.read?.(modelCatalogs,[listIdentity,currentHost,'codex'],identity);
+  if(cached&&!cached.stale&&!cached.legacy&&Array.isArray(cached.models)){
+    catalogData.models=cached.models;
+    catalogResults.models={...cached,kind:'models',_scope:modelScopeKey()};
+    renderComposerModel();
+  }else{
+    loadCatalogKind('models').catch(()=>{});
+  }
+  resetSkillCatalog();
+  if(selectedSkills.size>0)loadSkills().catch(()=>{});
 }
 function resetModelCatalog(){
   modelCatalogGeneration++;catalogData.models=null;catalogResults.models=null;catalogTasks.models=null;

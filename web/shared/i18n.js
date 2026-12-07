@@ -4838,7 +4838,11 @@ const en={
 "协作面板":"Swarm board",
 "内容较长，仅展示最新部分。":"Output is long; showing only the latest portion.",
 "暂无可展示的任务详情。":"No task details available to display.",
-"规划 + 执行":"Plan + Execute"
+"规划 + 执行":"Plan + Execute",
+"浏览宿主机文件":"Browse host files",
+"全部重试":"Retry all",
+"正在重新连接…":"Reconnecting\u2026",
+"仍未连接，请检查网络或网关状态后重试":"Still offline. Check the network or gateway status and try again."
 };
 let lang='zh';
 try{lang=localStorage.getItem('bridge-language')==='en'?'en':'zh';}catch{}

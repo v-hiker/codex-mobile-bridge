@@ -20,12 +20,12 @@ window.BridgeFileActions = (() => {
     box.style.left=Math.max(left+8,Math.min(rect.left,left+width-bounds.width-8))+'px';
     box.style.top=Math.max(top+8,rect.top-bounds.height-8)+'px';
   }
-  function pickReference(workbench){
+  function pickReference(workbench,initialPath=''){
     const session=workbench.current,input=workbench.composer;
     if(!session||!input||input.disabled||input.readOnly)return;
-    const box=dialog(t('引用宿主机文件')),toolbar=node('div',undefined,'wb-toolbar'),up=node('button',t('上一级'),'plain'),folder=node('button',t('引用此文件夹'),'plain'),location=node('p','','wb-path'),form=node('form',undefined,'wb-search'),search=node('input'),submit=node('button',t('搜索'),'plain'),status=node('p','','muted'),list=node('div',undefined,'wb-file-list'),more=node('button',t('加载更多'),'plain');
+    const box=dialog(t('引用宿主机文件')),toolbar=node('div',undefined,'wb-toolbar host-picker-toolbar'),up=node('button',t('上一级'),'plain'),folder=node('button',t('引用此文件夹'),'plain'),location=node('p','','wb-path'),form=node('form',undefined,'wb-search host-picker-search'),search=node('input'),submit=node('button',t('搜索'),'plain'),status=node('p','','muted'),list=node('div',undefined,'wb-file-list'),more=node('button',t('加载更多'),'plain');
     box.classList.add('host-file-picker');
-    const pathForm=node('form',undefined,'wb-search'),pathInput=node('input'),openPath=node('button',t('打开'),'plain');
+    const pathForm=node('form',undefined,'wb-search host-picker-path'),pathInput=node('input'),openPath=node('button',t('打开'),'plain');
     pathInput.type='text';pathInput.setAttribute('aria-label',t('文件或文件夹的完整路径'));pathInput.placeholder=t('文件或文件夹的完整路径');openPath.type='submit';pathForm.append(pathInput,openPath);
     up.type=folder.type=more.type='button';search.type='search';search.placeholder=t('搜索当前目录');search.setAttribute('aria-label',t('搜索当前目录'));submit.type='submit';form.append(search,submit);toolbar.append(up,folder);box.append(location,pathForm,toolbar,form,status,list);list.append(more);
     let path='',parent=null,ticket=0,busy=false,next=null;
@@ -67,7 +67,7 @@ window.BridgeFileActions = (() => {
       }catch(error){if(current())status.textContent=t(error.message);}
       finally{busy=false;controls();}
     };
-    box.addEventListener('close',()=>ticket++);box.showModal();navigate('');
+    box.addEventListener('close',()=>ticket++);box.showModal();navigate(initialPath||'');
   }
   function menu(workbench,session,entry){
     if(session!==workbench.current)return;
@@ -124,7 +124,29 @@ window.BridgeFileActions = (() => {
         if(info.size<=info.clickDownloadMiB*1024*1024)download(box,anchor.href,info.name);
         else box.append(node('p',t('文件超过点击下载阈值，请在文件标签页中定位后长按下载。'),'muted'));
       }
-      if(locate.disabled)box.append(node('p',t('此文件位于聊天项目之外，无法在当前文件标签页中定位。'),'muted'));
+      if(typeof info.absolutePath==='string'&&info.absolutePath){
+        const copy=node('button',t('复制绝对路径'),'plain message-copy');copy.type='button';
+        copy.onclick=()=>BridgeClipboard.copyWithFeedback(async()=>info.absolutePath,copy,workbench.notify);
+        box.append(copy);
+      }
+      if(locate.disabled){
+        const rawPath=info.absolutePath||info.path||'';
+        if(workbench.composer&&rawPath){
+          const disabled=workbench.composer.disabled||workbench.composer.readOnly;
+          const quote=node('button',t('引用到消息'),'plain');quote.type='button';quote.disabled=disabled;
+          quote.onclick=()=>{if(workbench.referenceFile(session,info)){box.close();workbench.notify(t('已加入草稿，尚未发送'));}};
+          box.append(quote);
+          const browse=node('button',t('浏览宿主机文件'),'plain');browse.type='button';browse.disabled=disabled;
+          browse.onclick=()=>{
+            const normalized=rawPath.replace(/\\/g,'/').replace(/\/+$/,'');
+            const slash=normalized.lastIndexOf('/');
+            const parentDir=slash>0?normalized.slice(0,slash):slash===0?'/':'';
+            box.close();pickReference(workbench,parentDir);
+          };
+          box.append(browse);
+        }
+        box.append(node('p',t('此文件位于聊天项目之外，无法在当前文件标签页中定位。'),'muted'));
+      }
     }catch(error){status.textContent=t(error.message);status.className='error';}
   }
   document.addEventListener('click',event=>{
