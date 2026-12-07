@@ -10,6 +10,10 @@ Status: implemented
 
 ## Decision
 
+[云共享变化订阅](2026-11-29-cloud-update-subscriptions.md)使用既有加密逻辑流发送失效信号与心跳，沿用本篇的帧、流控和取消协议。
+
+[桌面事件总线](2026-11-30-desktop-event-bus.md)在同一网关 WebSocket 上接收独立的目录失效文本帧，不改变 Noise 业务记录。
+
 [云账号 Web](../feature/2026-11-07-cloud-web-proxy.md) 新增服务器可见明文的独立出站隧道，复用有界流控原则；本篇继续持有手机 Noise v2 规则。
 
 可选直连及云断开时的权限保留由 [EasyTier P2P](2026-11-06-easytier-p2p.md) 扩展；本篇仍持有中继流控和未知写入不重放规则。
@@ -37,3 +41,7 @@ Status: implemented
 ## Consequences
 
 复用减少重复握手和响应关闭竞态，局部流取消不再关闭绑定；代价是公平调度及流窗口需要三端共同维护。共享 TCP 故障仍使当前会话的在途流失败，未知写入继续核实。本地许可始终由桌面控制，云资格由服务器控制；缓存和开源客户端均不能授予官方云权限。
+
+## 后续替换
+
+[VNT 统一云传输](../../implemented/architecture/2026-12-02-vnt-cloud-transport.md)已取代旧云业务承载；本篇保留原决定的理由及仍有效的身份、流控和撤销约束。

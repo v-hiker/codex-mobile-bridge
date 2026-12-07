@@ -1,6 +1,20 @@
 """Share passive change probes and keep only the latest revision."""
 import json
 import threading
+from pathlib import Path
+
+
+def notification_revision(manager):
+    def stamp(name):
+        try:
+            info = (Path(manager.data_dir) / name).stat()
+        except FileNotFoundError:
+            return None
+        return info.st_ino, info.st_mtime_ns, info.st_size
+
+    return (manager.mobile.version(), *(stamp(name) for name in
+            ('notifications.json', 'notification-watches.json', 'notification-policies.json', 'settings.json', 'settings.user.json')))
+
 
 
 class Source:

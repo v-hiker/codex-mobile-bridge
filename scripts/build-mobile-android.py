@@ -61,7 +61,7 @@ manifest, sources = variant_inputs(source, work, options.variant)
 run(build_tools/'aapt2','compile','--dir',source/'res','-o',work/'resources.zip')
 run(build_tools/'aapt2','link','-I',android,'--manifest',manifest,'--java',work/'gen','-o',work/'base.apk',work/'resources.zip')
 java = sources + list((work/'gen').rglob('*.java'))
-run(jdk/'bin/javac','-encoding','UTF-8','--release','8','-classpath',str(android)+os.pathsep+str(zxing),'-d',work/'classes',*java)
+run(jdk/'bin/javac','-g:none','-encoding','UTF-8','--release','8','-classpath',str(android)+os.pathsep+str(zxing),'-d',work/'classes',*java)
 classes = list((work/'classes').rglob('*.class'))
 if cloud:
     run(jdk/'bin/java','-cp',build_tools/'lib/d8.jar','com.android.tools.r8.R8',
@@ -78,6 +78,7 @@ with zipfile.ZipFile(work/'unsigned.apk','a') as archive:
         for name in ('libcmb_cloud.so','libcmb_cloud_android.so'):
             archive.write(cloud/'arm64-v8a'/name,'lib/arm64-v8a/'+name,zipfile.ZIP_DEFLATED)
         archive.write(ROOT/'mobile/shared/cloud/LICENSE.upstream','assets/Bridge-Mobile-LICENSE.txt')
+        archive.write(ROOT/'native/bridge-vnt/vendor/vnt-core/LICENSE','assets/VNT-Apache-2.0.txt')
     for path in (work/'dex').glob('*.dex'):
         archive.write(path,path.name)
     for directory in (ROOT/'mobile/shared/web', source/'assets', ROOT/'web/client-icons'):

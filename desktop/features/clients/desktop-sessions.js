@@ -130,8 +130,12 @@ class DesktopConnectionsPanel {
     if(fast&&!this.clientsPending&&!this.managementClients().some(client=>this.connection(client).waiting))return;
     return this.readVisibleClients();
   }
-  readVisibleClients(){
+  async readVisibleClients(afterCurrent=false){
     if(document.hidden||document.getElementById('clients-page').hidden||(this.hasUncertain()&&!this.clientsPending))return;
+    if(afterCurrent&&this.clientsLoading){
+      await this.clientsLoading;
+      return this.readVisibleClients();
+    }
     return this.refreshClients();
   }
   async scan(manual=false){
@@ -285,8 +289,8 @@ class DesktopConnectionsPanel {
     cancel.onclick=()=>dialog.close();actions.append(choose,scan,save,cancel);form.append(...(wslSupported?[environmentLabel]:[]),...(application?[]:[nameLabel]),...(wslSupported?[distributionLabel,userLabel]:[]),homeLabel,help,candidates,error,actions);dialog.append(title,form);dialog.addEventListener('close',()=>{closed=true;dialog.remove();});document.body.append(dialog);dialog.showModal();
     home.focus();
   }
-  visibleClients(){
-    return this.managementClients().filter(client=>client.installed||client.cliAvailable||client.configured||client.enabled||client.connected||client.running||client.kind==='desktop-profile'||client.bindingMode==='manual');
+  visibleClients(clients=this.clients||[]){
+    return this.managementClients(clients).filter(client=>client.installed||client.cliAvailable||client.configured||client.enabled||client.connected||client.running||client.kind==='desktop-profile'||client.bindingMode==='manual');
   }
   renderClients(){
     this.renderDetails();
@@ -487,7 +491,7 @@ class DesktopConnectionsPanel {
     let value=null,busy=false,stale=true,picker;
     const currentSource=()=>value?.surfaces?.find(row=>row.id===source.value),currentSession=()=>currentSource()?.sessions?.find(row=>row.id===session.value);
     const option=(label,id)=>{const n=node('option',label);n.value=id;return n;};
-    const updateModel=()=>{saveModel.disabled=busy||stale||!value?.enabled||!currentSource()?.connected||!currentSession()||!picker?.valid()||picker.selection().model===currentSession()?.model;};
+    const updateModel=()=>{const row=currentSession(),choice=picker?.valid()?picker.selection():null;saveModel.disabled=busy||stale||!value?.enabled||!currentSource()?.connected||!row||!choice||(choice.model===(row.model||'')&&(choice.effort||'')===(row.effort||''));};
     picker=new window.BridgeCreationModelPicker({root:modelRoot,cache:new Map(),namespace:()=>[client.id,source.value],onChange:updateModel,fallbackCapabilities:{manualModels:true,manualEffort:false,effort:false}});
     picker.manualModel.placeholder=BridgeI18n.t('完整原生模型标识，例如 MODEL_PLACEHOLDER_M525');
     const render=()=>{
@@ -501,7 +505,7 @@ class DesktopConnectionsPanel {
       updateModel();
     };
     const selectSession=async()=>{const row=currentSession(),surface=source.value,sid=session.value;permission.replaceChildren(...(value?.permissionOptions||[]).map(o=>option(o.label,o.value)));permission.value=row?.permissionMode||'desktop';const same=picker.scope===JSON.stringify([surface,sid]);if(!same)picker.clear();render();if(!row||!value?.enabled||!currentSource()?.connected)return;
-      await picker.load(JSON.stringify([surface,sid]),async refresh=>({...await this.api.desktopSessions({action:'antigravity-management',operation:'catalog',surface,sessionId:sid,refresh}),currentModel:row.model||''}),same);};
+      await picker.load(JSON.stringify([surface,sid]),async refresh=>{const catalog=await this.api.desktopSessions({action:'antigravity-management',operation:'catalog',surface,sessionId:sid,refresh});return {...catalog,currentModel:row.model||catalog.currentModel||'',currentEffort:row.effort||catalog.currentEffort||''};},same);};
     const selectSource=async()=>{const rows=currentSource()?.sessions||[],previous=session.value;session.replaceChildren(...rows.map(row=>option(row.title||'新会话',row.id)));session.value=rows.some(row=>row.id===previous)?previous:rows[0]?.id||'';await selectSession();};
     const read=async()=>{value=await this.api.desktopSessions({action:'antigravity-management',operation:'list'});stale=false;const previous=source.value;source.replaceChildren(...(value.surfaces||[]).map(row=>option(row.name,row.id)));source.value=value.surfaces?.some(row=>row.id===previous)?previous:value.surfaces?.find(row=>row.historyAvailable)?.id||value.surfaces?.[0]?.id||'';};
     const run=async task=>{if(busy)return;busy=true;error.textContent='';render();let ok=false;try{await task();ok=true;}catch(e){stale=true;error.textContent=BridgeI18n.t(e.message);}finally{busy=false;render();}return ok;};

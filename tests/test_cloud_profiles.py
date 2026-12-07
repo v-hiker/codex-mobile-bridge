@@ -20,7 +20,7 @@ from bridge.features.network.cloud_account import CloudError, Controller, scope
 from bridge.features.network.cloud_connector import Connector
 from bridge.features.network.cloud_crypto import new_key, public_key
 from bridge.features.network.cloud_profiles import CloudConnectors, CloudProfiles, ProfileStore
-from bridge.features.network.cloud_web import CloudWeb
+from bridge.features.network.cloud_web import WebScope
 from bridge.features.notifications.channels import read_json, write_json
 from bridge.features.notifications.cloud import CloudNotifications
 from bridge.features.updates.gateway import configuration_snapshot
@@ -274,7 +274,7 @@ class CloudProfilesTests(CloudProfilesFixture):
         first, second, _ = self.matrix()
         stale, other = self.connector(first), self.connector(second)
         context = stale.authority_context()
-        web = CloudWeb(stale)
+        web = WebScope(stale)
         web.config, web.token = dict(stale.config), stale.secret['device_token']
         web.revision = stale.accounts.web_access_state()['revision']
         self.assertTrue(web.current())
@@ -426,6 +426,13 @@ class CloudProfilesTests(CloudProfilesFixture):
 
 
 class CloudRuntimeProfilesTests(CloudProfilesFixture):
+    @classmethod
+    def setUpClass(cls):
+        try:
+            import noise.connection  # noqa: F401
+        except ImportError:
+            raise unittest.SkipTest("requires requirements-relay.txt")
+
     def gateway(self):
         auth = Auth({'mode': 'none'})
         origins = set()

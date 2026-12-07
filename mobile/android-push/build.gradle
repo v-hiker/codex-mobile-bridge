@@ -3,7 +3,7 @@ android {
  namespace 'io.github.try2love.codexbridge.preview'
  compileSdk 35
  buildToolsVersion "35.0.0"
- defaultConfig { applicationId 'io.github.try2love.codexbridge.preview'; minSdk 26; targetSdk 35; versionCode 93; versionName '2.2.2' }
+ defaultConfig { applicationId 'io.github.try2love.codexbridge.preview'; minSdk 26; targetSdk 35; versionCode 122; versionName '2.2.3-preview.3' }
  sourceSets { main { manifest.srcFile 'AndroidManifest.xml'; java.srcDirs = ['../android/src', 'src']; res.srcDirs = ['../android/res']; assets.srcDirs = ['../shared/web', '../android/assets', '../../web/client-icons'] } }
  compileOptions { sourceCompatibility JavaVersion.VERSION_1_8; targetCompatibility JavaVersion.VERSION_1_8 }
  signingConfigs { preview { storeFile file('../../.tmp/mobile-tools/preview-debug.p12'); storePassword 'android'; keyAlias 'preview'; keyPassword 'android' } }
@@ -40,12 +40,15 @@ if (preparedCloudLibs) {
  dependencies { implementation files(new File(cloudLibs, 'verifier.jar'), new File(cloudLibs, 'kotlin-stdlib.jar')) }
  def cloudAssets = layout.buildDirectory.dir('generated/cloud-assets')
  def prepareCloudAssets = tasks.register('prepareCloudAssets') {
+  inputs.files('../shared/cloud/LICENSE.upstream', '../../native/bridge-vnt/vendor/vnt-core/LICENSE', '../NOTICE.md')
   outputs.dir(cloudAssets)
   doLast {
    def destination = cloudAssets.get().asFile
    destination.mkdirs()
    new File(destination, 'cmb-cloud.enabled').text = 'v2'
    copy { from('../shared/cloud/LICENSE.upstream'); into(destination); rename { 'Bridge-Mobile-LICENSE.txt' } }
+   copy { from('../../native/bridge-vnt/vendor/vnt-core/LICENSE'); into(destination); rename { 'VNT-Apache-2.0.txt' } }
+   copy { from('../NOTICE.md'); into(destination); rename { 'Mobile-NOTICE.md' } }
   }
  }
  android.sourceSets.main.assets.srcDir(cloudAssets)

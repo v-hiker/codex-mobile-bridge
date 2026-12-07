@@ -13,7 +13,7 @@ from aiohttp import web, WSMsgType
 from bridge.api.html_preview import SHELL_PATH, SHELL_FILE, SHELL_CSP
 from bridge.api.visualize import SHELL_PATH as VISUALIZE_SHELL_PATH, SHELL_CSP as VISUALIZE_CSP, shell_bytes as visualization_shell_bytes
 from bridge.api.mermaid_render import SHELL_PATH as MERMAID_SHELL_PATH, shell_csp as mermaid_shell_csp, shell_bytes as mermaid_shell_bytes, is_public_renderer_script
-from .protocol import MAX_BODY, MAX_FRAME, UPDATES_PATH, origin, validate, decode, content_type, download_headers
+from .protocol import MAX_BODY, MAX_FRAME, UPDATES_PATH, CLOUD_UPDATES_PATH, origin, validate, decode, content_type, download_headers
 from .protocol import SESSION_SYNC_HEADER, SESSION_SYNC_PATH, sync_gateway, phone_sync
 from .registry import Registry, token, PHONE_LIFETIME
 from .stream import WINDOW, unpack
@@ -324,7 +324,7 @@ class Relay:
             return web.json_response({'error': '电脑离线，请保持 Codex 和电脑网关运行。', 'code': 'device_offline'}, status=503)
         if SESSION_SYNC_PATH.fullmatch(urlsplit(path).path) and phone['device'] not in self.sync_gateways:
             return web.json_response({'error': '当前电脑网关未提供会话同步。'}, status=404)
-        events = path == UPDATES_PATH
+        events = urlsplit(path).path in (UPDATES_PATH, CLOUD_UPDATES_PATH)
         if len(self.pending) >= 64 or sum(i['device'] == phone['device'] for i in self.pending.values()) >= 12:
             raise web.HTTPTooManyRequests()
         if events:

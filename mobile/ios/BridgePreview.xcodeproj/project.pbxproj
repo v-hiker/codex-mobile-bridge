@@ -263,12 +263,12 @@ EF1320000000000000000010 /* Build native cloud */ = {
     alwaysOutOfDate = 1;
     buildActionMask = 2147483647;
     files = ();
-    inputPaths = ("$(SRCROOT)/../shared/cloud", "$(SRCROOT)/../../scripts/build-mobile-cloud-prototype.py", "$(SRCROOT)/../../web");
+    inputPaths = ("$(SRCROOT)/../../native/bridge-vnt", "$(SRCROOT)/../NOTICE.md", "$(SRCROOT)/../shared/cloud", "$(SRCROOT)/../../scripts/build-mobile-cloud-prototype.py", "$(SRCROOT)/../../web");
     name = "Build native cloud";
-    outputPaths = ("$(CMB_CLOUD_LIBRARY_PATH)");
+    outputPaths = ("$(CMB_CLOUD_LIBRARY_PATH)", "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/VNT-Apache-2.0.txt", "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Mobile-NOTICE.md");
     runOnlyForDeploymentPostprocessing = 0;
     shellPath = /bin/sh;
-    shellScript = "set -eu\ncase \"$PLATFORM_NAME\" in\n  iphoneos) platform=ios ;;\n  iphonesimulator) platform=ios-sim ;;\n  *) echo \"Unsupported native cloud platform: $PLATFORM_NAME\" >&2; exit 1 ;;\nesac\nif [ \"$CONFIGURATION\" = Debug ]; then set -- --debug; else set --; fi\n/usr/bin/python3 -B \"$SRCROOT/../../scripts/build-mobile-cloud-prototype.py\" \"$platform\" \"$@\" --output-dir \"$DERIVED_FILE_DIR/cloud-native\"\n";
+    shellScript = "set -eu\ncase \"$PLATFORM_NAME\" in\n  iphoneos) platform=ios ;;\n  iphonesimulator) platform=ios-sim ;;\n  *) echo \"Unsupported native cloud platform: $PLATFORM_NAME\" >&2; exit 1 ;;\nesac\nif [ \"$CONFIGURATION\" = Debug ]; then set -- --debug; else set --; fi\n/usr/bin/python3 -B \"$SRCROOT/../../scripts/build-mobile-cloud-prototype.py\" \"$platform\" \"$@\" --output-dir \"$DERIVED_FILE_DIR/cloud-native\"\nmkdir -p \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH\"\ncp \"$SRCROOT/../../native/bridge-vnt/vendor/vnt-core/LICENSE\" \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/VNT-Apache-2.0.txt\"\ncp \"$SRCROOT/../NOTICE.md\" \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/Mobile-NOTICE.md\"\n";
 };
 ED0000000000000000000010 /* Package chat shell */ = {
     isa = PBXShellScriptBuildPhase;
@@ -327,6 +327,16 @@ F40000000000000000000015 = {isa = PBXSourcesBuildPhase; buildActionMask = 214748
 				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.0;
+                SWIFT_OPTIMIZATION_LEVEL = "-O";
+                GCC_GENERATE_DEBUGGING_SYMBOLS = NO;
+                DEBUG_INFORMATION_FORMAT = dwarf;
+                DEAD_CODE_STRIPPING = YES;
+                DEPLOYMENT_POSTPROCESSING = YES;
+                DEPLOYMENT_LOCATION = NO;
+                STRIP_INSTALLED_PRODUCT = YES;
+                STRIP_STYLE = "non-global";
+                STRIPFLAGS = "-S";
+                COPY_PHASE_STRIP = YES;
 			};
 			name = Release;
 		};

@@ -83,6 +83,32 @@ class UpdateSubscriptionTests(unittest.TestCase):
                 time.sleep(.01)
             self.assertFalse(self.server.updates.sources)
 
+    def test_flutter_and_native_endpoints_share_sources_and_revoke_together(self):
+        from urllib.parse import urlencode
+        import json
+        auth = self.login()
+        factory = Mock(return_value=(lambda: 0, None, .01))
+        with patch('bridge.api.updates.source_for', factory):
+            native, header = self.websocket(auth)
+            self.assertIn(b'101 Switching Protocols', header)
+            wire.TerminalSocketTests.send(native, {'specs': [{'kind': 'notifications'}]})
+            self.assertEqual(wire.TerminalSocketTests.receive(native), (1, {'changed': [0], 'unavailable': []}))
+            flutter = http.client.HTTPConnection('127.0.0.1', self.port, timeout=3)
+            self.addCleanup(flutter.close)
+            flutter.request('GET', '/api/cloud/events?' + urlencode({'spec': json.dumps({'kind': 'notifications'})}), headers=auth)
+            response = flutter.getresponse()
+            self.addCleanup(response.close)
+            self.assertEqual(response.status, 200)
+            self.assertEqual(self.next_event(response), b'data: changed\n')
+            factory.assert_called_once()
+            self.server.auth.logout(auth['Cookie'].split('=', 1)[1])
+            self.assertEqual(wire.TerminalSocketTests.receive(native), (8, struct.pack('!H', 4401)))
+            self.assertEqual(response.read().strip(), b'')
+            deadline = time.monotonic() + 3
+            while self.server.updates.sources and time.monotonic() < deadline:
+                time.sleep(.01)
+            self.assertFalse(self.server.updates.sources)
+
     def expect_changes(self, conn):
         seen = set()
         while seen != {0, 1}:

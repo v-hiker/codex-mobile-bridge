@@ -3,6 +3,7 @@ import time
 
 from bridge.features.endpoints.registry import codex_list_hosts
 from bridge.features.sessions.sync import watch_file
+from bridge.features.network.updates import notification_revision
 from bridge.features.sessions.temporary_session import TemporarySession
 
 
@@ -10,11 +11,6 @@ def _catalog_rows(rows):
     return [tuple(row.get(field) for field in ('id', 'host', 'title', 'name', 'cwd', 'recency',
             'archived', 'bridgePinned', 'status', 'turnId', 'turnStatus', 'connected', 'backend', 'source'))
             for row in rows]
-
-
-def notification_revision(manager):
-    return (manager.mobile.version(), *(watch_file(manager.data_dir / name) for name in
-            ('notifications.json', 'notification-watches.json', 'notification-policies.json', 'settings.json', 'settings.user.json')))
 
 
 def source_for(server, spec, owner):
@@ -48,7 +44,7 @@ def source_for(server, spec, owner):
             manager.require_enabled(host if host.startswith(('wsl:', 'codex:')) else 'codex')
         return server.bridge.for_host(host)
 
-    if kind == 'activity':
+    if kind == 'activity' and 'provider' not in spec:
         def activity():
             return [row for host, ids in spec['hosts'].items() for row in codex(host).activity(ids)]
         return activity, None, 5
@@ -60,6 +56,18 @@ def source_for(server, spec, owner):
         if entry:
             manager = manager.resolve_instance(provider, entry)
         manager.require_enabled(provider)
+
+    if kind == 'activity':
+        def activity():
+            manager.require_enabled(provider)
+            value = manager.list_with_activity(provider)
+            groups = spec['hosts']
+            return sorted((row.get('host', 'local'), row['id'], value.get('connected') is not False,
+                           row.get('status'), row.get('turnId'), row.get('turnStatus'),
+                           bool(row.get('requests')), row.get('recency'))
+                          for row in value.get('sessions', [])
+                          if row.get('id') in groups.get(row.get('host', 'local'), []))
+        return activity, None, 5
 
     if kind == 'list':
         if provider != 'codex':

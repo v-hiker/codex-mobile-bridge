@@ -1,5 +1,6 @@
 mod session;
 mod tls;
+mod vnt;
 
 use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -98,11 +99,28 @@ fn websocket_url(origin: &str) -> Result<String> {
     ))
 }
 
-fn api_client() -> Result<Client> {
-    static CLIENT: OnceLock<Client> = OnceLock::new();
-    if let Some(client) = CLIENT.get() {
-        return Ok(client.clone());
+fn notice_error(error: anyhow::Error) -> BridgeError {
+    if let Ok(error) = error.downcast::<reqwest::Error>() {
+        if let Some(status) = error.status() {
+            return BridgeError::Http {
+                status: status.as_u16(),
+                code: "notification_unavailable".into(),
+                message: "Cloud notifications are unavailable".into(),
+            };
+        }
+        return error.into();
     }
+    BridgeError::Protocol("Invalid cloud notification response".into())
+}
+
+type ApiNetwork = (Client, CancellationToken);
+fn api_pool() -> &'static RwLock<Option<ApiNetwork>> {
+    static POOL: OnceLock<RwLock<Option<ApiNetwork>>> = OnceLock::new();
+    POOL.get_or_init(|| RwLock::new(None))
+}
+fn api_network() -> Result<ApiNetwork> {
+    let mut pool = api_pool().write().unwrap();
+    if let Some(network) = pool.as_ref() { return Ok(network.clone()); }
     let client = Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
@@ -110,8 +128,14 @@ fn api_client() -> Result<Client> {
         .timeout(Duration::from_secs(20))
         .user_agent("BridgeMobile/1")
         .build()?;
-    let _ = CLIENT.set(client.clone());
-    Ok(client)
+    let network = (client, CancellationToken::new());
+    *pool = Some(network.clone());
+    Ok(network)
+}
+fn api_client() -> Result<Client> { Ok(api_network()?.0) }
+pub(crate) fn reset_api_network() {
+    crate::diagnostics::record("network.reset", "received", 0);
+    if let Some((_, changed)) = api_pool().write().unwrap().take() { changed.cancel(); }
 }
 
 async fn api(
@@ -125,36 +149,44 @@ async fn api(
     if !path.starts_with("/v1/") || path.contains(['?', '#', '\\']) || path.contains("..") {
         return Err(invalid());
     }
-    let mut request = api_client()?.request(method, format!("{origin}{path}"));
-    if let Some(body) = body {
-        request = request.json(&body);
+    let stage = if path.contains("/transport/") { "api.transport" }
+        else if path.contains("/bindings") { "api.bindings" } else { "api.other" };
+    let _timing = crate::diagnostics::Span::new(stage);
+    let (client, changed) = api_network()?;
+    let request = async {
+        let mut request = client.request(method, format!("{origin}{path}"));
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        if !token.is_empty() {
+            request = request.bearer_auth(token);
+        }
+        let response = request.send().await?;
+        if response.status().is_redirection() {
+            return Err(BridgeError::Redirect);
+        }
+        let status = response.status();
+        let bytes = Transport::bounded_bytes(response, 65536).await?;
+        let value: Value = serde_json::from_slice(&bytes)?;
+        if !status.is_success() {
+            return Err(BridgeError::Http {
+                status: status.as_u16(),
+                code: value["code"].as_str().unwrap_or("unavailable").into(),
+                message: "Cloud account or service access is unavailable".into(),
+            });
+        }
+        Ok(value)
+    };
+    tokio::select! {
+        biased;
+        _ = changed.cancelled() => Err(BridgeError::Network),
+        result = request => result,
     }
-    if !token.is_empty() {
-        request = request.bearer_auth(token);
-    }
-    let response = request.send().await?;
-    if response.status().is_redirection() {
-        return Err(BridgeError::Redirect);
-    }
-    let status = response.status();
-    let bytes = Transport::bounded_bytes(response, 65536).await?;
-    let value: Value = serde_json::from_slice(&bytes)?;
-    if !status.is_success() {
-        return Err(BridgeError::Http {
-            status: status.as_u16(),
-            code: value["code"].as_str().unwrap_or("unavailable").into(),
-            message: "Cloud account or service access is unavailable".into(),
-        });
-    }
-    Ok(value)
 }
 
 pub(crate) async fn capabilities(origin: &str) -> Result<CloudCapabilities> {
     let v = api(origin, "/v1/capabilities", Method::GET, None, "").await?;
-    if !v["relay_protocols"]
-        .as_array()
-        .is_some_and(|a| a.contains(&json!(2)))
-    {
+    if v["transport"]["protocol"] != "vnt-v1" || v["transport"]["control"] != "bridge-control-v1" {
         return Err(BridgeError::Relay("protocol_upgrade_required".into()));
     }
     if v["control_noise"] != "Noise_KK_25519_ChaChaPoly_BLAKE2s"
@@ -706,8 +738,12 @@ fn scan_token<'a>(secret: &BindingSecrets, payload: &'a str) -> Result<&'a str> 
 }
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+trait BusinessWire: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin {}
+impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin> BusinessWire for T {}
+type BusinessSocket = WebSocketStream<Box<dyn BusinessWire>>;
 struct Channel {
-    socket: Socket,
+    socket: BusinessSocket,
+    _runtime: Option<bridge_vnt::Runtime>,
     cipher: ControlCipher,
     binding: Uuid,
     channel: Uuid,
@@ -747,7 +783,7 @@ impl Channel {
     }
 }
 
-async fn send_frame(socket: &mut Socket, frame: &Frame) -> Result<()> {
+async fn send_frame(socket: &mut BusinessSocket, frame: &Frame) -> Result<()> {
     let raw = checked(frame.encode())?;
     tokio::time::timeout(
         Duration::from_secs(5),
@@ -757,7 +793,7 @@ async fn send_frame(socket: &mut Socket, frame: &Frame) -> Result<()> {
     .map_err(|_| BridgeError::Network)?
     .map_err(|_| BridgeError::Network)
 }
-async fn read_frame(socket: &mut Socket, timeout: u64) -> Result<Frame> {
+async fn read_frame(socket: &mut BusinessSocket, timeout: u64) -> Result<Frame> {
     tokio::time::timeout(Duration::from_secs(timeout), async {
         loop {
             match socket.next().await {
@@ -776,7 +812,7 @@ async fn read_frame(socket: &mut Socket, timeout: u64) -> Result<Frame> {
 }
 
 pub(crate) struct Relay {
-    secret: RwLock<BindingSecrets>,
+    secret: Arc<RwLock<BindingSecrets>>,
     discovery_cancel: RwLock<CancellationToken>,
     session: tokio::sync::Mutex<SessionCache>,
     status: tokio::sync::watch::Sender<String>,
@@ -816,7 +852,7 @@ impl Relay {
             secret.device_name = "Phone".into();
         }
         Ok(Self {
-            secret: RwLock::new(secret),
+            secret: Arc::new(RwLock::new(secret)),
             discovery_cancel: RwLock::new(CancellationToken::new()),
             session: tokio::sync::Mutex::new(SessionCache::default()),
             status: tokio::sync::watch::channel("disconnected".into()).0,
@@ -895,8 +931,10 @@ impl Relay {
         }
         let proof_ready = !s.pairing_code.is_empty() && !s.desktop_preview_public.is_empty();
         if value["gateway_online"] == true {
-            if status == "active" {
+            if status == "active" && !proof_ready {
                 self.session().await?;
+            } else if status == "active" {
+                self.saved_safety_code()?;
             } else if status == "pending" && !proof_ready {
                 let _ = self.connect(Authorization::Pair(None)).await?;
             }
@@ -920,35 +958,34 @@ impl Relay {
     }
 
     async fn connect(&self, authorization: Authorization<'_>) -> Result<Option<Channel>> {
+        let _timing = crate::diagnostics::Span::new("business.connect");
         let s = self.secret.read().unwrap().clone();
-        let url = websocket_url(&s.connection.origin)?;
-        let mut request = url.into_client_request().map_err(|_| invalid())?;
-        let headers = request.headers_mut();
-        headers.insert(
-            "Authorization",
-            format!("Bearer {}", s.device_token)
-                .parse()
-                .map_err(|_| invalid())?,
-        );
-        headers.insert(
-            "X-Bridge-Binding",
-            s.connection.binding_id.parse().map_err(|_| invalid())?,
-        );
-        headers.insert("Sec-WebSocket-Protocol", "bridge-relay-v2".parse().unwrap());
-        headers.insert("X-Bridge-Control", "access-v1".parse().unwrap());
+        let value = api(
+            &s.connection.origin,
+            &format!("/v1/transport/mobile/{}", s.connection.binding_id),
+            Method::POST,
+            Some(json!({})),
+            &s.device_token,
+        )
+        .await?;
+        let settings = vnt::settings(&value, &s)?;
+        let probe = (value["probe_policy"] == bridge_vnt::PROBE_POLICY
+            && value["binding"]["status"] == "active"
+            && matches!(authorization, Authorization::Existing)
+            && !s.pairing_code.is_empty() && !s.desktop_preview_public.is_empty())
+            .then(api_client).transpose()?.map(bridge_vnt::ProbeRole::Initiator);
+        let (stream, runtime) = vnt::open(settings, probe).await?;
+        let _noise_timing = crate::diagnostics::Span::new("business.authorize");
+        let mut request = "ws://bridge-vnt/bridge-vnt".into_client_request().map_err(|_| invalid())?;
+        request.headers_mut().insert("Sec-WebSocket-Protocol", "bridge-noise-v1".parse().unwrap());
         let config = WebSocketConfig::default()
-            .read_buffer_size(32768)
-            .write_buffer_size(0)
+            .read_buffer_size(32768).write_buffer_size(0)
             .max_write_buffer_size(2 * (MAX_CHUNK + 50))
-            .max_message_size(Some(MAX_CHUNK + 50))
-            .max_frame_size(Some(MAX_CHUNK + 50));
-        let (mut socket, response) = tls::connect(request, config).await?;
-        if response
-            .headers()
-            .get("Sec-WebSocket-Protocol")
-            .and_then(|v| v.to_str().ok())
-            != Some("bridge-relay-v2")
-        {
+            .max_message_size(Some(MAX_CHUNK + 50)).max_frame_size(Some(MAX_CHUNK + 50));
+        let (mut socket, response) = tokio::time::timeout(Duration::from_secs(20),
+            tokio_tungstenite::client_async_with_config(request, stream, Some(config)))
+            .await.map_err(|_| BridgeError::Network)?.map_err(|_| BridgeError::Network)?;
+        if response.headers().get("Sec-WebSocket-Protocol").and_then(|v| v.to_str().ok()) != Some("bridge-noise-v1") {
             return Err(invalid());
         }
         let open = read_frame(&mut socket, 15).await?;
@@ -996,6 +1033,7 @@ impl Relay {
         ))?;
         let mut channel = Channel {
             socket,
+            _runtime: runtime,
             cipher: checked(ControlCipher::new(handshake))?,
             binding: open.binding,
             channel: open.channel,
@@ -1059,6 +1097,62 @@ impl Relay {
         (self.status.borrow().as_str() == "connected")
             .then(|| self.generation.load(std::sync::atomic::Ordering::Acquire))
     }
+    fn notice_secret(&self) -> Result<BindingSecrets> {
+        if self.saved_safety_code()?.is_empty() {
+            return Err(BridgeError::Unauthenticated);
+        }
+        Ok(self.secret.read().unwrap().clone())
+    }
+
+    pub(crate) async fn notification_auth(&self) -> Result<()> {
+        let secret = self.notice_secret()?;
+        let value = api(
+            &secret.connection.origin,
+            &format!("/v1/bindings/{}", secret.connection.binding_id),
+            Method::GET,
+            None,
+            &secret.device_token,
+        )
+        .await?;
+        if self.check_binding(&value)? != "active" || value["device_revoked"] == true {
+            return Err(BridgeError::Relay("access_denied".into()));
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn notification_snapshot(&self, marker: Option<&[u8]>) -> Result<Value> {
+        let _timing = crate::diagnostics::Span::new(if marker.is_some() { "notice.read" } else { "notice.snapshot" });
+        let secret = self.notice_secret()?;
+        let private = zeroize::Zeroizing::new(checked(cloud_crypto::key(&secret.control_private))?);
+        let remote = checked(cloud_crypto::key(&secret.connection.desktop_public_key))?;
+        let request = bridge_vnt::notice::Request {
+            origin: &secret.connection.origin,
+            binding: id(&secret.connection.binding_id)?,
+            id: Uuid::new_v4(),
+            private: &private,
+            remote: &remote,
+        };
+        let (client, changed) = api_network()?;
+        tokio::select! {
+            biased;
+            _ = changed.cancelled() => Err(BridgeError::Network),
+            result = request.fetch(&client, &secret.device_token, marker) => result.map_err(notice_error),
+        }
+    }
+
+    pub(crate) async fn notification_events(&self) -> Result<(reqwest::Response, CancellationToken)> {
+        let _timing = crate::diagnostics::Span::new("notice.subscribe");
+        let secret = self.notice_secret()?;
+        let (client, changed) = api_network()?;
+        let binding = id(&secret.connection.binding_id)?;
+        let response = tokio::select! {
+            biased;
+            _ = changed.cancelled() => return Err(BridgeError::Network),
+            result = bridge_vnt::notice::events(&client, &secret.connection.origin, binding, &secret.device_token) => result.map_err(notice_error)?,
+        };
+        Ok((response, changed))
+    }
+
     pub(crate) async fn ensure_session(&self) -> Result<u64> {
         self.session().await?;
         self.connected_generation().ok_or(BridgeError::Network)
@@ -1090,6 +1184,21 @@ impl Relay {
         cache.next = None;
         self.status.send_replace("paused".into());
     }
+    pub(crate) async fn network_changed(&self) {
+        {
+            let mut token = self.connect_cancel.write().unwrap();
+            token.cancel();
+            *token = CancellationToken::new();
+        }
+        let mut cache = self.session.lock().await;
+        if let Some(active) = cache.active.take() {
+            active.quiesce.cancel();
+            active.closed.cancel();
+        }
+        cache.failures = 0;
+        cache.next = None;
+        self.status.send_replace("disconnected".into());
+    }
     pub(crate) async fn revoke(&self) {
         self.pause().await;
         let mut cache = self.session.lock().await;
@@ -1120,6 +1229,7 @@ impl Relay {
                 self.generation
                     .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
                 let active = session::Session::start(channel, self.status.clone());
+                vnt::watch(self.secret.clone(), active.closed.clone(), self.status.clone());
                 cache.active = Some(active.clone());
                 cache.failures = 0;
                 cache.next = None;

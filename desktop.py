@@ -6,12 +6,13 @@ import os
 import sys
 DESKTOP_ACTIONS = [
     'management-stream', 'tailscale-setup', 'read-credentials', 'server-setup',
-    'connection-credentials', 'snapshot-stream', 'snapshot', 'network-settings', 'save',
-    'start', 'stop', 'logs', 'test-notification', 'webhook-endpoint', 'deployment',
-    'export-deployment', 'check-entry', 'devices', 'pairing', 'account', 'accounts',
-    'cli-access', 'cloud', 'harness', 'desktop-sessions', 'notification-watches',
-    'transfer-settings', 'network-adaptation', 'serve', 'update-preflight',
-    'update-stop-blockers', 'update-prepare', 'update-backup', 'update-apply',
+    'connection-credentials', 'snapshot-stream', 'snapshot', 'cloud-status',
+    'network-settings', 'save', 'start', 'stop', 'logs', 'test-notification',
+    'webhook-endpoint', 'deployment', 'export-deployment', 'check-entry', 'devices',
+    'pairing', 'account', 'accounts', 'cli-access', 'cloud', 'harness',
+    'desktop-sessions', 'notification-watches', 'transfer-settings',
+    'network-adaptation', 'serve', 'update-preflight', 'update-stop-blockers',
+    'update-prepare', 'update-backup', 'update-apply',
 ]
 PRIVATE_ACTIONS = [
     'codex-desktop-launch', 'codex-desktop-runtime', '--terminal-child',
@@ -121,15 +122,7 @@ def main():
             desktop.close_local()
         return
     if args.action == 'snapshot-stream':
-        # Private stdio only; no new network or management endpoint.
-        for line in sys.stdin:
-            try:
-                if json.loads(line) != {'action': 'snapshot'}:
-                    raise ValueError('不支持的状态查询')
-                result = {'ok': True, 'result': desktop.snapshot()}
-            except Exception as exc:
-                result = {'ok': False, 'error': str(exc), 'validation': getattr(exc, 'validation', None)}
-            print(json.dumps(result, ensure_ascii=False), flush=True)
+        desktop.snapshot_stream(sys.stdin, sys.stdout)
         return
     if args.action == 'serve':
         import run

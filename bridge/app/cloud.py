@@ -8,7 +8,8 @@ def create_cloud_server(gateway):
     # an independent browser timeout must not strand an approved Noise channel.
     config = {'auth': {'mode': 'password', 'sessionHours': 0}, 'origins': [], 'localAccess': True}
     # Reuse business services and limits, not the direct listener's auth or pairing.
-    server = GatewayServer(('127.0.0.1', 0), gateway.bridge, config, gateway.web_dir)
+    server = GatewayServer(('127.0.0.1', 0), gateway.bridge, config, gateway.web_dir,
+                           updates=getattr(gateway, 'updates', None))
     try:
         for name in ('transfer_directory', 'mobile_updates', 'notifications', 'desktop_sessions',
                      'desktop_uploads', 'harness', 'ui_language_path', 'slots', 'terminal_sockets'):

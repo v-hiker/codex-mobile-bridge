@@ -5,7 +5,10 @@ mod api {
     }
 }
 mod cloud_crypto;
+mod diagnostics;
 mod local_state;
+#[cfg(any(test, target_env = "ohos"))]
+mod sealed_vault;
 mod error;
 mod origin;
 mod relay;
@@ -147,6 +150,8 @@ async fn action(
     mut store: Profiles,
     save: impl Fn(&Profiles) -> Result<()> + Sync,
 ) -> Result<Value> {
+    // VNT uses ring and native HTTPS uses aws-lc; select the host provider explicitly.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let op = field(&input, "op")?;
     if op == "close" {
         web::close().await;
@@ -174,7 +179,7 @@ async fn action(
                     Ok(directory) => directory,
                     Err(error) => { errors.push(format!("{}: {error}", vault.label())); continue; }
                 };
-                let mut current = std::collections::BTreeSet::new();
+                let mut current = BTreeMap::new();
                 // Current access selects the binding; local proof still pins the peer.
                 // Offline computers stay registered for later subscription recovery.
                 for device in directory {
@@ -183,9 +188,9 @@ async fn action(
                     let Some((peer, _)) = vault.bindings.get(binding) else { continue; };
                     if peer.gateway_id != device.gateway.id || peer.desktop_public_key != device.gateway.control_public_key || peer.origin != device.gateway.origin { continue; }
                     let Some((client, _)) = verified_client(&vault, binding)? else { continue; };
-                    current.insert(binding.clone());
                     let archive = local_state::archive_origin(&id, peer);
                     let fingerprint = format!("{:x}", Sha256::digest(client.export()?.as_bytes()));
+                    current.insert(binding.clone(), fingerprint.clone());
                     let entry = web::notification_source(id.clone(), binding.clone(), fingerprint, client).await?;
                     keys.insert((id.clone(), binding.clone()));
                     sources.push(json!({"profile":id,"binding":binding,"archiveOrigin":archive,
@@ -388,7 +393,6 @@ async fn open_workbench(input: &Value, id: &str, vault: &Vault, binding: &str,
     let fingerprint = format!("{:x}", Sha256::digest(client.export()?.as_bytes()));
     let client = web::prepare_transport(id, binding, &fingerprint, client).await;
     let result = async {
-        client.ensure_session().await?;
         let peer = &vault.bindings[binding].0;
         let archive_origin = local_state::archive_origin(id, peer);
         let entry = web::open(id.into(), binding.into(), fingerprint.clone(), client,
@@ -496,6 +500,23 @@ async fn verified_device(
 }
 static RUNTIME: OnceLock<Runtime> = OnceLock::new();
 type Save = extern "C" fn(*const c_char, *mut c_void) -> i32;
+
+/// Socket invalidation never reads or writes the vault and must not wait behind
+/// an account/directory request on the mobile controller's serialized queue.
+#[unsafe(no_mangle)]
+pub extern "C" fn cmb_cloud_diagnostics_enable(enabled: i32) { diagnostics::enable(enabled != 0); }
+#[unsafe(no_mangle)]
+pub extern "C" fn cmb_cloud_diagnostics() -> *mut c_char {
+    CString::new(diagnostics::snapshot()).unwrap().into_raw()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn cmb_cloud_network_changed() {
+    if let Some(rt) = RUNTIME.get() {
+        rt.spawn(web::network_changed());
+    }
+}
+
 
 /// Called only on the mobile controller's serialized background queue.
 #[unsafe(no_mangle)]
@@ -616,6 +637,7 @@ mod profiles_tests {
 
     #[tokio::test]
     async fn rename_and_remove_target_only_the_selected_configuration() {
+        let _network_scope = crate::web::fixture_scope().lock().await;
         let mut store = Profiles::default();
         let first = profile_id(OFFICIAL, "same");
         let second = profile_id("https://example.invalid", "same");
@@ -676,10 +698,14 @@ mod verified_open_tests {
     use std::time::{SystemTime,UNIX_EPOCH};
 
     #[tokio::test]
-    async fn verified_open_attempts_only_the_real_authorization_and_honors_denial() {
+    async fn verified_open_serves_local_page_but_auth_still_honors_remote_denial() {
+        let _scope = web::fixture_scope().lock().await;
         let listener=TcpListener::bind(("127.0.0.1",0)).unwrap();
         let origin=format!("http://{}",listener.local_addr().unwrap());
         let remote=std::thread::spawn(move||{
+            let mut target=String::new();
+            // The explicit open warms the connection; the API must still fail closed if it retries.
+            for _ in 0..2 {
             let (mut stream,_)=listener.accept().unwrap();
             stream.set_read_timeout(Some(std::time::Duration::from_secs(4))).unwrap();
             let mut headers=Vec::new();
@@ -687,8 +713,15 @@ mod verified_open_tests {
             while !headers.ends_with(b"\r\n\r\n") && headers.len()<8192 {
                 stream.read_exact(&mut byte).unwrap();headers.push(byte[0]);
             }
-            stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
-            String::from_utf8(headers).unwrap().lines().next().unwrap().to_string()
+            let length: usize = String::from_utf8_lossy(&headers).lines().find_map(|line|
+                line.split_once(':').filter(|(name,_)| name.eq_ignore_ascii_case("content-length"))
+                    .map(|(_,value)| value.trim().parse().unwrap())).unwrap_or(0);
+            stream.read_exact(&mut vec![0; length]).unwrap();
+            let body = r#"{"code":"access_denied"}"#;
+            stream.write_all(format!("HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).unwrap();
+            target=String::from_utf8(headers).unwrap().lines().next().unwrap().to_string();
+            }
+            target
         });
         let account=uuid::Uuid::new_v4().to_string();
         let installation=uuid::Uuid::new_v4().to_string();
@@ -708,9 +741,17 @@ mod verified_open_tests {
         let vault=Vault{origin:origin.clone(),account:account.clone(),credentials:raw,bindings:BTreeMap::from([(binding.to_string(),(connection,saved))]),..Default::default()};
         let profile=profile_id(&origin,&account);
         let store=Profiles{profiles:BTreeMap::from([(profile.clone(),vault)])};
-        let result=action(json!({"op":"open","profile":profile,"binding":binding.to_string(),"name":"fixture"}),store,|_|panic!("unexpected mutation")).await;
-        assert_eq!(remote.join().unwrap(),"GET /v1/ws/mobile HTTP/1.1");
-        assert!(result.unwrap_err().to_string().contains("access_denied"));
+        let root = fixture_root().join(format!("denied-open-{}", uuid::Uuid::new_v4()));
+        let result=action(json!({"op":"open","profile":profile,"binding":binding.to_string(),"name":"fixture","stateRoot":root}),store,|_|panic!("unexpected mutation")).await.unwrap();
+        let base=result["entry"].as_str().unwrap().split('#').next().unwrap();
+        let client=reqwest::Client::builder().no_proxy().build().unwrap();
+        assert_eq!(client.get(base).send().await.unwrap().status(),200);
+        let denied=client.get(format!("{base}api/auth")).header("X-CMB-Cloud-View",result["authority"].as_str().unwrap()).send().await.unwrap();
+        assert_eq!(denied.status(),403);
+        assert!(denied.json::<Value>().await.unwrap()["error"].is_string());
+        assert_eq!(remote.join().unwrap(),format!("POST /v1/transport/mobile/{binding} HTTP/1.1"));
+        web::close_profile(&profile).await;
+
     }
 }
 
@@ -731,6 +772,7 @@ mod profile_edit_tests {
 
     #[tokio::test]
     async fn changing_to_an_existing_account_rejects_before_installation_enrollment() {
+        let _network_scope = crate::web::fixture_scope().lock().await;
         use std::io::{Read,Write};
         use std::time::Duration;
 
@@ -754,7 +796,7 @@ mod profile_edit_tests {
                 stream.read_exact(&mut vec![0;length]).unwrap();
                 let body = match path {
                     "/v1/capabilities" => json!({"control_noise":"Noise_KK_25519_ChaChaPoly_BLAKE2s",
-                        "preview_noise":"Noise_K_25519_ChaChaPoly_BLAKE2s","relay_protocols":[2]}),
+                        "preview_noise":"Noise_K_25519_ChaChaPoly_BLAKE2s","transport":{"protocol":"vnt-v1","control":"bridge-control-v1"}}),
                     "/v1/auth/login" => json!({"account":{"id":expected_account,"login":"fixture"},"access_token":"fixture-only"}),
                     "/v1/auth/logout" => json!({}),
                     _ => panic!("unexpected cloud endpoint: {path}"),
@@ -778,6 +820,7 @@ mod logout_tests {
 
     #[tokio::test]
     async fn logout_saves_local_credential_cleanup_before_an_unconfirmed_remote_result() {
+        let _network_scope = crate::web::fixture_scope().lock().await;
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let saved = Arc::new(AtomicBool::new(false)); let observed = saved.clone();

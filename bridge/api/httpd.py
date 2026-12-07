@@ -37,6 +37,7 @@ from bridge.features.auth.pairing import Pairing
 from bridge.features.auth.auth import Auth, LoginRejected
 from bridge.features.updates.mobile import MobileUpdates
 from bridge.clients.codex.ipc import IPCError
+from bridge.clients.errors import DesktopInternalError
 from bridge.features.sessions.goal import GoalError
 from bridge.clients.codex.catalog import CatalogError, CatalogIdentityChanged
 from bridge.features.sessions.store import StoreUnavailable
@@ -51,11 +52,11 @@ from bridge.api.mermaid_render import SHELL_PATH as MERMAID_SHELL_PATH, shell_cs
 LOG = logging.getLogger(__name__)
 from bridge.features.endpoints.registry import codex_list_hosts
 from bridge.api.assets import STATIC, FONT_ROUTE, PDF_CMAP_ROUTE, PDF_FONT_ROUTE, VERSION_KEY, served_asset_bytes
-from bridge.api import updates as update_api
+from bridge.api import updates as update_api, cloud_updates
 from bridge.features.network.updates import UpdateBroker
 
 
-@lru_cache(maxsize=32)
+@lru_cache(maxsize=256)
 def _prepared_static(data, content_type, use_gzip):
     digest = hashlib.sha256(data).hexdigest()
     compressed = False
@@ -95,6 +96,14 @@ class GatewayServer(ThreadingHTTPServer):
     # HTTP/2 proxies fan a cold page out into many simultaneous HTTP/1.1 connects.
     request_queue_size = 128
 
+    @property
+    def local_access(self):
+        return self.access_policy['localAccess']
+
+    @local_access.setter
+    def local_access(self, value):
+        self.access_policy['localAccess'] = value
+
     def __init__(self, address, bridge, config, web_dir, data_dir=None, shared=None, *, transfer_usage=None, updates=None):
         self.address_family = socket.AF_INET6 if ':' in address[0] else socket.AF_INET
         self.transfer_directory = data_dir if shared is None else shared.transfer_directory
@@ -106,7 +115,7 @@ class GatewayServer(ThreadingHTTPServer):
         self.updates = UpdateBroker() if self.updates_owner else borrowed_updates
         self.updates_closed = threading.Event()
         self.request_slot = threading.local()
-        self.local_access = config.get('localAccess', True)
+        self.access_policy = shared.access_policy if shared is not None else {'localAccess': config.get('localAccess', True)}
         if shared is None:
             self.bridge = bridge
             self.notifications = None
@@ -131,6 +140,7 @@ class GatewayServer(ThreadingHTTPServer):
             # mutable tunnel origins, with a single notification manager.
             for name in ('bridge', 'cli_connections', 'harness', 'desktop_sessions', 'desktop_uploads', 'history_transfer', 'notifications', 'network_adaptation', 'instance_id', 'auth', 'origins', 'pairing', 'hosts', 'secure_hosts', 'web_dir', 'slots', 'terminal_sockets', 'ui_language_path'):
                 setattr(self, name, getattr(shared, name))
+        self._resources_closed = False
         try:
             super().__init__(address, Handler)
         except OSError:
@@ -139,7 +149,22 @@ class GatewayServer(ThreadingHTTPServer):
                     self.harness.close()
                 if self.desktop_sessions:
                     self.desktop_sessions.close()
+            self._close_owned_resources()
             raise
+
+    def _close_owned_resources(self):
+        if self._resources_closed:
+            return
+        self._resources_closed = True
+        self.updates_closed.set()
+        if self.updates_owner:
+            self.updates.close()
+        if self.auth_owner:
+            self.auth.close()
+        if self.mobile_updates_owner and self.cli_connections:
+            self.cli_connections.close()
+        if self.mobile_updates_owner and self.mobile_updates:
+            self.mobile_updates.close()
 
     def ui_language(self):
         try:
@@ -150,15 +175,7 @@ class GatewayServer(ThreadingHTTPServer):
 
     def server_close(self):
         try:
-            self.updates_closed.set()
-            if self.updates_owner:
-                self.updates.close()
-            if self.auth_owner:
-                self.auth.close()
-            if self.mobile_updates_owner and self.cli_connections:
-                self.cli_connections.close()
-            if self.mobile_updates_owner:
-                self.mobile_updates.close()
+            self._close_owned_resources()
         finally:
             super().server_close()
 
@@ -646,6 +663,8 @@ class Handler(BaseHTTPRequestHandler):
             auth = self.authorized(write)
             if not auth:
                 return
+            if path == cloud_updates.PATH:
+                return cloud_updates.serve(self, parse_qs(urlsplit(self.path).query, keep_blank_values=True), write, auth)
             if path == update_api.PATH:
                 return update_api.serve(self, write, auth)
             if path.startswith('/api/history-transfer/'):
@@ -668,7 +687,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not discovery or not self.server.auth.mobile_client(self.headers.get('User-Agent', '')):
                     raise PermissionError('需要手机网关绑定')
                 return self.output(200, discovery.renew(self.token(), self.read_json()) if write else discovery.mobile_routes(self.token()))
-            desktop_socket = re.fullmatch(r'/api/desktop-sessions/(deepseek|claude)/terminal', path)
+            desktop_socket = re.fullmatch(r'/api/desktop-sessions/(deepseek|claude|zcode|antigravity)/terminal', path)
             if not write and self.headers.get('Upgrade', '').lower() == 'websocket' and (terminal_socket or desktop_socket):
                 if self.server.auth.config.get('mode') == 'none':
                     raise PermissionError('终端需要启用网关密码保护')
@@ -684,11 +703,13 @@ class Handler(BaseHTTPRequestHandler):
                     thread = bridge.identifier
                     enabled = lambda: manager.require_enabled(desktop_socket[1]) is None
                 else:
-                    bridge = self.server.bridge.for_host(query.get('host', ['local'])[0])
+                    host = query.get('host', ['local'])[0]
+                    bridge = self.server.bridge.for_host(host)
+                    target = host if host.startswith(('wsl:', 'codex:')) else 'codex'
                     if self.server.desktop_sessions:
-                        self.server.desktop_sessions.require_enabled('codex')
+                        self.server.desktop_sessions.require_enabled(target)
                     thread = terminal_socket[1]
-                    enabled = lambda: self.server.desktop_sessions is None or self.server.desktop_sessions.require_enabled('codex') is None
+                    enabled = lambda: self.server.desktop_sessions is None or self.server.desktop_sessions.require_enabled(target) is None
                 if len(query.get('id', [])) != 1 or len(query.get('after', [])) != 1:
                     raise ValueError('终端连接参数无效')
                 identifier = query['id'][0]
@@ -924,6 +945,10 @@ class Handler(BaseHTTPRequestHandler):
                                                         if parts[3] == 'catalog' else
                                                         {'refresh': query.get('refresh') == ['true']} if parts[3] == 'account' else {})
                 sid = body.pop('sessionId', None) if write else query.get('sessionId', [None])[0]
+                if not write and parts[3] == 'tasks' and 'id' in query:
+                    if len(query['id']) != 1 or not query['id'][0]:
+                        raise ValueError('后台任务标识无效')
+                    body['taskId'] = query['id'][0]
                 if not write and parts[3] == 'create-models':
                     body = {key: query[key][0] for key in ('environment', 'projectKey', 'path') if key in query}
                     body['refresh'] = query.get('refresh') == ['true']
@@ -1769,6 +1794,9 @@ class Handler(BaseHTTPRequestHandler):
         except CatalogIdentityChanged as exc:
             self.close_connection = True
             self.output(409, {"error": str(exc), "code": exc.code})
+        except DesktopInternalError as exc:
+            self.close_connection = True
+            self.output(500, {"error": str(exc), "code": "desktop_internal"})
         except SyncCursorChanged as exc:
             self.close_connection = True
             self.output(409, {"error": str(exc), "code": exc.code})
@@ -1996,17 +2024,20 @@ class Handler(BaseHTTPRequestHandler):
         session = bridge.session(thread_id, background=True)
         with session.condition:
             session.viewers += 1
-        self.send_response(200)
-        self.headers_common()
-        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-        self.send_header("X-Accel-Buffering", "no")
-        self.send_header("Connection", "close")
-        self.end_headers()
-        self.close_connection = True
+        address = self.client()['ip']
         sequence = -1
         try:
+            self.send_response(200)
+            self.headers_common()
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("X-Accel-Buffering", "no")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.server.release_request_slot()
+            self.close_connection = True
             while not bridge.closed.is_set():
-                if not self.login_session():
+                if (not self.login_session() or self.headers.get("Host") not in self.server.hosts
+                        or not self.server.auth.permitted(address)):
                     self.wfile.write(b'event: logout\ndata: {}\n\n')
                     self.wfile.flush()
                     break
@@ -2014,7 +2045,8 @@ class Handler(BaseHTTPRequestHandler):
                     session.condition.wait_for(lambda: session.sequence != sequence or bridge.closed.is_set(), timeout=12)
                     updated = session.sequence != sequence
                     sequence = session.sequence
-                if not self.login_session():
+                if (not self.login_session() or self.headers.get("Host") not in self.server.hosts
+                        or not self.server.auth.permitted(address)):
                     self.wfile.write(b'event: logout\ndata: {}\n\n')
                     self.wfile.flush()
                     break

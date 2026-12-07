@@ -320,6 +320,19 @@ test('status invalidation keeps list and open detail on the same snapshot',async
   ui.setHandler(async()=>({clients:[clientState('未收到 Claude 连接确认，请检查登录和目录信任后重试')]}));await ui.panel.readVisibleClients();
   assert.match(ui.text(),/未收到 Claude 连接确认/);assert.equal(ui.statuses.claude.textContent,'未收到 Claude 连接确认，请检查登录和目录信任后重试');
 });
+test('client discovery completion refreshes after an in-flight pending reply',async()=>{
+  const ui=fixture(),ready=clientState('扫描完成后的连接状态');
+  let finish;
+  ui.setHandler(()=>ui.calls.length===1?new Promise(resolve=>{finish=resolve;}):Promise.resolve({clients:[ready]}));
+  const first=ui.panel.refreshClients();
+  const completion=ui.panel.readVisibleClients(true);
+  assert.equal(ui.calls.length,1);
+  finish({clients:[],pending:true});
+  await Promise.all([first,completion]);
+  assert.equal(ui.calls.length,2);
+  assert.equal(ui.panel.clientsPending,false);
+  assert.match(ui.text(),/扫描完成后的连接状态/);
+});
 test('concurrent status and client reads converge regardless of completion order',async()=>{
   for(const statusFirst of [true,false]){
     const ui=fixture();ui.panel.clients=[clientState('旧连接状态')];ui.panel.renderClients();let status,clients;
@@ -848,4 +861,22 @@ test('desktop waiting polls render once per cycle, preserve DOM nodes, and keep 
  assert.equal(table.children[1].children[0],row);
  assert.equal(waiting.className,'state-ready');assert.equal(waiting.textContent,'已连接');
  assert.equal(waiting.attributes['aria-busy'],'false');
+});
+
+test('Antigravity management preserves currentEffort and enables saving effort-only changes',async()=>{
+ const ui=fixture(),client={id:'antigravity',name:'Antigravity',enabled:true,capabilities:{management:true}};ui.panel.clients=[client];
+ const state={enabled:true,surfaces:[{id:'app',name:'APP',connected:true,historyAvailable:true,sessions:[{id:'chat',model:'gemini-pro',effort:'low'}]}],permissionOptions:[]};
+ ui.setHandler(async body=>{
+  if(body.operation==='settings'){state.surfaces[0].sessions[0].effort=body.effort;return {status:'accepted'};}
+  if(body.operation!=='catalog')return state;
+  return {models:[{id:'gemini-pro',name:'Gemini Pro',efforts:['low','medium','high'],defaultEffort:'medium'}],cache:{identity:'verified-account',updatedAt:100},capabilities:{models:true,effort:true,manualModels:true,manualEffort:false}};
+ });
+ await ui.panel.manageClient(client);await new Promise(setImmediate);
+ const root=ui.pages.get('antigravity').querySelector('[data-antigravity-management]');
+ const effort=root.querySelector('[aria-label="思考强度"]'),save=root.querySelectorAll('button').find(b=>b.textContent==='应用模型');
+ assert.equal(effort.value,'low');assert.equal(save.disabled,true);
+ effort.value='high';effort.onchange();assert.equal(save.disabled,false);
+ await save.onclick();
+ const write=ui.calls.find(body=>body.operation==='settings');
+ assert.equal(write.model,'gemini-pro');assert.equal(write.effort,'high');
 });

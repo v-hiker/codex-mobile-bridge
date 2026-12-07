@@ -10,6 +10,8 @@ Status: implemented
 
 [多账号同时连接](../feature/2026-12-01-desktop-cloud-profiles.md)由 `CloudConnectors` 为各账号分别调用下述工厂，单个 Connector 的监听器与认证边界继续成立。
 
+[云共享变化订阅](2026-11-29-cloud-update-subscriptions.md)通过共用 Handler、契约适配器和引用计数来源接入，本组装点注入共享管理器，监听器关闭释放自己的订阅；直连认证隔离与应用层组装边界继续适用。
+
 `bridge.app.cloud.create_cloud_server` 创建并配置云专用监听器，运行入口把惰性工厂传给 `Connector.start`。连接器先检查 `aiohttp` 和 `noise.connection`，再分配监听器；继续管理出站传输、证明/转发策略和监听线程生命周期，不导入 HTTP 或应用层，不扩大检查规则或依赖例外。
 
 监听器仅绑定 `127.0.0.1` 随机端口，内存密码认证、会话、Cookie 命名空间和配对权限与直连隔离，即使直连免密也一样。业务服务与接入/终端限额保持同一实例；云监听器不拥有或关闭共享移动更新服务。工厂部分失败只关闭自己新建的 socket，不激活网关、编码客户端或会话，不增加凭据路径或写入重放。

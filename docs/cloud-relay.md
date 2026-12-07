@@ -30,9 +30,10 @@ not exposed as unauthenticated gateway HTTP administration endpoints.
 After a successful sign-in to a server that advertises web access, the desktop
 enables **Allow web access to this computer** for an account and gateway that
 have no recorded preference. An existing choice, including off, is preserved.
-The desktop displays `capabilities.web_client.origin` on the cloud card and at
-the top of **Overview → Phone access addresses**. Use **Copy** or **Open** on
-the address row; expand **Scan to sign in** below it for the QR code.
+The desktop displays `capabilities.web_client.origin` in **Network access → Cloud Relay**
+and at the top of **Overview → Connection addresses**. With multiple cloud
+profiles, click the gear next to an account to see its web address and permission switch.
+In Overview, click the address to copy it. Use **Open** to open it or **Scan** to show its QR code.
 Sign in in the browser using the same cloud account. The QR code contains only
 the HTTPS address. Turning the switch off hides the address; failures or an
 unavailable server entry offer **Refresh address**. The address is an entry
@@ -250,12 +251,22 @@ Direct browser session lifetimes are unchanged.
 Native Android and iOS notification readers use separate loopback grants for
 saved, cryptographically proven bindings. Their scope permits only notification
 subscription, inbox reads, authentication metadata and marking that inbox read;
-it cannot serve workbench pages, drafts, chat history or commands. Returning home
+it cannot serve workbench pages, drafts, chat history or commands. Flutter and
+these native grants fetch cloud inbox snapshots through authenticated HTTPS and
+receive binding-scoped SSE invalidations, without starting VNT. The desktop
+answers fixed requests after checking the active binding and local pin; the
+inbox and read marker are encrypted with the paired control keys. Returning home
 closes the workbench without retiring these sources. Notification cursors use
 the stable cloud account/computer identity rather than the temporary port.
 Android retains the existing opt-in foreground-service limits; iOS retains
 foreground-only reception. This source integration does not configure APNs or
 vendor background push.
+
+Cloud workbench traffic still uses VNT. While an authorized phone session is
+using VNTS, the phone can request a probe round and the desktop can answer once.
+The cloud saves the binding's next deadline across reconnects and restarts. Waits
+grow from 1 minute to 60 minutes; the existing relay stream stays open while it
+waits or tries a direct route. See the [probe backoff decision](../.agents/notes/implemented/architecture/2026-12-05-vnt-probe-backoff.md).
 
 After `response_end`, the desktop leaves the per-request channel open for the
 phone to close, draining at most four trailing credits for at most five seconds.
