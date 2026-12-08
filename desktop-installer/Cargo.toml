@@ -1,0 +1,45 @@
+[package]
+name = "codex-mobile-bridge-installer"
+version = "2.2.3-preview.3"
+description = "Codex Mobile Bridge Native Windows Installer (Rust + WebView2)"
+edition = "2021"
+
+[profile.release]
+lto = "thin"
+strip = "symbols"
+opt-level = "s"
+codegen-units = 1
+
+[build-dependencies]
+tauri-winres = "0.3"
+base64 = "0.22"
+
+[dependencies]
+tao = "0.38"
+wry = "0.58"
+flate2 = "1"
+sha2 = "0.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rfd = "0.15"
+winreg = "0.52"
+windows-core = "0.62"
+windows = { version = "0.62", features = [
+  "Win32_Foundation",
+  "Win32_Globalization",
+  "Win32_Graphics_Dwm",
+  "Win32_Security",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Com",
+  "Win32_System_Com_StructuredStorage",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Threading",
+  "Win32_System_Variant",
+  "Win32_UI_Shell",
+  "Win32_UI_Shell_Common",
+  "Win32_UI_Shell_PropertiesSystem",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+webview2-com-sys = "0.39"

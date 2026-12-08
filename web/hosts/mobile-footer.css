@@ -6,5 +6,6 @@
 
 .bridge-mobile .list-actions .appearance-button{display:none}
 
-.bridge-mobile .connected-computer[role=button]{cursor:pointer;min-height:44px;border-radius:8px}
+.bridge-mobile .connected-computer[role=button]{position:relative;cursor:pointer;min-height:26px;height:26px;border-radius:999px}
+.bridge-mobile .connected-computer[role=button]::after{content:"";position:absolute;inset:-9px -4px}
 .bridge-mobile .connected-computer[role=button]:focus-visible{outline:2px solid var(--muted);outline-offset:2px}

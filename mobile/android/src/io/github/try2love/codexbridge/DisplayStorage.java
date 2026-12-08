@@ -34,7 +34,7 @@ final class DisplayStorage {
   File legacyDir=dir;
   // Only non-sensitive display preferences survive credential rotation.
   int separator=binding.indexOf('\0');
-  if((key.equals("appearance")||key.equals("composer-preferences"))&&separator>=0)
+  if((key.equals("appearance")||key.equals("composer-preferences")||key.equals("list-preferences"))&&separator>=0)
    dir=new File(root,digest(binding.substring(0,separator)+"\\0preferences-v1"));
   if(key.length()>8192)throw new IOException("Invalid display key");
   if(op.equals("list")){

@@ -103,3 +103,34 @@ test('nsis-stop-instances detects and stops processes inside target directory wh
   ]);
   assert.equal(inspectAfter.status, 0);
 });
+
+test('nsis-stop-instances auto mode stops non-holder locks in one pass and writes ExitCodeFile', { skip: process.platform !== 'win32' }, async t => {
+  const scratch = path.resolve(__dirname, '../.tmp');
+  fs.mkdirSync(scratch, { recursive: true });
+  const target = fs.mkdtempSync(path.join(scratch, 'nsis-auto-'));
+  t.after(() => fs.rmSync(target, { recursive: true, force: true }));
+
+  const fakeExe = path.join(target, 'Codex Mobile Bridge.exe');
+  fs.copyFileSync(process.execPath, fakeExe);
+  const sleeper = spawn(fakeExe, ['-e', 'setTimeout(() => {}, 60000)'], {
+    stdio: 'ignore',
+    windowsHide: true,
+  });
+  t.after(() => {
+    try { if (sleeper.pid && pidAlive(sleeper.pid)) sleeper.kill('SIGKILL'); } catch {}
+  });
+
+  await new Promise(resolve => setTimeout(resolve, 250));
+  assert.equal(pidAlive(sleeper.pid), true);
+
+  const exitFile = path.join(target, 'exit.txt');
+  const result = runHelper([
+    '-Mode', 'auto',
+    '-DirsJoined', target,
+    '-CallerPid', String(process.pid),
+    '-ExitCodeFile', exitFile,
+  ]);
+  assert.equal(result.status, 0);
+  assert.equal(fs.readFileSync(exitFile, 'ascii').trim(), '0');
+  assert.equal(pidAlive(sleeper.pid), false);
+});

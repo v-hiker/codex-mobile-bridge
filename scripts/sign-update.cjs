@@ -5,6 +5,7 @@ const fs=require('node:fs'),path=require('node:path');
 const {createHash,createPublicKey,sign}=require('node:crypto');
 const {assetName}=require('../desktop/features/updates/updater.cjs');
 const {writeChecksums}=require('./release-assets.cjs');
+const {isZipBuffer,writeDeltaManifest}=require('./build-delta-manifest.cjs');
 const root=path.resolve(__dirname,'..');
 function buildManifest(directory,notes,key){
   const version=require('../package.json').version;
@@ -13,8 +14,13 @@ function buildManifest(directory,notes,key){
   const assets={};
   for(const [platform,arch,format] of [['darwin','arm64'],['darwin','x64'],['win32','x64'],
     ['linux','x64','deb'],['linux','x64','AppImage'],['linux','arm64','deb'],['linux','arm64','AppImage']]){
-    const name=assetName(version,platform,arch,format),bytes=fs.readFileSync(path.join(directory,name));
-    assets[`${platform}-${arch}${format?'-'+format:''}`]={name,size:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex')};
+    const name=assetName(version,platform,arch,format),file=path.join(directory,name),bytes=fs.readFileSync(file);
+    const entry={name,size:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex')};
+    if((!format||format==='zip')&&isZipBuffer(bytes)){
+      const delta=writeDeltaManifest(file);
+      entry.delta={name:delta.name,size:delta.size,sha256:delta.sha256};
+    }
+    assets[`${platform}-${arch}${format?'-'+format:''}`]=entry;
   }
   const payload=Buffer.from(JSON.stringify({schema:1,version,dataFormat:'bridge-data-v1',notes,assets}));
   return JSON.stringify({payload:payload.toString('base64'),signature:sign(null,payload,key).toString('base64')})+'\n';

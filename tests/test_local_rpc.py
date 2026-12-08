@@ -155,5 +155,32 @@ class WindowsLocalRpcTests(unittest.TestCase):
             thread.join(5);self.assertFalse(thread.is_alive());self.assertEqual(received, [os.getpid()])
         finally:listener.close()
 
+    def test_require_peer_allows_gateway_family_across_bundle_and_install_dirs(self):
+        from bridge.platforms.windows import local_service as native
+        own_bundle = {'pid': 101, 'created': 1, 'session': 2,
+                      'image': r'c:\users\alice\.codex\bridge-desktop-runtime\records\bundles\abc\codex-mobile-gateway.exe'}
+        peer_install = {'pid': 202, 'created': 2, 'session': 2,
+                        'image': r'd:\programs\codex mobile bridge\resources\gateway\codex-mobile-gateway.exe'}
+        foreign_peer = {'pid': 303, 'created': 3, 'session': 2, 'image': r'c:\windows\system32\powershell.exe'}
+
+        def fake_identity(pid):
+            if pid == os.getpid():
+                return own_bundle
+            if pid == 202:
+                return peer_install
+            if pid == 303:
+                return foreign_peer
+            raise ProcessLookupError(pid)
+
+        with patch.object(native, 'peer_pid', return_value=202), \
+                patch.object(native, 'identity', side_effect=fake_identity):
+            self.assertEqual(native.require_peer(None, server=True), peer_install)
+            with self.assertRaises(PermissionError):
+                native.require_peer(None, server=False, expected=own_bundle)
+        with patch.object(native, 'peer_pid', return_value=303), \
+                patch.object(native, 'identity', side_effect=fake_identity):
+            with self.assertRaises(PermissionError):
+                native.require_peer(None, server=True)
+
 
 if __name__ == '__main__':unittest.main()

@@ -40,7 +40,7 @@ body[data-active-tab="overview"] #credential-migration { display: none; }
   background: var(--ui-surface-inset);
   color: var(--ui-ink-primary);
   font-size: 13.5px;
-  font-weight: 550;
+  font-weight: 500;
   white-space: nowrap;
   transition: background-color var(--ui-dur-fast) var(--ui-ease-out), transform var(--ui-dur-fast) var(--ui-ease-out);
 }
@@ -438,7 +438,7 @@ body[data-active-tab="overview"] #credential-migration { display: none; }
   background: var(--ui-surface-inset);
   color: var(--ui-ink-primary);
   font-size: 13px;
-  font-weight: 550;
+  font-weight: 500;
   white-space: nowrap;
   max-width: 100%;
   transition: background-color var(--ui-dur-fast) var(--ui-ease-out), transform var(--ui-dur-fast) var(--ui-ease-out);
@@ -587,7 +587,7 @@ body[data-active-tab="overview"] #credential-migration { display: none; }
 
 .transfer-name {
   font-size: 14px;
-  font-weight: 550;
+  font-weight: 500;
   color: var(--ui-ink-primary);
   line-height: 1.3;
 }
@@ -608,7 +608,7 @@ body[data-active-tab="overview"] #credential-migration { display: none; }
   background: var(--ui-primary-soft);
   color: var(--ui-on-primary-soft);
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 500;
   display: inline-flex;
   align-items: center;
   gap: 5px;

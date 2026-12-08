@@ -5,6 +5,7 @@ function connectionEdited(row){
   return connectionSecretDraft.get(row.id)?.changed||JSON.stringify(row)!==JSON.stringify(snapshot?.preferences.connections.find(c=>c.id===row.id));
 }
 function connectionLabel(mode){return t({quick:'临时 HTTPS · Cloudflare',cloudflare:'Cloudflare 固定隧道',server:'自有服务器 + SSH',external:'已有穿透 / 反向代理',nas:'已有穿透 / 反向代理',tailscale:'Tailscale'}[mode]);}
+function connectionShortMode(mode){return {quick:t('临时隧道'),cloudflare:'Cloudflare',server:'SSH',external:t('反向代理'),nas:t('反向代理'),tailscale:'Tailscale'}[mode]||connectionLabel(mode);}
 function normalizeExternalUrl(value){
   const trimmed=value.trim();
   if (/^\[[0-9a-f:.]*:[0-9a-f:.]*\](?::\d+)?$/i.test(trimmed)) return 'https://'+trimmed;
@@ -114,7 +115,19 @@ function renderConnections(connections=snapshot.preferences.connections){
     const summary=document.createElement('div');summary.className='connection-summary';
     if(isQuick){summary.dataset.quickEntry=row.id||'off';if(row.id)summary.setAttribute('role','status');updateQuickEntry(summary,row.enabled);}
     else{summary.dataset.fixedEntry=row.id;updateFixedEntry(summary,row);}
-    const title=document.createElement('div');title.className='connection-title';title.append(heading,summary);
+    const headingRow=document.createElement('div');headingRow.className='connection-heading-row';
+    headingRow.append(heading);
+    if(!isQuick){
+      const badgeText=connectionShortMode(row.accessMode);
+      if(badgeText&&badgeText!==heading.textContent){
+        const badge=document.createElement('span');
+        badge.className='ui-badge connection-mode-badge';
+        badge.dataset.mode=row.accessMode||'';
+        badge.textContent=badgeText;
+        headingRow.append(badge);
+      }
+    }
+    const title=document.createElement('div');title.className='connection-title';title.append(headingRow,summary);
     const enabled=document.createElement('input');enabled.type='checkbox';enabled.checked=row.enabled;
     enabled.className='gateway-switch network-toggle';enabled.setAttribute('role','switch');
     if(!row.id){

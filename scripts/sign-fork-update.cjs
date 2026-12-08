@@ -5,6 +5,7 @@ const path = require('node:path');
 const { createHash, createPrivateKey, createPublicKey, sign, verify } = require('node:crypto');
 const { assetName } = require('../desktop/features/updates/updater.cjs');
 const { writeChecksums } = require('./release-assets.cjs');
+const { isZipBuffer, writeDeltaManifest } = require('./build-delta-manifest.cjs');
 
 const ROOT = path.resolve(__dirname, '..');
 const DEFAULT_PUBLIC_KEY_PATH = path.join(ROOT, 'desktop/features/updates/update-public-key.pem');
@@ -64,11 +65,20 @@ function buildForkManifest({
     }
     const bytes = fs.readFileSync(file);
     const keyName = `${platform}-${arch}${platform === 'linux' || format !== 'zip' ? '-' + format : ''}`;
-    assets[keyName] = {
+    const entry = {
       name,
       size: bytes.length,
       sha256: createHash('sha256').update(bytes).digest('hex'),
     };
+    if (format === 'zip' && isZipBuffer(bytes)) {
+      const delta = writeDeltaManifest(file);
+      entry.delta = {
+        name: delta.name,
+        size: delta.size,
+        sha256: delta.sha256,
+      };
+    }
+    assets[keyName] = entry;
   }
 
   if (!Object.keys(assets).length) {

@@ -517,5 +517,6 @@
   }
   preference('appearance','bridge-appearance','bridge-appearance-change','bridge-appearance-restored',document);
   preference('composer-preferences','bridge-composer-preferences','bridge-composer-preferences-change','bridge-composer-preferences-restored',window);
+  preference('list-preferences','bridge-list-preferences','bridge-list-preferences-change','bridge-list-preferences-restored',window);
   document.dispatchEvent(new Event('bridge-mobile-storage'));
 })();

@@ -217,6 +217,119 @@ class WindowsOrdinaryLaunchTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'generation'):
                 runtime.verify_record(record)
 
+    def test_ordinary_run_updates_command_alongside_launcher_in_settings(self):
+        old_exe = self.home/'bundles/old/codex-mobile-gateway.exe'
+        new_bundle_exe = self.root/'bundles/newdigest/codex-mobile-gateway.exe'
+        old = {**self.config, 'launcher': str(old_exe), 'command': [str(old_exe)]}
+        path = self.invoke(config=old)
+        with patch.object(windows.sys, 'executable', str(new_bundle_exe)), \
+             patch.object(codex_launch, 'selected_application', return_value=True), \
+             patch.object(runtime, 'desktop_owner', return_value=(self.parent, None)), \
+             patch.object(runtime, 'initialization_lock', return_value=nullcontext()), \
+             patch.object(windows, '_write') as write, \
+             patch.object(windows, 'run', return_value=0):
+            self.assertEqual(windows.ordinary_run(path, ['app-server']), 0)
+            written = json.loads(write.call_args.args[1])
+            self.assertEqual(written['launcher'], str(new_bundle_exe.resolve()))
+            self.assertEqual(written['command'], [str(new_bundle_exe.resolve())])
+
+    def test_windows_repair_ordinary_launch_repairs_env_and_is_idempotent(self):
+        import uuid
+        priv_home = (self.home / 'priv-repair').resolve()
+        priv_home.mkdir()
+        priv_root = runtime.private_directory(runtime.directory(priv_home))
+        priv_cfg = {**self.config, 'home': str(priv_home)}
+        helper_src = self.home / 'helper-src/codex-launcher.exe'
+        helper_src.parent.mkdir(parents=True)
+        helper_bytes = b'new-windows-launcher-helper'
+        helper_src.write_bytes(helper_bytes)
+        new_digest = hashlib.sha256(helper_bytes).hexdigest()
+        env_state = {'value': None}
+
+        def fake_set_env(val, **kwargs):
+            env_state['value'] = str(val) if val is not None else None
+
+        runtime._write(priv_root / 'settings.json', json.dumps(priv_cfg))
+        runtime.record_preparation(priv_home, str(uuid.uuid4()), complete=True)
+        clean_env = {k: v for k, v in os.environ.items() if k.upper() != 'CODEX_CLI_PATH'}
+        with patch.dict(os.environ, clean_env, clear=True), \
+             patch.object(runtime.sys, 'platform', 'win32'), \
+             patch.object(runtime.sys, 'frozen', False, create=True), \
+             patch.object(runtime, 'ordinary_launch_helper', return_value=helper_src), \
+             patch.object(codex_launch, 'get_environment', side_effect=lambda: env_state['value']), \
+             patch.object(codex_launch, 'capture_environment', return_value=None), \
+             patch.object(codex_launch, 'set_environment', side_effect=fake_set_env) as set_env, \
+             patch.object(codex_launch, 'application_user_model_id', return_value='OpenAI.Codex_fixture!App'):
+            res1 = runtime.repair_ordinary_launch(priv_home, self.application, self.cli)
+            self.assertEqual(res1['state'], 'ready')
+            set_env.assert_called_once()
+            expected_launcher = priv_root / 'gui' / new_digest / 'codex-launcher.exe'
+            self.assertEqual(Path(env_state['value']).resolve(), expected_launcher.resolve())
+            mtime_ol = (priv_root / 'ordinary-launch.json').stat().st_mtime_ns
+            res2 = runtime.repair_ordinary_launch(priv_home, self.application, self.cli)
+            self.assertEqual(res2['state'], 'ready')
+            set_env.assert_called_once()
+            self.assertEqual((priv_root / 'ordinary-launch.json').stat().st_mtime_ns, mtime_ol)
+
+            # Conflict with third-party override preserves third-party config and records error.
+            env_state['value'] = r'C:\other\custom-codex.exe'
+            res_conflict = runtime.repair_ordinary_launch(priv_home, self.application, self.cli)
+            self.assertEqual(res_conflict['state'], 'failed')
+            self.assertIn('保留原配置', res_conflict['error'])
+            self.assertEqual(env_state['value'], r'C:\other\custom-codex.exe')
+
+    def test_windows_same_aumid_msix_and_cached_cli_connect_without_outdated(self):
+        import uuid
+        priv_home = (self.home / 'priv-aumid').resolve()
+        priv_home.mkdir()
+        priv_root = runtime.private_directory(runtime.directory(priv_home))
+        priv_cfg = {**self.config, 'home': str(priv_home)}
+        priv_rec = {**self.record, 'home': str(priv_home)}
+
+        future_app = self.home / 'WindowsApps/OpenAI.Codex_2.0/app/ChatGPT.exe'
+        future_app.parent.mkdir(parents=True)
+        future_app.write_bytes(b'app2')
+        local = self.home / 'Local'
+        cached_v1 = local / 'OpenAI/Codex/bin/v1/codex.exe'
+        cached_v2 = local / 'OpenAI/Codex/bin/v2/codex.exe'
+        cached_v1.parent.mkdir(parents=True); cached_v1.write_bytes(b'c1')
+        cached_v2.parent.mkdir(parents=True); cached_v2.write_bytes(b'c2')
+        foreign_cli = self.home / 'OtherVendor/codex.exe'
+        foreign_cli.parent.mkdir(parents=True); foreign_cli.write_bytes(b'bad')
+
+        runtime._write(priv_root / 'settings.json', json.dumps(priv_cfg))
+        runtime._write(priv_root / 'ordinary-launch.json', json.dumps(priv_rec))
+        runtime.record_preparation(priv_home, str(uuid.uuid4()), complete=True)
+        with patch.object(runtime.sys, 'platform', 'win32'), \
+             patch.dict(os.environ, {'LOCALAPPDATA': str(local)}), \
+             patch.object(codex_launch, 'application_user_model_id', side_effect=lambda p: (
+                 'OpenAI.Codex_fixture!App' if 'Codex_2.0' in str(p) else 'Other.App!App')):
+            self.assertTrue(runtime._application_matches(priv_home, priv_cfg, future_app))
+            self.assertFalse(runtime._application_matches(priv_home, priv_cfg, self.home / 'Other/ChatGPT.exe'))
+            self.assertTrue(runtime._cli_matches(priv_cfg, cached_v1))
+            self.assertTrue(runtime._cli_matches({**priv_cfg, 'cli': str(cached_v1)}, cached_v2))
+            self.assertTrue(runtime._cli_matches({**priv_cfg, 'cli': str(cached_v1)}, self.cli))
+            self.assertFalse(runtime._cli_matches(priv_cfg, foreign_cli))
+
+            # Connect allows bundled <-> cached CLI transitions while still verifying process owner.
+            active_record = {
+                'version': 1, 'ready': True, 'home': str(priv_home), 'cli': str(cached_v1),
+                'app': {'image': priv_cfg['application']},
+                'adapter': {'pid': 3, 'parent': 2},
+                'host': {'pid': 2},
+                'runtime': {'pid': 5, 'parent': 3},
+                'transport': 'desktop-stdio',
+            }
+            fake_client = Mock()
+            with patch.object(runtime, 'settings', return_value={**priv_cfg, 'cli': str(cached_v1)}), \
+                 patch.object(runtime, '_read', return_value=active_record), \
+                 patch.object(runtime, 'verify_record'), \
+                 patch('bridge.clients.codex.desktop_host.MetadataClient', return_value=fake_client):
+                self.assertIs(runtime.connect(priv_home, self.cli), fake_client)
+                fake_client.connect.assert_called_once()
+                with self.assertRaises(runtime.AppServerUnavailable):
+                    runtime.connect(priv_home, foreign_cli)
+
 
 if __name__ == '__main__':
     unittest.main()

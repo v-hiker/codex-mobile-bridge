@@ -65,7 +65,7 @@ for(const legacy of [false,true])test(`${legacy?'timeline':'sync'} process detai
     const processImages=page.locator('.timeline-row.activity img,.timeline-row.tool-images img');
     await expect(processImages).toHaveCount(0);expect(imageReads.length).toBe(baseline);
     async function screenshots(enabled){
-      await page.evaluate(()=>document.getElementById('appearance-dialog').showModal());
+      await page.evaluate(()=>{if(window.BridgeSettingsDialog)BridgeSettingsDialog.open('reading');else document.getElementById('appearance-dialog').showModal();});
       await page.locator('#appearance-tool-images').setChecked(enabled);
       await page.locator('[data-close="appearance-dialog"]').first().click();
     }

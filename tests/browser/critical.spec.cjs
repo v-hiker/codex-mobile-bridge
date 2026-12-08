@@ -18,6 +18,26 @@ async function ready(page, scenario = 'success') {
   });
 }
 
+async function openAccounts(page) {
+  const footerBtn = page.locator('#accounts-button');
+  if (await footerBtn.isVisible()) {
+    await footerBtn.click();
+    return;
+  }
+  await page.locator('.list-heading .list-more:visible').first().click();
+  await page.locator('.list-more-menu button[data-menu-action="accounts"]').click();
+}
+
+async function switchClient(page, name) {
+  const sw = page.locator('#client-switch');
+  if (await sw.isVisible()) {
+    await sw.getByRole('button', {name, exact: true}).click();
+    return;
+  }
+  await page.locator('.client-picker:visible').first().click();
+  await page.locator('.client-picker-options button').filter({hasText: name}).first().click();
+}
+
 test('select choices retain focus without a residual outline in every host',async({browser,baseURL})=>{
   const results=[];
   for(const [host,userAgent] of [['browser',undefined],['ios','BridgeMobile/1.0-iOS'],['android','BridgeMobile/1.0-Android'],['harmony','BridgeMobile/1.0-HarmonyOS']]){
@@ -28,16 +48,26 @@ test('select choices retain focus without a residual outline in every host',asyn
       await ready(page,'session-menu');await page.waitForFunction(()=>document.querySelectorAll('#sessions .session').length>0);
       await page.evaluate(native=>document.documentElement.classList.toggle('bridge-mobile',native),host!=='browser');
       expect(await page.evaluate(()=>BridgeHost.kind())).toBe(host);
-      const select=page.locator('#list-mode');await select.focus();await page.keyboard.press('ArrowDown');
-      await select.selectOption('project');await expect(select).toBeFocused();
-      const keyboard=await select.evaluate(node=>({outline:getComputedStyle(node).outlineStyle,shadow:getComputedStyle(node).boxShadow,value:node.value}));
+      const filterBtn=page.locator('#sidebar .list-filter-trigger');await filterBtn.focus();await page.keyboard.press('Enter');
+      await expect(page.locator('.list-filter-popover')).toBeVisible();
+      await page.locator('.list-filter-popover .lfp-row').first().click();
+      await page.locator('.list-filter-popover .lfp-choice').filter({hasText:'按项目'}).click();
+      expect(await page.locator('#list-mode').evaluate(n=>n.value)).toBe('project');
+      await page.keyboard.press('Escape');await expect(filterBtn).toBeFocused();
+      const keyboard=await filterBtn.evaluate(node=>({outline:getComputedStyle(node).outlineStyle,shadow:getComputedStyle(node).boxShadow,value:document.getElementById('list-mode').value}));
       expect(keyboard.outline,host+' keyboard outline').toBe('none');expect(keyboard.shadow).toBe('none');
-      await select.tap();await page.keyboard.press('Escape');await select.selectOption('recent');await expect(select).toBeFocused();
-      const touch=await select.evaluate(node=>({outline:getComputedStyle(node).outlineStyle,shadow:getComputedStyle(node).boxShadow,value:node.value}));
+      await filterBtn.tap();await expect(page.locator('.list-filter-popover')).toBeVisible();
+      await page.locator('.list-filter-popover .lfp-row').first().click();
+      await page.locator('.list-filter-popover .lfp-choice').filter({hasText:'最近交互'}).click();
+      await page.keyboard.press('Escape');await expect(filterBtn).toBeFocused();
+      const touch=await filterBtn.evaluate(node=>({outline:getComputedStyle(node).outlineStyle,shadow:getComputedStyle(node).boxShadow,value:document.getElementById('list-mode').value}));
       expect(touch.outline,host+' touch outline').toBe('none');expect(touch.shadow).toBe('none');
-      await page.keyboard.press('Tab');expect(await select.evaluate(node=>document.activeElement===node)).toBe(false);
-      await page.evaluate(()=>document.getElementById('appearance-dialog').showModal());
-      for(const id of ['appearance-theme','appearance-density','appearance-list-density']){
+      await page.keyboard.press('Tab');expect(await filterBtn.evaluate(node=>document.activeElement===node)).toBe(false);
+      await page.evaluate(()=>BridgeSettingsDialog.open('appearance'));
+      const themeControl=page.locator('#appearance-theme');await themeControl.focus();await page.keyboard.press('ArrowDown');
+      expect(await themeControl.evaluate(node=>getComputedStyle(node).outlineStyle),host+' appearance-theme').toBe('none');await expect(themeControl).toBeFocused();
+      await page.locator('#appearance-dialog [data-settings-tab="reading"]').click();
+      for(const id of ['appearance-density','appearance-list-density']){
         const control=page.locator('#'+id);await control.focus();await page.keyboard.press('ArrowDown');
         expect(await control.evaluate(node=>getComputedStyle(node).outlineStyle),host+' '+id).toBe('none');await expect(control).toBeFocused();
       }
@@ -87,7 +117,7 @@ test('reading density controls both chat-list modes and preserves their visible 
         await page.screenshot({path:test.info().outputPath('list-font-28-390.png')});
         await page.evaluate(async appearance=>{localStorage.setItem('bridge-appearance',JSON.stringify(appearance));document.dispatchEvent(new CustomEvent('bridge-appearance-restored',{detail:appearance}));await new Promise(requestAnimationFrame);},appearance);
       }
-      if(width===390&&density==='standard'){await page.evaluate(()=>{document.getElementById('appearance-dialog').showModal();document.getElementById('appearance-list-font').scrollIntoView({block:'center'});});await page.screenshot({path:test.info().outputPath('reading-settings-390.png')});await page.evaluate(()=>document.getElementById('appearance-dialog').close());}
+      if(width===390&&density==='standard'){await page.evaluate(()=>{BridgeSettingsDialog.open('reading');const ft=document.querySelector('#appearance-dialog .settings-fine-tuning');if(ft)ft.open=true;document.getElementById('appearance-list-font').scrollIntoView({block:'center'});});await page.screenshot({path:test.info().outputPath('reading-settings-390.png')});await page.evaluate(()=>document.getElementById('appearance-dialog').close());}
     }
   }
   const geometry=test.info().outputPath('chat-list-density-geometry.json');writeFileSync(geometry,JSON.stringify(measurements,null,2));
@@ -259,7 +289,7 @@ test('quota account switch stays below native connection and syncs across gatewa
   await ready(page,'session-menu');
   await expect(page.locator('#sidebar #quota-continue-enabled')).toHaveCount(0);
   await expect(page.locator('#quota-continue-enabled')).toBeHidden();
-  await page.locator('#accounts-button').click();
+  await openAccounts(page);
   expect(await page.locator('#quota-continue-setting').evaluate(node=>node.previousElementSibling.classList.contains('accounts-native-runtime'))).toBe(true);
   const toggle=page.locator('#quota-continue-enabled');
   await expect(toggle).toBeVisible();await expect(toggle).toBeEnabled();
@@ -268,7 +298,7 @@ test('quota account switch stays below native connection and syncs across gatewa
   await expect(toggle).toBeChecked();
   const other=await context.newPage();
   await ready(other,'session-menu');
-  await other.locator('#accounts-button').click();
+  await openAccounts(other);
   await expect(other.locator('#quota-continue-enabled')).toBeChecked();
   await expect.poll(subscribers).toBe(2);
   await other.locator('#quota-continue-enabled').uncheck();
@@ -278,7 +308,7 @@ test('quota account switch stays below native connection and syncs across gatewa
   await page.evaluate(()=>document.getElementById('accounts-dialog').close());
   await expect.poll(subscribers).toBe(1);
   await other.locator('#quota-continue-enabled').check();
-  await page.locator('#accounts-button').click();
+  await openAccounts(page);
   await expect(toggle).toBeChecked();
   await expect.poll(subscribers).toBe(2);
   await info.attach('quota-account-switch',{body:await page.screenshot({path:path.resolve(__dirname,'../../.tmp/quota-account-'+info.project.name+'.png')}),contentType:'image/png'});
@@ -342,7 +372,7 @@ test('CLI network panel keeps waiting, explicit force and saved-state recovery v
   for(const width of [390,1280]){
     await page.setViewportSize({width,height:844});
     for(const language of ['zh','en']){
-      await page.evaluate(language=>BridgeI18n.setLanguage(language),language);
+      await page.evaluate(async language=>{if(language==='en')await BridgeI18n.ensureEnglish?.();BridgeI18n.setLanguage(language);},language);
       const result=await page.evaluate(()=>runCliNetworkPanelChecks());
       expect(result.forceRequests).toBe(1);expect(result.modelRequests).toBe(0);expect(result.checks).toBeGreaterThan(30);
       await testInfo.attach(`cli-network-${width}-${language}`,{body:JSON.stringify(result),contentType:'application/json'});
@@ -356,7 +386,7 @@ test('CLI release panel separates Agent host and home while retaining operation 
   for(const width of [320,390,1280]){
     await page.setViewportSize({width,height:844});
     for(const language of ['zh','en']){
-      await page.evaluate(language=>BridgeI18n.setLanguage(language),language);
+      await page.evaluate(async language=>{if(language==='en')await BridgeI18n.ensureEnglish?.();BridgeI18n.setLanguage(language);},language);
       const result=await page.evaluate(()=>runCliReleaseChecks());
       expect(result.modelRequests).toBe(0);expect(result.passed).toBeGreaterThan(35);
       await testInfo.attach(`cli-release-${width}-${language}`,{body:JSON.stringify(result),contentType:'application/json'});
@@ -660,7 +690,7 @@ for(const provider of ['Codex','Claude','DSH']){
  test(provider+' list menu entry, themes and equal archive confirmation',async({page},testInfo)=>{
   await ready(page,'session-menu');
   await expect(page.locator('#login')).toBeHidden();
-  await page.locator('#client-switch').getByRole('button',{name:provider,exact:true}).click();
+  await switchClient(page,provider);
   const row=page.locator('.session:visible').filter({hasText:provider+' · 页面交互验证'}).first();
   await expect(row).toBeVisible();
   const listIdentity=await row.getAttribute('data-id');
@@ -1050,9 +1080,25 @@ test('shared client shell preserves navigation scroll and switches exact instanc
  await page.route('**/api/clients',route=>route.fulfill({json:{clients}}));
  await page.route('**/api/sessions?*',route=>{reads.push(new URL(route.request().url()).searchParams.get('host'));return route.fulfill({json:{sessions:[],remoteHosts:[],availableSources:[],complete:true}});});
  await ready(page,'session-menu');
+ const wide=page.viewportSize().width>720;
+ if(wide){
+  await expect(page.locator('.client-navigation')).toBeHidden();
+  await page.locator('.list-heading .list-more:visible').first().click();
+  await page.locator('.list-more-menu button[data-menu-action="preferences"]').click();
+  await page.locator('#appearance-dialog [data-settings-tab="system"]').click();
+  const footerSection=page.locator('#appearance-dialog .settings-footer-disclosure');
+  if(!await footerSection.evaluate(el=>el.open))await footerSection.locator('summary').click();
+  const footerOption=page.locator('#appearance-desktop-footer');
+  await expect(footerOption).toBeVisible();await expect(footerOption).not.toBeChecked();
+  await expect(page.locator('#appearance-dialog .settings-footer-suboptions')).toBeHidden();
+  await footerOption.check();
+  await expect(page.locator('#appearance-dialog .settings-footer-suboptions')).toBeVisible();
+  await page.locator('#appearance-dialog [data-close="appearance-dialog"]').first().click();
+ }
+ await expect(page.locator('.client-navigation')).toBeVisible();
  await expect(page.locator('.client-switch button')).toHaveCount(6);
  await expect(page.locator('.client-picker')).not.toContainText('聊天');
- const aligned=await page.locator('.client-picker').evaluate(node=>{const icon=node.querySelector('.client-icon').getBoundingClientRect(),name=node.querySelector('.client-badge-name').getBoundingClientRect();return Math.abs(icon.top+icon.height/2-name.top-name.height/2)<1;});expect(aligned).toBe(true);
+ const aligned=await page.locator('.client-picker').evaluate(node=>{const icon=node.querySelector('.client-icon').getBoundingClientRect(),name=node.querySelector('.client-badge-name').getBoundingClientRect(),after=getComputedStyle(node,'::after');return Math.abs(icon.top+icon.height/2-name.top-name.height/2)<1&&parseFloat(after.width)>=10;});expect(aligned).toBe(true);
  await info.attach('client-header',{body:await page.locator('.list-heading').screenshot(),contentType:'image/png'});
  await page.locator('.client-switch').hover();await page.mouse.wheel(140,0);
  await page.evaluate(()=>{window.__firstSwitch=document.querySelector('.client-switch button');});
@@ -1210,7 +1256,7 @@ test('inline account connection methods confirm switches and keep normal lists q
  await page.route('**/api/desktop-sessions/zcode/accounts',route=>route.fulfill({json:{accounts:[],activeIds:[],current:{name:'官方账号'},capabilities:{quota:false,addApi:false}}}));
  await ready(page,'session-menu');await page.evaluate(()=>clientNavigation.choose('zcode'));
  await expect(page.locator('.ds-list-status')).toHaveText('');await expect(page.locator('.ds-list-status')).toBeHidden();
- await page.locator('#accounts-button').click();
+ await openAccounts(page);
  const options=page.locator('.accounts-management-action .client-connection-options'),local=options.locator('[data-connection-mode="private-pipe"]'),official=options.locator('[data-connection-mode="official-remote"]');
  await expect(local).toBeVisible();await expect(official).toBeVisible();await expect(official).toBeEnabled();
  const layout=await options.evaluate(node=>{const box=node.getBoundingClientRect(),buttons=[...node.children].map(button=>button.getBoundingClientRect());return {sameRow:Math.abs(buttons[0].top-buttons[1].top)<1,fits:buttons.every(b=>b.left>=box.left&&b.right<=box.right+1),labels:[...node.children].map(b=>b.textContent)};});
@@ -1312,7 +1358,11 @@ test('Antigravity shared chat preserves source identity and composer geometry wh
  });
  expect(result.labels).toEqual(['APP','CLI','IDE']);expect(result.options).toEqual(['all','app','cli','ide']);
  await page.screenshot({path:path.join(__dirname,'../../.tmp/feedback-20261110/agy-'+info.project.name+'-list.png')});
- await page.locator('#agy-chat .ds-surface').selectOption('cli');await expect(page.locator('#agy-chat .ds-session-row')).toHaveCount(1);await page.locator('#agy-chat .ds-session-row').click();
+ await page.locator('#agy-chat .list-filter-trigger').click();
+ await page.locator('.list-filter-popover .lfp-row-advanced').click();
+ await page.locator('.list-filter-popover .lfp-pill').filter({hasText:'CLI'}).click();
+ await page.keyboard.press('Escape');
+ await expect(page.locator('#agy-chat .ds-session-row')).toHaveCount(1);await page.locator('#agy-chat .ds-session-row').click();
  await expect(page.locator('#agy-chat .ds-title')).toHaveText('测试失败排查');
  const before=await page.evaluate(()=>{const v=__agyChat.view;clearTimeout(v.timer);v.input.value='请继续检查';v.input.oninput();const controls=[v.modelButton,v.skillsButton,v.permissionsButton,v.contextButton,v.toolbar.moreButton,v.attachButton,v.toolbar.submitControl.root,v.send];__agyChat.controls=controls;return controls.map(n=>{const b=n.getBoundingClientRect();return {left:b.left,top:b.top,width:b.width,height:b.height,hidden:n.hidden,disabled:n.disabled,stored:n===v.skillsButton&&v.toolbar.layout.more.includes('skills')&&v.toolbar.sources.contains(n)};});});
  expect(before.every(row=>!row.hidden&&(row.stored||row.width>10))).toBe(true);expect(before[1].disabled).toBe(true);expect(before[7].disabled).toBe(false);
@@ -1383,7 +1433,7 @@ test('Antigravity desktop management configures existing models and approvals pe
 test('shared session menu retains working chat notification settings without a composer reminder',async({page})=>{
  let writes=[];await page.route('**/api/desktop-sessions/claude/detail?*',route=>route.fulfill({json:{session:{id:'claude-synthetic-0',title:'Claude · 页面交互验证',cwd:'/synthetic/project',status:'idle'},capabilities:{send:true},messages:[]}}));
  await page.route('**/api/desktop-sessions/claude/notifications?*',route=>{const body=route.request().postDataJSON();if(body)writes.push(body);return route.fulfill({json:{available:true,requests:body?.requests||'inherit',completion:body?.completion||'off'}});});
- await ready(page,'session-menu');await page.locator('#client-switch').getByRole('button',{name:'Claude',exact:true}).click();const row=page.locator('.ds-session-row:visible').filter({hasText:'Claude · 页面交互验证'}).first();await expect(row).toBeVisible();
+ await ready(page,'session-menu');await switchClient(page,'Claude');const row=page.locator('.ds-session-row:visible').filter({hasText:'Claude · 页面交互验证'}).first();await expect(row).toBeVisible();
  if(page.viewportSize().width<=640){await row.dispatchEvent('pointerdown',{pointerType:'touch',button:0,clientX:80,clientY:150});await expect(page.locator('dialog.session-menu')).toBeVisible();await row.dispatchEvent('pointerup',{pointerType:'touch',button:0});}else await row.click({button:'right'});
  await page.locator('dialog.session-menu').getByRole('button',{name:'聊天通知设置',exact:true}).click();const dialog=page.locator('dialog.picker[open]').filter({hasText:'聊天通知设置'});await expect(dialog).toBeVisible();await dialog.getByLabel('请求处理通知',{exact:true}).selectOption('on');await dialog.getByLabel('运行完毕通知',{exact:true}).selectOption('inherit');await dialog.getByRole('button',{name:'保存配置',exact:true}).click();await expect(dialog).toHaveCount(0);expect(writes).toEqual([{requests:'on',completion:'inherit'}]);expect(await page.locator('.ds-composer .composer-tools').getByRole('button',{name:/提醒/}).count()).toBe(0);
 });
@@ -1615,4 +1665,304 @@ test('official account subscription and quota pools keep compact spacing on web 
   expect(await root.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
   await page.evaluate(()=>{spacingRegression.clear();document.getElementById('account-spacing-regression').remove();});
  }
+});
+
+test('filter settings popover controls grouping, sorting, archived toggle and advanced preferences',async({page,viewport})=>{
+  const now=1795800000000;
+  const rows=[
+    {id:'z-1',host:'local',title:'Zebra thread',projectKey:'local|zeta',projectName:'Zeta',hostLabel:'This computer',cwd:'/tmp/zeta',recency:now-100,access:{source:'desktop'},lastUserInputAt:now},
+    {id:'a-1',host:'local',title:'Alpha thread',projectKey:'local|alpha',projectName:'Alpha',hostLabel:'This computer',cwd:'/tmp/alpha',recency:now-200,access:{source:'cli'},lastUserInputAt:now},
+  ];
+  await ready(page,'session-menu');
+  await page.waitForFunction(()=>document.querySelectorAll('#sessions .session').length>0);
+  await page.route('**/api/sessions**',route=>route.fulfill({json:{sessions:rows,hasMore:false,complete:true,readFinished:true,sources:['desktop','cli'],hosts:['local']}}));
+  await page.evaluate(syntheticRows=>{
+    BridgeUpdates.suspend();
+    localStorage.removeItem('bridge-project-order:codex');
+    listRows=syntheticRows;
+    listRenderStamp='';renderList();
+  },rows);
+  const trigger=page.locator('#sidebar .list-filter-trigger');
+  await expect(trigger).toBeVisible();
+  await trigger.click();
+  const pop=page.locator('.list-filter-popover');
+  await expect(pop).toBeVisible();
+  const bounds=await pop.evaluate(el=>{const r=el.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,vw:innerWidth,vh:innerHeight};});
+  expect(bounds.left).toBeGreaterThanOrEqual(4);expect(bounds.right).toBeLessThanOrEqual(bounds.vw-4);
+  expect(bounds.top).toBeGreaterThanOrEqual(4);expect(bounds.bottom).toBeLessThanOrEqual(bounds.vh-4);
+
+  // Grouping: project -> recent
+  await pop.locator('.lfp-row').filter({hasText:'分组方式'}).click();
+  await pop.locator('.lfp-choice').filter({hasText:'按项目'}).click();
+  await expect.poll(()=>page.locator('#list-mode').evaluate(n=>n.value)).toBe('project');
+  expect(await page.locator('#sessions .project-group-name').allTextContents()).toEqual(['Zeta','Alpha']);
+
+  // Sort: 按名称 -> Alpha before Zeta
+  await pop.locator('.lfp-row').filter({hasText:'排序方式'}).click();
+  await pop.locator('.lfp-choice').filter({hasText:'按名称'}).click();
+  await expect.poll(()=>page.locator('#sessions .project-group-name').allTextContents()).toEqual(['Alpha','Zeta']);
+
+  // Sort: 手动排序 -> initial order follows recency (['Zeta','Alpha']); close popover, move Alpha up, then reopen
+  await pop.locator('.lfp-row').filter({hasText:'排序方式'}).click();
+  await pop.locator('.lfp-choice').filter({hasText:'手动排序'}).click();
+  await expect(page.locator('#sessions')).toHaveAttribute('data-manual-sort','true');
+  expect(await page.locator('#sessions .project-group-name').allTextContents()).toEqual(['Zeta','Alpha']);
+  await page.keyboard.press('Escape');
+  await page.locator('#sessions .project-group').nth(1).locator('.project-group-move[aria-label="向上移动项目"]').click({force:true});
+  await expect.poll(()=>page.locator('#sessions .project-group-name').allTextContents()).toEqual(['Alpha','Zeta']);
+  await trigger.click();
+  await expect(pop).toBeVisible();
+
+  // Archived switch syncs with #archived
+  const archivedBefore=await page.locator('#archived').isChecked();
+  await pop.locator('.lfp-switch[aria-label="仅已归档"]').click();
+  expect(await page.locator('#archived').isChecked()).toBe(!archivedBefore);
+  await pop.locator('.lfp-switch[aria-label="仅已归档"]').click();
+  expect(await page.locator('#archived').isChecked()).toBe(archivedBefore);
+
+  // Advanced section controls list density, activity dot & computer pill
+  await pop.locator('.lfp-row-advanced').click();
+  await expect(pop.locator('.lfp-advanced-body')).toBeVisible();
+  await pop.locator('.lfp-seg-btn').filter({hasText:'宽松'}).click();
+  expect(await page.evaluate(()=>document.documentElement.dataset.listDensity)).toBe('relaxed');
+  const computerBefore=await page.evaluate(()=>document.getElementById('appearance-computer').checked);
+  await pop.locator('.lfp-switch[aria-label="显示连接的电脑"]').click();
+  expect(await page.evaluate(()=>document.getElementById('appearance-computer').checked)).toBe(!computerBefore);
+
+  // Escape closes and returns focus to trigger
+  await page.keyboard.press('Escape');
+  await expect(pop).toBeHidden();await expect(trigger).toBeFocused();
+  await page.evaluate(()=>localStorage.removeItem('bridge-project-order:codex'));
+});
+
+test('add project button registers folder via picker and shows empty project group until sessions arrive',async({page})=>{
+  await ready(page,'session-menu');
+  await page.waitForFunction(()=>document.querySelector('#sidebar .list-add-project-button')!==null);
+  const posted=[];
+  await page.evaluate(()=>{
+    BridgeUpdates.suspend();
+    localStorage.removeItem('bridge-added-projects-v1');
+    const origApi=api;
+    window.__postedProjects=[];
+    api=async(url,body)=>{
+      if(url.startsWith('/api/projects/browse')){const p=body?.path||'/Users/fixture/Workspace';return {path:p,parent:'/Users/fixture',home:'/Users/fixture',roots:[{name:'Home',path:'/Users/fixture'}],directories:p==='/Users/fixture/Workspace'?[{name:'my-new-app',path:'/Users/fixture/Workspace/my-new-app'}]:[],identity:'dir-id'};}
+      if(url.startsWith('/api/projects')&&body){window.__postedProjects.push({url,body});return {project:{key:'local|dir:mynewapp',host:'local',hostLabel:'This computer',cwd:'/Users/fixture/Workspace/my-new-app',name:'my-new-app'}};}
+      if(url.startsWith('/api/projects'))return {projects:[],environments:[{key:'desktop|local',type:'desktop',host:'local',hostLabel:'This computer',name:'This computer'}],browseDirectories:true};
+      return origApi(url,body);
+    };
+  });
+  await page.locator('#sidebar .list-add-project-button').click();
+  await expect(page.locator('#folder-picker')).toBeVisible();
+  await page.locator('#folder-picker .folder-picker-item').filter({hasText:'my-new-app'}).click();
+  await expect(page.locator('#folder-picker-location')).toHaveText('/Users/fixture/Workspace/my-new-app');
+  await page.locator('#folder-picker-select').click();
+  await expect(page.locator('#folder-picker')).toBeHidden();
+  expect(await page.evaluate(()=>window.__postedProjects)).toEqual([{url:'/api/projects',body:{path:'/Users/fixture/Workspace/my-new-app',createDirectory:false,host:'local'}}]);
+
+  // Switched to project mode and empty group rendered with action
+  expect(await page.locator('#list-mode').evaluate(n=>n.value)).toBe('project');
+  const emptyGroup=page.locator('#sessions .project-group[data-empty-project="true"]');
+  await expect(emptyGroup).toBeVisible();
+  await expect(emptyGroup.locator('.project-group-name')).toHaveText('my-new-app');
+  await expect(emptyGroup.locator('.project-empty-action')).toBeVisible();
+
+  // Deduplicates seamlessly once a session with the same cwd arrives
+  await page.evaluate(()=>{
+    listRows=[...listRows,{id:'live-1',host:'local',title:'First real thread',projectKey:'local|my-new-app',projectName:'my-new-app',hostLabel:'This computer',cwd:'/Users/fixture/Workspace/my-new-app',recency:Date.now(),access:{source:'desktop'},lastUserInputAt:Date.now()}];
+    listRenderStamp='';renderList();
+  });
+  await expect(page.locator('#sessions .project-group[data-empty-project="true"]')).toHaveCount(0);
+  await expect(page.locator('#sessions .project-group-name').filter({hasText:'my-new-app'})).toHaveCount(1);
+
+  // Also test removing an empty added project cleanly
+  await page.evaluate(()=>{
+    BridgeAddedProjects.add('codex',{projectKey:'local|dir:removable',host:'local',hostLabel:'This computer',cwd:'/Users/fixture/removable',projectName:'removable-proj'});
+    listRenderStamp='';renderList();
+  });
+  const remGroup=page.locator('#sessions .project-group[data-empty-project="true"]');
+  await expect(remGroup).toBeVisible();
+  await remGroup.locator('.project-group-remove').click({force:true});
+  await expect(page.locator('#sessions .project-group[data-empty-project="true"]')).toHaveCount(0);
+  await page.evaluate(()=>localStorage.removeItem('bridge-added-projects-v1'));
+});
+
+test('antigravity add-project allows default browseDirectories and picker recovers from stale path',async({page})=>{
+  const clients=[
+    {id:'codex',name:'Codex',enabled:true,configured:true,connected:true,capabilities:{accounts:true,create:true,notifications:true}},
+    {id:'antigravity',name:'Antigravity',enabled:true,configured:true,connected:true,capabilities:{accounts:true,create:true,notifications:true}},
+  ];
+  const browsedPaths=[];
+  await page.route('**/api/clients',r=>r.fulfill({json:{clients}}));
+  await page.route('**/api/desktop-sessions/antigravity/projects',r=>r.fulfill({json:{projects:[],createRequiresMessage:true,createModels:true,environments:[{key:'app|local|acc',host:'local',hostLabel:'This computer',surface:'app',name:'Antigravity App'}]}}));
+  await page.route('**/api/desktop-sessions/antigravity/projects/browse',async r=>{
+    const body=r.request().postDataJSON();
+    browsedPaths.push(body.path);
+    if(body.path==='/stale/missing')return r.fulfill({status:400,json:{error:'目录路径无效'}});
+    return r.fulfill({json:{path:'/home/fixture',parent:'/home',home:'/home/fixture',roots:[{name:'Home',path:'/home/fixture'}],directories:[{name:'agy-repo',path:'/home/fixture/agy-repo'}],identity:'agy-home'}});
+  });
+  await page.route('**/api/desktop-sessions/antigravity/projects/register',r=>r.fulfill({json:{project:{key:'app|/home/fixture/agy-repo',host:'local',hostLabel:'This computer',surface:'app',environment:'app|local|acc',cwd:'/home/fixture/agy-repo',name:'agy-repo'}}}));
+  await page.route('**/api/desktop-sessions/antigravity/sessions*',r=>r.fulfill({json:{connected:true,complete:true,sessions:[]}}));
+  await ready(page,'session-menu');
+  await page.evaluate(()=>localStorage.removeItem('bridge-added-projects-v1'));
+  await switchClient(page,'Antigravity');
+  await page.locator('.ds-list .list-add-project-button').click();
+  await expect(page.locator('#folder-picker')).toBeVisible();
+  await expect(page.locator('#folder-picker .folder-picker-item')).toContainText(['agy-repo']);
+  await page.locator('#folder-picker [data-close="folder-picker"]').first().click();
+
+  // Direct picker call with a stale initial path falls back to default home listing instead of staying empty.
+  await page.evaluate(()=>{
+    BridgeProjectPicker.choose({
+      environment:'This computer',
+      path:'/stale/missing',
+      request:async body=>{
+        const res=await fetch('/api/desktop-sessions/antigravity/projects/browse',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({environment:'app|local|acc',...body})});
+        if(!res.ok)throw Error('目录路径无效');
+        return res.json();
+      },
+      onSelect(){},
+    });
+  });
+  await expect(page.locator('#folder-picker')).toBeVisible();
+  await expect(page.locator('#folder-picker .folder-picker-item')).toContainText(['agy-repo']);
+  expect(browsedPaths).toContain('/stale/missing');
+  expect(browsedPaths.at(-1)).toBeNull();
+  await page.locator('#folder-picker [data-close="folder-picker"]').first().click();
+  await page.evaluate(()=>localStorage.removeItem('bridge-added-projects-v1'));
+});
+
+test('desktop direct browser hides computer pill by default and uses quick menu plus 4-tab settings',async({page})=>{
+  const clients=[{id:'codex',name:'Codex'},{id:'claude',name:'Claude'}].map(r=>({...r,enabled:true,configured:true,connected:true,capabilities:{accounts:true,create:true,notifications:true}}));
+  await page.route('**/api/clients',route=>route.fulfill({json:{clients}}));
+  await ready(page,'session-menu');
+  await page.evaluate(()=>{
+    localStorage.removeItem('bridge-show-computer-override');
+    document.dispatchEvent(new CustomEvent('bridge-appearance-restored',{detail:{theme:'system'}}));
+  });
+  const isWide=page.viewportSize().width>=640;
+
+  // Connected computer badge hidden by default on direct browser, host surfaced inside Codex ⌄ picker
+  await expect(page.locator('#connected-computer')).toBeHidden();
+  await expect(page.locator('.list-heading .client-picker')).toBeVisible();
+  await page.locator('.list-heading .client-picker').click();
+  await expect(page.locator('.client-picker-dialog .client-picker-host')).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  // Quick menu from ••• button
+  const more=page.locator('.list-heading .list-more:visible').first();
+  await more.click();
+  const menu=page.locator('.list-more-menu');
+  await expect(menu).toBeVisible();
+  await expect(menu.locator('[data-menu-action="accounts"]')).toBeVisible();
+  await expect(menu.locator('[data-menu-action="clients"]')).toBeVisible();
+  await expect(menu.locator('[data-menu-action="notifications"]')).toBeVisible();
+  await expect(menu.locator('[data-menu-action="preferences"]')).toBeVisible();
+  if(!isWide){
+    const h=await menu.locator('[data-menu-action="preferences"]').evaluate(n=>n.getBoundingClientRect().height);
+    expect(h).toBeGreaterThanOrEqual(44);
+  }
+  await menu.locator('[data-menu-action="preferences"]').click();
+  await expect(menu).toBeHidden();
+
+  // 4-tab responsive settings dialog
+  const dialog=page.locator('#appearance-dialog');
+  await expect(dialog).toBeVisible();
+  await expect(dialog.locator('.settings-tab')).toHaveCount(4);
+  await expect(dialog.locator('#appearance-theme')).toBeVisible();
+  await expect(dialog.locator('#appearance-accent')).toBeVisible();
+  await expect(dialog.locator('#appearance-reasoning')).toBeHidden();
+
+  // Reading & List tab + fine-tuning disclosure
+  await dialog.locator('[data-settings-tab="reading"]').click();
+  await expect(dialog.locator('#appearance-reasoning')).toBeVisible();
+  await expect(dialog.locator('#appearance-list-font')).toBeHidden();
+  await dialog.locator('.settings-fine-tuning summary').click();
+  await expect(dialog.locator('#appearance-list-font')).toBeVisible();
+
+  // Notifications & Accounts tab
+  await dialog.locator('[data-settings-tab="notifications"]').click();
+  await expect(dialog.locator('#notification-requests')).toBeVisible();
+  await expect(dialog.locator('#appearance-reset-dynamic')).toBeVisible();
+
+  // System / Connections & Data tab
+  await dialog.locator('[data-settings-tab="system"]').click();
+  await expect(dialog.locator('#cli-connections-button')).toBeVisible();
+  await expect(dialog.locator('#open-session-diagnostics')).toBeVisible();
+  if(isWide){
+    const swipeVisible=await dialog.locator('#appearance-swipe-clients').isVisible();
+    expect(swipeVisible).toBe(false);
+    const navRect=await dialog.locator('.settings-nav').evaluate(el=>el.getBoundingClientRect());
+    const paneRect=await dialog.locator('[data-settings-pane="system"]').evaluate(el=>el.getBoundingClientRect());
+    expect(paneRect.left).toBeGreaterThanOrEqual(navRect.right-1);
+  }else{
+    const box=await dialog.evaluate(el=>({bottom:Math.round(el.getBoundingClientRect().bottom),vh:innerHeight}));
+    expect(box.bottom).toBeGreaterThanOrEqual(box.vh-2);
+  }
+  await dialog.locator('[data-close="appearance-dialog"]').first().click();
+  await expect(dialog).toBeHidden();
+
+  // Ctrl+, desktop shortcut opens preferences directly
+  await page.keyboard.press(process.platform==='darwin'?'Meta+Comma':'Control+Comma');
+  await expect(dialog).toBeVisible();
+  await dialog.locator('[data-close="appearance-dialog"]').first().click();
+});
+
+test('mobile clean header, inset cards, thumb FAB and toggleable floating pill dock', async ({page}) => {
+  test.skip(page.viewportSize().width > 720, 'Mobile compact layout only');
+  const clients=[{id:'codex',name:'Codex'},{id:'claude',name:'Claude'},{id:'deepseek',name:'DSH'}].map(r=>({...r,enabled:true,configured:true,connected:true,capabilities:{accounts:true,create:true,notifications:true}}));
+  await page.route('**/api/clients',route=>route.fulfill({json:{clients}}));
+  await ready(page,'session-menu');
+  await page.waitForFunction(()=>document.querySelectorAll('#sessions .session').length>0);
+
+  // 1. Default mobile browser hides redundant .client-functions while floating pill dock shows
+  await expect(page.locator('.client-functions')).toBeHidden();
+  await expect(page.locator('.client-switch-dock')).toBeVisible();
+  await expect(page.locator('#new-chat')).toBeVisible();
+
+  // 2. Search + Add Project + Filter sit on one horizontal row
+  const toolbarRects=await page.evaluate(()=>({
+    search:document.getElementById('search').getBoundingClientRect(),
+    add:document.querySelector('#sidebar .list-add-project-button').getBoundingClientRect(),
+    filter:document.querySelector('#sidebar .list-filter-trigger').getBoundingClientRect(),
+    fab:document.getElementById('new-chat').getBoundingClientRect(),
+    dock:document.querySelector('.client-switch-dock').getBoundingClientRect(),
+  }));
+  expect(Math.abs(toolbarRects.search.top-toolbarRects.filter.top)).toBeLessThanOrEqual(6);
+  expect(Math.abs(toolbarRects.add.top-toolbarRects.filter.top)).toBeLessThanOrEqual(6);
+  expect(toolbarRects.fab.width).toBeGreaterThanOrEqual(62);
+  expect(Math.abs(toolbarRects.fab.width-toolbarRects.fab.height)).toBeLessThanOrEqual(1);
+  expect(390-toolbarRects.fab.right).toBeGreaterThanOrEqual(28);
+  expect(toolbarRects.fab.bottom).toBeLessThanOrEqual(toolbarRects.dock.top+2);
+
+  // 3. Native .bridge-mobile header has zero overlap between h2, connected-computer, and refresh
+  await page.evaluate(()=>{
+    document.documentElement.classList.add('bridge-mobile','bridge-authenticated');
+    const c=document.getElementById('connected-computer'),cn=document.getElementById('computer-name');
+    if(c&&cn){cn.textContent='Chorus';c.setAttribute('role','button');}
+  });
+  await expect(page.locator('#connected-computer')).toBeVisible();
+  const headerRects=await page.evaluate(()=>({
+    h2:document.querySelector('#sidebar .list-heading h2').getBoundingClientRect(),
+    comp:document.getElementById('connected-computer').getBoundingClientRect(),
+    refresh:document.getElementById('refresh').getBoundingClientRect(),
+  }));
+  expect(headerRects.h2.right).toBeLessThanOrEqual(headerRects.comp.left+1);
+  expect(headerRects.comp.right).toBeLessThanOrEqual(headerRects.refresh.left+1);
+
+  // 4. Turning off floating pill dock lowers FAB and keeps switch bar hidden cleanly
+  await page.evaluate(()=>document.documentElement.classList.remove('bridge-mobile','bridge-authenticated'));
+  await page.locator('.list-heading .list-more:visible').first().click();
+  await page.locator('.list-more-menu [data-menu-action="toggle-switch-dock"]').click();
+  await expect(page.locator('.client-switch-dock')).toBeHidden();
+  await page.waitForTimeout(250);
+  const droppedBottom=await page.locator('#new-chat').evaluate(el=>el.getBoundingClientRect().bottom);
+  expect(droppedBottom).toBeGreaterThan(toolbarRects.fab.bottom+30);
+
+  // 5. Re-enable from Settings -> Connections & Data
+  await page.evaluate(()=>BridgeSettingsDialog.open('system'));
+  const dockBox=page.locator('#appearance-mobile-switch');
+  await expect(dockBox).not.toBeChecked();
+  await dockBox.check();
+  await expect(page.locator('.client-switch-dock')).toBeVisible();
+  await page.locator('#appearance-dialog [data-close="appearance-dialog"]').first().click();
 });

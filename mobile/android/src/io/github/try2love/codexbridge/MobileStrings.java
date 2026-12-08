@@ -8,7 +8,7 @@ final class MobileStrings {
   values.put("更多选项","More options");
   values.put("首页显示","Home screen");values.put("隐藏未配对设备","Hide unpaired devices");values.put("仅影响本机首页的电脑列表","Applies to the computer list on this phone");
   values.put("云电脑","Cloud computers");
-  values.put("正在读取云电脑…","Loading cloud computers…");values.put("正在刷新","Refreshing");values.put("状态未知","Status unknown");
+  values.put("正在读取云电脑…","Loading cloud computers…");values.put("正在刷新","Refreshing");values.put("正在刷新…","Refreshing…");values.put("状态未知","Status unknown");
   values.put("已配对 · 连接已关闭","Paired · Connection disabled");values.put("配对已撤销","Pairing revoked");
   values.put("暂无已配对的云电脑","No paired cloud computers");values.put("暂无云电脑","No cloud computers");
   values.put("这台电脑当前离线，请上线后配对","This computer is offline. Bring it online to pair.");values.put("电脑状态未知，请刷新状态","Computer status is unknown. Refresh to check.");

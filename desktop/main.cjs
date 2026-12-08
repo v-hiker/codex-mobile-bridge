@@ -232,8 +232,11 @@ async function installUpdate(candidate){
   snapshotWorker.close();managementWorker.close();
   const target=updateTarget();
   const token=randomUUID();
-  const prepared=await worker('update-prepare',{archive:candidate.archive,sha256:candidate.asset.sha256,version:candidate.version,
-    platform:process.platform,arch:process.arch,target,parentPid:process.pid,token,transition:candidate.transition});
+  const preparePayload=candidate.stagedDir?{stagedDir:candidate.stagedDir,deltaManifest:candidate.deltaManifest,deltaSha256:candidate.deltaSha256,sha256:candidate.asset.sha256,version:candidate.version,
+    platform:process.platform,arch:process.arch,target,parentPid:process.pid,token,transition:candidate.transition}:
+    {archive:candidate.archive,sha256:candidate.asset.sha256,version:candidate.version,
+    platform:process.platform,arch:process.arch,target,parentPid:process.pid,token,transition:candidate.transition};
+  const prepared=await worker('update-prepare',preparePayload);
   // Preserve selected data location even when an old local bundle carried it inside Resources.
   saveDataDir(dataDir);
   const log=fs.openSync(path.join(dataDir,'desktop-update.log'),'a',0o600);
@@ -282,7 +285,7 @@ function setupUpdater(){
     fetch:cloudflared.electronFetch(net,allowedMirrorUrl),directory:updateDirectory,
     catalogueFetch:cloudflared.electronFetch(net,allowedCatalogueUrl),
     skipFile:path.join(app.getPath('userData'),'skipped-update.json'),format:process.platform==='linux'?(process.env.APPIMAGE?'AppImage':'deb'):winProtected?'exe':'zip',
-    installDirProtected:winProtected,supported,installSupported,onChange:()=>desktopEvents.publish('update'),
+    installDirProtected:winProtected,installTarget:updateTarget(),supported,installSupported,onChange:()=>desktopEvents.publish('update'),
     preflight:process.platform==='win32'?async()=>{
       const target=updateTarget();
       if(!windowsInstallTargetWritable(target))throw Error('当前安装目录需要管理员权限，无法应用内直接替换。请使用 .exe 安装包完成升级（会弹出管理员确认并自动覆盖原目录）。');
@@ -680,6 +683,14 @@ function register(){
     const localTarget=localPort&&Number(localPort[1])<=65535;
     if(!snapshot.urls.includes(target)&&!localTarget)throw Error('地址不可用');
     clipboard.writeText(target);
+  });
+  ipcMain.handle('bridge:copy-logs',async event=>{
+    authorize(event);
+    const result=await worker('logs');
+    const text=typeof result?.text==='string'?result.text:'';
+    if(!text)throw Error('暂无运行日志');
+    clipboard.writeText(text);
+    return {copied:true};
   });
 }
 async function acknowledgeUpdate(){

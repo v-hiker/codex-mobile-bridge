@@ -1,5 +1,5 @@
 .timeline-row.activity{margin:0 0 12px}
-.activity{margin:0}.activity summary{padding:2px 0}
+.activity{margin:0}.activity>summary{padding:5px 10px;margin:0 -10px;border-radius:9px;transition:background-color .14s ease,color .14s ease}@media(hover:hover) and (pointer:fine){.activity>summary:hover{background:color-mix(in srgb,var(--text) 4.5%,transparent);color:var(--text)}}
 .notice{margin:10px max(24px,calc((100% - 760px)/2)) 2px;padding:10px 14px;border:1px solid var(--warning-line);border-radius:14px;background:var(--warning-bg);color:var(--warning-text);box-shadow:var(--shadow-xs);gap:10px 14px}
 .notice .plain{color:inherit}
 .notice .recovery-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
@@ -12,7 +12,7 @@
 .timeline{padding:20px max(24px,calc((100% - 760px)/2))}
 .message{font-size:var(--message-size);line-height:var(--message-leading);margin:var(--message-gap) 0}
 .timeline-row{margin-bottom:var(--message-gap)}
-.message.user{width:fit-content;max-width:min(86%,640px);margin-left:auto;background:var(--user);border:1px solid color-mix(in srgb,var(--line) 85%,transparent);padding:11px 16px;border-radius:18px 18px 5px 18px;box-shadow:var(--shadow-xs)}
+.message.user{width:fit-content;max-width:min(86%,640px);margin-left:auto;background:var(--user);border:1px solid color-mix(in srgb,var(--accent) 13%,var(--line));padding:11px 16px;border-radius:18px 18px 6px 18px;box-shadow:var(--shadow-xs)}
 .message.user .who{display:none}
 .message .who{font-size:11px;font-weight:600;letter-spacing:.04em;margin-bottom:8px;color:var(--muted);font-variant-numeric:tabular-nums}
 .message.assistant{padding:0;color:var(--text)}
@@ -103,17 +103,75 @@ dialog>.toast{top:14px}
 .activity>summary .chat-activity-stats{margin-inline-start:.45em;white-space:nowrap;font-size:.9em}
 .chat-turn-completion{display:inline-flex;align-items:center;gap:6px;color:var(--muted);font:inherit;font-size:12px;line-height:1.5;font-variant-numeric:tabular-nums;margin:8px 0 18px;padding:4px 11px;border:1px solid var(--line);border-radius:999px;background:var(--surface);text-align:left;cursor:pointer;transition:border-color .14s ease,color .14s ease,background-color .14s ease}.chat-turn-completion:disabled{opacity:1;cursor:default}.chat-turn-completion:focus-visible{outline:1px solid var(--muted);outline-offset:2px}@media(hover:hover) and (pointer:fine){.chat-turn-completion:not(:disabled):hover{border-color:var(--line-strong);color:var(--text)}}.chat-process-collapsed{display:none!important}
 .welcome-actions{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:10px}
-.welcome-primary,.welcome-secondary{display:inline-flex;align-items:center;justify-content:center;gap:7px;height:36px;padding:0 14px;border-radius:10px;font-size:13px;font-weight:550;cursor:pointer;transition:background-color .14s ease,border-color .14s ease,color .14s ease,transform .1s ease}
-.welcome-primary{border:1px solid color-mix(in srgb,var(--accent) 26%,transparent);background:var(--soft);color:var(--green)}
-.welcome-primary:hover{background:color-mix(in srgb,var(--accent) 16%,transparent);border-color:color-mix(in srgb,var(--accent) 42%,transparent)}
+.welcome-primary,.welcome-secondary{display:inline-flex;align-items:center;justify-content:center;gap:7px;height:40px;padding:0 18px;border-radius:11px;font-size:13px;font-weight:550;cursor:pointer;transition:background-color .14s ease,border-color .14s ease,color .14s ease,box-shadow .14s ease,transform .1s ease}
+.welcome-primary{border:0;background:var(--accent);color:var(--accent-ink);box-shadow:var(--shadow-sm)}
+.welcome-primary:hover{filter:brightness(1.06);box-shadow:var(--shadow-md)}
 .welcome-secondary{border:1px solid var(--line);background:var(--raised);color:var(--text);box-shadow:var(--shadow-xs)}
-.welcome-secondary:hover{background:var(--surface);border-color:var(--line-strong)}
+.welcome-secondary:hover{background:var(--raised);border-color:var(--line-strong);box-shadow:var(--shadow-sm)}
 .welcome-primary:active,.welcome-secondary:active{transform:scale(.97)}
 .welcome-primary svg,.welcome-secondary svg{width:14px;height:14px;flex:none}
-.welcome-kbd{display:inline-flex;align-items:center;margin-left:2px;padding:1px 6px;border:1px solid var(--line);border-radius:6px;background:var(--surface);color:var(--muted);font:500 11px/1.35 ui-monospace,SFMono-Regular,Menlo,monospace}
-@media(max-width:720px){.welcome-kbd{display:none}}
+.welcome-kbd{display:inline-flex;align-items:center;margin-left:3px;padding:1px 6px;border:1px solid var(--line);border-radius:6px;background:var(--surface);color:var(--muted);font:500 11px/1.35 ui-monospace,SFMono-Regular,Menlo,monospace}
+.welcome-recent{width:min(100%,560px);margin-top:28px;text-align:left}
+.welcome-recent-head{display:flex;align-items:center;justify-content:space-between;margin:0 4px 10px;font-size:11.5px;font-weight:600;letter-spacing:.03em;color:var(--muted)}
+.welcome-recent-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.welcome-recent-item{display:flex;flex-direction:column;align-items:stretch;gap:6px;min-width:0;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:var(--raised);color:var(--text);text-align:left;box-shadow:var(--shadow-xs);cursor:pointer;transition:border-color .14s ease,box-shadow .14s ease,transform .12s ease,background-color .14s ease}
+.welcome-recent-item:hover{border-color:color-mix(in srgb,var(--accent) 32%,var(--line-strong));box-shadow:var(--shadow-sm);transform:translateY(-1px)}
+.welcome-recent-item:active{transform:scale(.99)}
+.welcome-recent-title{display:flex;align-items:center;gap:6px;min-width:0;font-size:13px;font-weight:550;line-height:1.35;color:var(--text)}
+.welcome-recent-title>span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.welcome-recent-dot{width:7px;height:7px;border-radius:50%;flex:none;background:#16a34a}
+.welcome-recent-dot.completed{background:#3b82f6}
+.welcome-recent-dot.ended,.welcome-recent-dot.awaiting{background:#d97706}
+.welcome-recent-dot.unknown{background:#94a3b8}
+.welcome-recent-meta{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0;font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}
+.welcome-recent-meta>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.welcome-recent-meta>time{flex:none}
+.welcome-hints{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:8px 18px;margin-top:24px;font-size:11.5px;color:var(--muted)}
+.welcome-hint{display:inline-flex;align-items:center;gap:6px}
+.welcome-hint kbd{padding:1px 6px;border:1px solid var(--line);border-radius:5px;background:var(--raised);color:var(--muted);font:500 10.5px/1.35 ui-monospace,SFMono-Regular,Menlo,monospace;box-shadow:var(--shadow-xs)}
+@media(max-width:720px){.welcome-kbd,.welcome-recent,.welcome-hints{display:none}}
 .chat-turn-outcome:not(.message){color:var(--muted);font-size:12px;line-height:1.6;margin:4px 0 18px}
 .chat-turn-locator{position:sticky;inset-block-start:0;z-index:1;background:var(--page)}
 .chat-turn-locator+.timeline-row,.chat-turn-locator+.chat-process-page[hidden]+.timeline-row{scroll-margin-block-start:36px}
 .chat-process-page{display:block;margin:4px 0}
 .chat-process-page[hidden]{display:none}
+
+/* Tabbed responsive settings dialog for Windows desktop & mobile */
+#appearance-dialog.settings-tabbed[open]{display:flex;flex-direction:column;width:min(92vw,664px);height:min(82dvh,560px);max-height:88dvh;padding:0;overflow:hidden}
+#appearance-dialog.settings-tabbed .settings-head{flex:none;margin:0;padding:14px 20px;border-bottom:1px solid var(--line);background:var(--page)}
+#appearance-dialog.settings-tabbed .settings-shell{flex:1;min-height:0;display:grid;grid-template-columns:168px minmax(0,1fr);overflow:hidden}
+#appearance-dialog.settings-tabbed .settings-nav{display:flex;flex-direction:column;gap:3px;min-width:0;padding:12px 9px;border-right:1px solid var(--line);background:var(--surface);overflow-y:auto}
+#appearance-dialog.settings-tabbed .settings-tab{display:flex;align-items:center;gap:8px;width:100%;min-height:36px;padding:0 10px;border:0;border-radius:9px;background:transparent;color:var(--muted);font:inherit;font-size:13px;font-weight:500;text-align:left;cursor:pointer;transition:background-color .12s ease,color .12s ease,box-shadow .12s ease}
+#appearance-dialog.settings-tabbed .settings-tab svg{width:15px;height:15px;flex:none;opacity:.78}
+#appearance-dialog.settings-tabbed .settings-tab:hover{color:var(--text);background:color-mix(in srgb,var(--text) 4.5%,transparent)}
+#appearance-dialog.settings-tabbed .settings-tab:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+#appearance-dialog.settings-tabbed .settings-tab[aria-selected="true"]{background:var(--raised);color:var(--text);font-weight:600;box-shadow:var(--shadow-xs)}
+#appearance-dialog.settings-tabbed .settings-tab[aria-selected="true"] svg{color:var(--accent);opacity:1}
+#appearance-dialog.settings-tabbed .settings-body{min-width:0;overflow-y:auto;overscroll-behavior:contain;padding:18px 22px 24px}
+#appearance-dialog.settings-tabbed .settings-pane[hidden]{display:none!important}
+#appearance-dialog.settings-tabbed .settings-pane>.appearance-section:first-child{margin-top:0;padding-top:0;border-top:0}
+#appearance-dialog.settings-tabbed .appearance-section>legend{float:none;display:block;width:auto;margin-bottom:10px}
+#appearance-dialog.settings-tabbed .settings-pane .settings-action-row{clear:both;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:4px 0 6px}
+#appearance-dialog.settings-tabbed .settings-pane .settings-action-row button{min-height:40px;padding:8px 12px;border-radius:10px;font-size:12.5px;font-weight:500;background:var(--surface);transition:background-color .12s ease,border-color .12s ease}
+#appearance-dialog.settings-tabbed .settings-pane .settings-action-row button:hover:not(:disabled){background:var(--raised);border-color:var(--line-strong)}
+#appearance-dialog.settings-tabbed .settings-pane .appearance-actions{clear:both;justify-content:flex-start;flex-wrap:wrap;margin-top:4px}
+#appearance-dialog.settings-tabbed .settings-inline-link{clear:both;margin-top:10px;padding:7px 12px;border:1px solid var(--line);border-radius:9px;background:var(--surface);color:var(--green);font-size:12.5px;font-weight:500}
+#appearance-dialog.settings-tabbed .settings-inline-link:hover{background:var(--soft);border-color:color-mix(in srgb,var(--accent) 28%,transparent)}
+#appearance-dialog.settings-tabbed .settings-fine-tuning{margin-top:10px;padding-top:8px;border-top:1px dashed var(--line)}
+#appearance-dialog.settings-tabbed .settings-footer-suboptions[hidden]{display:none!important}
+#appearance-dialog.settings-tabbed .settings-footer-suboptions .appearance-section{margin-top:8px;padding-top:10px}
+#appearance-dialog.settings-tabbed .settings-foot{flex:none;padding:12px 20px max(12px,env(safe-area-inset-bottom));border-top:1px solid var(--line);background:var(--page)}
+#appearance-dialog.settings-tabbed .settings-foot>.appearance-actions{margin-top:0}
+@media(hover:hover) and (pointer:fine){#appearance-dialog.settings-tabbed .settings-touch-only{display:none!important}}
+@media(max-width:639px){
+  #appearance-dialog.settings-tabbed[open]{width:100vw;max-width:100vw;height:min(92dvh,100%);max-height:92dvh;margin:auto 0 0;border-radius:20px 20px 0 0;border-left:0;border-right:0;border-bottom:0}
+  #appearance-dialog.settings-tabbed .settings-head{padding:14px 16px}
+  #appearance-dialog.settings-tabbed .settings-shell{grid-template-columns:1fr;grid-template-rows:auto minmax(0,1fr)}
+  #appearance-dialog.settings-tabbed .settings-nav{flex-direction:row;overflow-x:auto;scrollbar-width:none;border-right:0;border-bottom:1px solid var(--line);padding:8px 10px;gap:4px}
+  #appearance-dialog.settings-tabbed .settings-nav::-webkit-scrollbar{display:none}
+  #appearance-dialog.settings-tabbed .settings-tab{flex:none;width:auto;min-height:36px;padding:0 9px;gap:5px;font-size:12px;white-space:nowrap}
+  #appearance-dialog.settings-tabbed .settings-tab svg{width:13.5px;height:13.5px}
+  #appearance-dialog.settings-tabbed .settings-body{padding:14px 16px 22px;-webkit-overflow-scrolling:touch}
+  #appearance-dialog.settings-tabbed .settings-pane .settings-action-row button{min-height:44px;font-size:13px}
+  #appearance-dialog.settings-tabbed .settings-foot{padding:12px 16px max(14px,env(safe-area-inset-bottom))}
+}

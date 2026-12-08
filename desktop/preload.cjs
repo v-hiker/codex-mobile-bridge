@@ -44,6 +44,7 @@ contextBridge.exposeInMainWorld('bridgeDesktop',{
   start:()=>ipcRenderer.invoke('bridge:start'),
   stop:()=>ipcRenderer.invoke('bridge:stop'),
   logs:()=>ipcRenderer.invoke('bridge:logs'),
+  copyLogs:()=>ipcRenderer.invoke('bridge:copy-logs'),
   testNotification:value=>ipcRenderer.invoke('bridge:test-notification',value),
   exportDeployment:value=>ipcRenderer.invoke('bridge:export-deployment',value),
   copyDeployment:value=>ipcRenderer.invoke('bridge:copy-deployment',value),

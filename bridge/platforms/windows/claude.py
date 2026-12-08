@@ -20,9 +20,18 @@ def main_pids(app):
                             creationflags=subprocess.CREATE_NO_WINDOW, check=True)
     rows = json.loads(result.stdout or '[]')
     if isinstance(rows, dict): rows = [rows]
-    return [int(row['ProcessId']) for row in rows
-            if str(Path(row['ExecutablePath']).resolve()).casefold() == str(app.executable).casefold()
-            and not re.search(r'(?:^|\s)--type(?:=|\s)', row.get('CommandLine') or '')]
+    expected = str(app.executable).casefold()
+    matched = []
+    for row in rows:
+        if re.search(r'(?:^|\s)--type(?:=|\s)', row.get('CommandLine') or ''):
+            continue
+        try:
+            resolved = str(Path(row['ExecutablePath']).resolve()).casefold()
+        except (KeyError, TypeError, ValueError, OSError):
+            continue
+        if resolved == expected:
+            matched.append(int(row['ProcessId']))
+    return matched
 
 
 def close_main_window(pid):

@@ -96,7 +96,13 @@ def install(root, value, helper, command, *, register_environment=True):
         relative = None  # The native App also uses its downloaded CLI cache.
     record = {**value, 'command': list(command), 'dispatcher': str(launcher),
               'cliRelative': relative, 'applicationUserModelId': application_user_model_id(application)}
-    local_service.write_record(root/'ordinary-launch.json', record)
+    target = root/'ordinary-launch.json'
+    try:
+        existing = local_service.read_record(target) if target.exists() else None
+    except (OSError, ValueError):
+        existing = None
+    if existing != record:
+        local_service.write_record(target, record)
     if register_environment:
         set_environment(launcher)
     return str(launcher)

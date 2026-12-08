@@ -24,7 +24,7 @@ test('desktop module markup has translations, including dynamically inserted con
   for(const m of fs.readFileSync(__dirname+'/../'+file,'utf8').matchAll(/data-i18n(?:-[a-z-]+)?="([^"]+)"/g))assert.ok(Object.hasOwn(i18n.dictionary,m[1]),file+': '+m[1]);
 });
 test('added EN dictionary entries translate cleanly and duplicate 全部会话 key is removed',()=>{
- const source=fs.readFileSync(__dirname+'/../web/shared/i18n.js','utf8');
+ const source=fs.readFileSync(__dirname+'/../web/shared/i18n-en.js','utf8');
  assert.equal((source.match(/"全部会话"\s*:/g)||[]).length,1);
  i18n.setLanguage('en');
  try{

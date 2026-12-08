@@ -68,3 +68,45 @@ test('project headers distinguish SSH and WSL without inventing a connection sta
     assert.equal(summary.connected,undefined);
   }
 });
+
+test('BridgeProjectOrder compares groups by recent, name and manual order while keeping unassigned last',()=>{
+  const store=new Map();
+  const context=vm.createContext({
+    localStorage:{getItem:k=>store.get(k)??null,setItem:(k,v)=>store.set(k,v)},
+    window:{dispatchEvent(){}},
+    CustomEvent:class{constructor(type,opt){this.type=type;Object.assign(this,opt);}},
+  });
+  vm.runInContext(fs.readFileSync('web/features/clients/client-navigation.js','utf8'),context);
+  const order=context.window.BridgeProjectOrder;
+  const groups=[
+    {key:'unassigned',name:'未归类',recency:999,unassigned:true},
+    {key:'b',name:'Beta',recency:20,unassigned:false},
+    {key:'a',name:'alpha',recency:10,unassigned:false},
+  ];
+  assert.deepEqual([...groups].sort((x,y)=>order.compareGroups('codex','recent',x,y)).map(g=>g.key),['b','a','unassigned']);
+  assert.deepEqual([...groups].sort((x,y)=>order.compareGroups('codex','name',x,y)).map(g=>g.key),['a','b','unassigned']);
+  order.move('codex',['b','a'],'a',-1);
+  assert.deepEqual([...order.get('codex')],['a','b']);
+  assert.deepEqual([...groups].sort((x,y)=>order.compareGroups('codex','manual',x,y)).map(g=>g.key),['a','b','unassigned']);
+  order.moveBefore('codex',['a','b','c'],'c','b',false);
+  assert.deepEqual([...order.get('codex')],['a','c','b']);
+});
+
+test('BridgeAddedProjects normalizes Windows/POSIX paths, deduplicates live projects and removes entries',()=>{
+  const store=new Map();
+  const context=vm.createContext({
+    localStorage:{getItem:k=>store.get(k)??null,setItem:(k,v)=>store.set(k,v)},
+    window:{dispatchEvent(){}},
+    CustomEvent:class{constructor(type,opt){this.type=type;Object.assign(this,opt);}},
+  });
+  vm.runInContext(fs.readFileSync('web/features/clients/client-navigation.js','utf8'),context);
+  const added=context.window.BridgeAddedProjects;
+  added.add('codex',{projectKey:'local|dir:1',host:'local',cwd:'E:\\Working\\Repo\\',projectName:'Repo'});
+  added.add('codex',{projectKey:'local|dir:2',host:'local',cwd:'e:/working/repo',projectName:'Repo Renamed'});
+  assert.equal(added.list('codex').length,1);
+  assert.equal(added.list('codex')[0].projectName,'Repo Renamed');
+  assert.equal(added.filterUnmatched('codex',[{host:'local',cwd:'e:\\working\\repo\\'}]).length,0);
+  assert.equal(added.filterUnmatched('codex',[{host:'local',cwd:'e:\\other'}]).length,1);
+  added.remove('codex','local|dir:2');
+  assert.equal(added.list('codex').length,0);
+});

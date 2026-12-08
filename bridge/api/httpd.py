@@ -22,7 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from bridge.features.workspace.uploads import MAX_FILE
 from bridge.features.workspace.workspace import MAX_TRANSFER, UPLOAD_CHUNK, Workspace
-from bridge.features.workspace.preferences import transfer_settings
+from bridge.features.workspace.preferences import display_preferences, transfer_settings
 from bridge.features.workspace.files import workspace_relative_path, media_type
 from bridge.features.notifications.channels import settings as notification_settings, save_settings as save_notification_settings, save_webhook_endpoint, webhook_config, publish, publish_bark, publish_pushplus, publish_webhook, visible_webhook, WebhookDeliveryError, resolved_webhook_provider
 from socketserver import TCPServer
@@ -609,6 +609,7 @@ class Handler(BaseHTTPRequestHandler):
                                          **({'updateTopics': sorted(update_api.KINDS)} if session else {}),
                                          **({'enabledClients': self.server.desktop_sessions.navigation_clients() if self.server.desktop_sessions else ['codex']} if session else {}),
                                          **({'listCacheIdentity': hashlib.sha256((self.server.instance_id + '\0' + session['csrf']).encode()).hexdigest()} if session else {}),
+                                         **({'displayPreferences': display_preferences(self.server.transfer_directory)} if session else {}),
                                          **({"computer": {"name": socket.gethostname(), "platform": platform.system()}} if session else {}),
                                          **({'mobileRoutes': discovery.mobile_routes(self.token())} if session and discovery and self.server.auth.mobile_client(self.headers.get('User-Agent', '')) else {}),
                                          **({'connection': discovery.descriptor(self.token())} if session and discovery else {}),
@@ -774,6 +775,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.output(200, result)
             if path == '/api/file-transfer':
                 return self.output(200, transfer_settings(self.server.transfer_directory, self.read_json() if write else None))
+            if path == '/api/display-preferences':
+                return self.output(200, display_preferences(self.server.transfer_directory, self.read_json() if write else None))
             if path == '/api/network-adaptation':
                 if query:
                     raise ValueError('网络变化自动恢复请求无效')

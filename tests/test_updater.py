@@ -137,6 +137,42 @@ class PreparePreflightTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, '需要管理员权限'):
                         updater.prepare(data, {'target': str(target), 'archive': str(archive), 'sha256': digest})
 
+    def test_windows_prepare_preserves_inno_setup_uninstaller_files(self):
+        root = Path(__file__).resolve().parents[1] / '.tmp'
+        root.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=root) as directory:
+            base = Path(directory).resolve()
+            target, data, archive = base / 'app', base / 'data', base / 'update.zip'
+            target.mkdir(); data.mkdir()
+            with patch.object(updater.sys, 'platform', 'win32'):
+                old_app, old_worker, _ = updater.locations(target)
+                old_worker.parent.mkdir(parents=True)
+                old_app.touch(); old_worker.touch()
+                (target / 'unins000.exe').write_bytes(b'inno-unins-exe')
+                (target / 'unins000.dat').write_bytes(b'inno-unins-dat')
+                (target / 'unins000.msg').write_bytes(b'inno-unins-msg')
+                with zipfile.ZipFile(archive, 'w') as zf:
+                    zf.writestr('Codex Mobile Bridge.exe', 'new-app')
+                    zf.writestr('resources/gateway/codex-mobile-gateway.exe', 'new-worker')
+                    zf.writestr('resources/update-version.json', json.dumps({
+                        'version': '2.2.4', 'platform': 'win32', 'arch': 'x64', 'dataFormat': updater.DATA_FORMAT,
+                    }))
+                digest = __import__('hashlib').sha256(archive.read_bytes()).hexdigest()
+                with patch.object(updater, 'preflight'), \
+                     patch.object(updater, 'validate_transition', return_value=None), \
+                     patch.object(updater.subprocess, 'run'), \
+                     patch('bridge.app.desktop.Desktop.status', return_value={'running': False, 'portOccupied': False, 'instanceId': None}):
+                    prepared = updater.prepare(data, {
+                        'target': str(target), 'archive': str(archive), 'sha256': digest,
+                        'version': '2.2.4', 'platform': 'win32', 'arch': 'x64',
+                        'parentPid': os.getpid(), 'token': 'tok-1',
+                    })
+                plan = json.loads(Path(prepared['plan']).read_text(encoding='utf-8'))
+                staged = Path(plan['staged'])
+                self.assertEqual((staged / 'unins000.exe').read_bytes(), b'inno-unins-exe')
+                self.assertEqual((staged / 'unins000.dat').read_bytes(), b'inno-unins-dat')
+                self.assertEqual((staged / 'unins000.msg').read_bytes(), b'inno-unins-msg')
+
 
 class TransactionTests(unittest.TestCase):
     def setUp(self):
@@ -496,6 +532,142 @@ class RegistryVersionTests(unittest.TestCase):
             deny_hklm = True
             updater.registry_version(target, '2.2.4')
             self.assertEqual(stores[('HKCU', 'sub-user')]['DisplayVersion'], '2.2.4')
+
+    def test_registry_version_updates_inno_setup_entry(self):
+        import sys
+        import types
+        target = Path(r'D:\Programs\Codex Mobile Bridge')
+        uninstall_str = f'"{target / "unins000.exe"}"'
+        stores = {
+            ('HKCU', '{36883bea-4af2-555e-ace9-54ede116018b}_is1'): {
+                'UninstallString': uninstall_str,
+                'DisplayName': updater.APP,
+                'DisplayVersion': '2.2.3-preview.2',
+            },
+        }
+        fake_winreg = types.SimpleNamespace(
+            HKEY_CURRENT_USER='HKCU',
+            HKEY_LOCAL_MACHINE='HKLM',
+            KEY_READ=1,
+            KEY_SET_VALUE=2,
+            REG_SZ=1,
+        )
+
+        class FakeKey:
+            def __init__(self, hive, sub=None):
+                self.hive = hive
+                self.sub = sub
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+
+        def open_key(root_or_hive, subkey, reserved=0, access=0):
+            if isinstance(root_or_hive, FakeKey):
+                return FakeKey(root_or_hive.hive, subkey)
+            if root_or_hive == 'HKLM':
+                raise PermissionError('Access is denied')
+            return FakeKey(root_or_hive)
+
+        fake_winreg.OpenKey = open_key
+        fake_winreg.QueryInfoKey = lambda key: (sum(1 for h, _ in stores if h == key.hive),)
+        fake_winreg.EnumKey = lambda key, idx: [s for h, s in stores if h == key.hive][idx]
+        fake_winreg.QueryValueEx = lambda key, name: (stores[(key.hive, key.sub)][name], 1)
+        fake_winreg.SetValueEx = lambda key, name, r, t, val: stores[(key.hive, key.sub)].__setitem__(name, val)
+
+        with patch.dict(sys.modules, {'winreg': fake_winreg}), patch.object(updater.os, 'name', 'nt'):
+            updater.registry_version(target, '2.2.4')
+            self.assertEqual(stores[('HKCU', '{36883bea-4af2-555e-ace9-54ede116018b}_is1')]['DisplayVersion'], '2.2.4')
+            self.assertEqual(stores[('HKCU', '{36883bea-4af2-555e-ace9-54ede116018b}_is1')]['DisplayName'], updater.APP)
+
+
+class DeltaStagingTests(unittest.TestCase):
+    def _write_delta_bundle(self, root_dir, files_dict, archive_sha='a' * 64):
+        import gzip
+        import hashlib
+        entries = []
+        staged = root_dir / 'staged'
+        staged.mkdir(parents=True, exist_ok=True)
+        for rel, content in files_dict.items():
+            full = staged / rel
+            full.parent.mkdir(parents=True, exist_ok=True)
+            full.write_bytes(content)
+            entries.append({
+                'path': rel,
+                'kind': 'file',
+                'size': len(content),
+                'sha256': hashlib.sha256(content).hexdigest(),
+                'offset': 0,
+                'compSize': len(content),
+                'method': 0,
+                'mode': 0o644,
+            })
+        manifest = {
+            'schema': 1,
+            'archiveName': 'test.zip',
+            'archiveSize': 1234,
+            'archiveSha256': archive_sha,
+            'entries': entries,
+        }
+        gz_bytes = gzip.compress(json.dumps(manifest).encode('utf-8'))
+        manifest_path = root_dir / 'test.delta.json.gz'
+        manifest_path.write_bytes(gz_bytes)
+        delta_sha = hashlib.sha256(gz_bytes).hexdigest()
+        return staged, manifest_path, delta_sha, archive_sha
+
+    def test_extract_delta_staged_verifies_and_copies_valid_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            staged, mpath, dsha, asha = self._write_delta_bundle(root, {
+                'Codex Mobile Bridge.exe': b'exe-bytes',
+                'resources/update-version.json': b'{"version":"2.2.4"}',
+            })
+            dest = root / 'dest'
+            dest.mkdir()
+            updater.extract_delta_staged(mpath, dsha, asha, staged, dest)
+            self.assertEqual((dest / 'Codex Mobile Bridge.exe').read_bytes(), b'exe-bytes')
+            self.assertEqual((dest / 'resources/update-version.json').read_bytes(), b'{"version":"2.2.4"}')
+
+    def test_extract_delta_staged_rejects_tampered_file_and_manifest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            staged, mpath, dsha, asha = self._write_delta_bundle(root, {
+                'a.bin': b'hello',
+            })
+            dest1 = root / 'dest1'
+            dest1.mkdir()
+            with self.assertRaises(ValueError):
+                updater.extract_delta_staged(mpath, '0' * 64, asha, staged, dest1)
+            (staged / 'a.bin').write_bytes(b'tampr')
+            dest2 = root / 'dest2'
+            dest2.mkdir()
+            with self.assertRaises(ValueError):
+                updater.extract_delta_staged(mpath, dsha, asha, staged, dest2)
+
+    def test_extract_delta_staged_rejects_smuggled_extra_file_and_traversal(self):
+        import gzip
+        import hashlib
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            staged, mpath, dsha, asha = self._write_delta_bundle(root, {'ok.txt': b'ok'})
+            (staged / 'extra.dll').write_bytes(b'evil')
+            dest1 = root / 'dest1'
+            dest1.mkdir()
+            with self.assertRaises(ValueError):
+                updater.extract_delta_staged(mpath, dsha, asha, staged, dest1)
+            (staged / 'extra.dll').unlink()
+
+            bad_manifest = gzip.compress(json.dumps({
+                'schema': 1,
+                'archiveSha256': asha,
+                'entries': [{'path': '../escape.txt', 'kind': 'file', 'size': 2, 'sha256': hashlib.sha256(b'ok').hexdigest()}],
+            }).encode('utf-8'))
+            bad_path = root / 'bad.delta.json.gz'
+            bad_path.write_bytes(bad_manifest)
+            dest2 = root / 'dest2'
+            dest2.mkdir()
+            with self.assertRaises(ValueError):
+                updater.extract_delta_staged(bad_path, hashlib.sha256(bad_manifest).hexdigest(), asha, staged, dest2)
 
 
 if __name__ == '__main__':

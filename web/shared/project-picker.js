@@ -8,7 +8,7 @@ window.BridgeProjectPicker=(()=>{
     node('up').disabled=busy||!data?.parent;
     node('select').disabled=busy||!data;
   }
-  async function navigate(path=null,name=null){
+  async function navigate(path=null,name=null,allowFallback=false){
     if(busy||!selection)return;
     if(selection.isCurrent?.()===false){node('').close();return;}
     const ticket=generation,active=selection;busy=true;controls();node('error').textContent='';
@@ -24,13 +24,16 @@ window.BridgeProjectPicker=(()=>{
       }
       if(!value.directories?.length){const empty=document.createElement('p');empty.className='muted folder-picker-empty';empty.textContent=t('此目录没有子文件夹');node('list').append(empty);}
       if(name){node('name').value='';node('new-folder').open=false;}
-    }catch(error){if(ticket===generation)node('error').textContent=t(error.message);}
+    }catch(error){
+      if(ticket===generation&&allowFallback&&path!==null&&!data&&!name){busy=false;return navigate(null,null,false);}
+      if(ticket===generation)node('error').textContent=t(error.message);
+    }
     finally{if(ticket===generation){busy=false;controls();}}
   }
   function choose(options){
     if(busy)return;
     selection=options;data=null;generation++;node('name').value='';node('hidden').checked=false;node('new-folder').open=false;node('list').replaceChildren();node('location').textContent=t('正在读取目录…');node('environment').textContent=options.environment||'';node('error').textContent='';
-    node('').showModal();return navigate(options.path||null);
+    node('').showModal();return navigate(options.path||null,null,Boolean(options.path));
   }
   function initialize(){
     if(!node(''))return;

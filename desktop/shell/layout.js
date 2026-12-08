@@ -13,7 +13,19 @@
   const native=$('desktop-connections');for(const [index,article] of [...native.querySelectorAll(':scope > article')].entries())article.dataset.clientConfig=index===0?'deepseek':'claude';
   $('harness-panel').dataset.clientConfig='deepseek';
   // Secondary access mode and advanced paths remain available inside the selected client.
-  function compact(article,label){const details=document.createElement('details');details.className='module-setting';const heading=article.querySelector('h2,h3,summary');const summary=text('summary',label||heading?.dataset.i18n||heading?.textContent||'设置');article.before(details);details.append(summary,article);return details;}
+  function compact(article,label){
+    const details=document.createElement('details');details.className='module-setting';
+    const heading=article.querySelector('h2,h3,summary');
+    const summary=document.createElement('summary');
+    const caption=text('span',label||heading?.dataset.i18n||heading?.textContent||'设置');
+    const scopeNote=article.querySelector(':scope > .panel-scope-note');
+    const badges=scopeNote?[...scopeNote.querySelectorAll('.ui-badge')]:[];
+    if(badges.length){
+      const group=document.createElement('span');group.className='summary-title-group';
+      group.append(caption,...badges);summary.append(group);scopeNote.remove();
+    }else summary.append(caption);
+    article.before(details);details.append(summary,article);return details;
+  }
   compact($('harness-panel').querySelector('article'),'官方 Web');
   const clients=document.createElement('section');clients.dataset.panel='accounts';clients.id='clients-page';clients.hidden=true;
   clients.innerHTML='<div class="section-head"><h2 data-i18n="本机客户端">本机客户端</h2><div class="actions"><button type="button" id="add-client" data-i18n="添加客户端">添加客户端</button><button type="button" id="refresh-clients" data-i18n="重新扫描">重新扫描</button></div></div><p id="client-scan-status" class="client-scan-status" role="status"></p><div id="client-overview"></div><p class="hint" data-i18n="自动发现本机应用并沿用已有登录或 API；安装新应用后可重新扫描。">自动发现本机应用并沿用已有登录或 API；安装新应用后可重新扫描。</p>';
@@ -35,8 +47,12 @@
   const notificationPage=document.querySelector('[data-panel="notifications"]');
   const groups=[['推送通道',['bark-enabled','ntfy-enabled','pushplus-enabled','webhook-enabled','mobile-enabled']],['通知事件',['security-enabled','address-enabled','watches']],['内容与跳转',['click-base']],['帮助与测试',[]]];
   for(const [title,ids] of groups){const group=document.createElement('div');group.className='module-group';group.append(text('h2',title));notificationPage.append(group);for(const id of ids){const setting=$(id)?.closest('.module-setting');if(setting){group.append(setting);if(title==='推送通道'){const status=document.createElement('span');status.className='module-status';status.dataset.notificationStatus=id;setting.querySelector(':scope > summary')?.append(status);}}}if(!ids.length)for(const setting of notificationPage.querySelectorAll(':scope > .module-setting'))group.append(setting);}
-  const maintenance=document.querySelector('[data-panel="advanced"]');const maintenanceTabs=document.createElement('div');maintenanceTabs.className='maintenance-tabs';
-  for(const [key,label] of [['general','常规'],['updates','更新'],['logs','日志与诊断']]){const b=text('button',label);b.type='button';b.onclick=()=>maintenanceTab(key);b.dataset.maintenanceTab=key;maintenanceTabs.append(b);}maintenance.before(maintenanceTabs);
-  function maintenanceTab(key){maintenance.hidden=key!=='general';for(const name of ['updates','logs'])document.querySelector('[data-panel="'+name+'"]').hidden=name!==key;maintenanceTabs.querySelectorAll('button').forEach(b=>b.classList.toggle('active',b.dataset.maintenanceTab===key));}
-  window.GatewayLayout={selectClient,hasClient,clientPage,forgetClient,tab(name,{section='general'}={}){const key=descriptions[name]||'';description.dataset.i18n=key;description.textContent=t(key);description.hidden=!key;back.hidden=name!=='accounts'||!client;maintenanceTabs.hidden=name!=='advanced';if(name==='advanced')maintenanceTab(['updates','logs'].includes(section)?section:'general');}};
+  const maintenance=document.querySelector('[data-panel="advanced"]');const maintenanceTabs=document.createElement('div');maintenanceTabs.className='maintenance-tabs ui-segment';maintenanceTabs.setAttribute?.('role','group');
+  for(const [key,label] of [['general','常规'],['updates','更新'],['logs','日志与诊断']]){const b=text('button',label);b.type='button';b.setAttribute?.('aria-pressed','false');b.onclick=()=>maintenanceTab(key);b.dataset.maintenanceTab=key;maintenanceTabs.append(b);}maintenance.before(maintenanceTabs);
+  function maintenanceTab(key){maintenance.hidden=key!=='general';for(const name of ['updates','logs'])document.querySelector('[data-panel="'+name+'"]').hidden=name!==key;maintenanceTabs.querySelectorAll('button').forEach(b=>{const active=b.dataset.maintenanceTab===key;b.classList.toggle('active',active);b.setAttribute?.('aria-pressed',String(active));});}
+  window.GatewayLayout={selectClient,hasClient,clientPage,forgetClient,tab(name,{section='general'}={}){const key=descriptions[name]||'';description.dataset.i18n=key;description.textContent=t(key);description.hidden=!key;back.hidden=name!=='accounts'||!client;maintenanceTabs.hidden=name!=='advanced';if(name==='advanced')maintenanceTab(['updates','logs'].includes(section)?section:'general');if(typeof window!=='undefined'&&typeof window.scrollTo==='function')window.scrollTo(0,0);}};
+  const mainEl=typeof document!=='undefined'?document.querySelector('body > main'):null;
+  const syncScrollState=()=>{if(mainEl&&typeof window!=='undefined')mainEl.dataset.scrolled=String((window.scrollY||0)>4);};
+  syncScrollState();
+  if(typeof window!=='undefined')window.addEventListener('scroll',syncScrollState,{passive:true});
 })();

@@ -39,5 +39,8 @@ test('shared API editor loads before every account consumer without another Web 
   assert.equal(assets['/api-editor.js'],undefined);
   const desktop=fs.readFileSync(path.join(root,'desktop/index.html'),'utf8'),web=fs.readFileSync(path.join(root,'web/index.html'),'utf8');
   for(const consumer of ['accounts.js','client-accounts.js','cli-access.js'])assert.ok(desktop.indexOf('src="../web/features/accounts/api-editor.js"')<desktop.indexOf('src="../web/features/accounts/'+consumer+'"'));
-  for(const consumer of ['client-accounts.js','cli-access.js'])assert.ok(web.indexOf('data-bridge-src="/accounts.js')<web.indexOf('data-bridge-src="/'+consumer));
+  for(const consumer of ['client-accounts.js','cli-access.js']){
+    assert.ok(assets['/core-runtime.js'].indexOf('features/accounts/api-editor.js')<assets['/core-runtime.js'].indexOf('features/accounts/'+consumer));
+  }
+  assert.ok(web.indexOf('data-bridge-src="/core-runtime.js')<web.indexOf('data-bridge-src="/wsl-accounts.js'));
 });

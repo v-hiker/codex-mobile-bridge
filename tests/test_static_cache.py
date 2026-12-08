@@ -27,7 +27,10 @@ class RealAssetReferenceTests(unittest.TestCase):
             if path in STATIC and path != '/':
                 references.append(path)
                 self.assertEqual(query, 'v=' + current_version(web, path), url)
-        self.assertGreaterEqual(len(set(references)), 50)
+        seen = set(references)
+        for required in ('/core-views.css', '/core-runtime.js', '/i18n-en.js'):
+            self.assertIn(required, seen)
+        self.assertGreaterEqual(len(seen), 25)
 
     def test_katex_stylesheet_versions_its_font_urls(self):
         web = ROOT / 'web'

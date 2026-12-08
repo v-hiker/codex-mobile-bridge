@@ -13,7 +13,7 @@ function fixture(language='zh'){
  }
  document.createElement=element;document.body=element('body');
  const context=vm.createContext({document,setTimeout,clearTimeout,AbortController,localStorage:{getItem:()=>language,setItem(){}}});
- for(const file of ['web/shared/i18n.js','web/features/clients/client-lifecycle.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'..',file),'utf8'),context);
+ for(const file of ['web/shared/i18n-en.js','web/shared/i18n.js','web/features/clients/client-lifecycle.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'..',file),'utf8'),context);
  return {context,document,choose:client=>vm.runInContext('ClientLifecycle',context).chooseDisable(client),initialize:client=>vm.runInContext('ClientLifecycle',context).chooseInitialize(client),dialog:()=>document.body.children[0]};
 }
 test('Codex initialization remains a manual recovery option for a reported connection',()=>{
@@ -258,7 +258,9 @@ test('the shared close dialog is fully translated in English and preserves clien
 });
 test('both UIs load the shared dialog and desktop packages include it',()=>{
  const read=file=>fs.readFileSync(path.join(__dirname,'..',file),'utf8');
- for(const file of ['web/index.html','desktop/index.html'])assert.match(read(file),/<script[^>]+client-lifecycle\.js/);
+ assert.match(read('desktop/index.html'),/<script[^>]+client-lifecycle\.js/);
+ assert.match(read('web/index.html'),/<script[^>]+core-runtime\.js/);
+ assert.ok(JSON.parse(read('web/assets.json'))['/core-runtime.js'].includes('features/clients/client-lifecycle.js'));
  assert.ok(JSON.parse(read('package.json')).build.files.includes('web/features/clients/client-lifecycle.js'));
  assert.match(read('bridge/api/assets.py'),/"\/client-lifecycle\.js"/);
 });

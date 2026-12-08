@@ -359,7 +359,7 @@ class Accounts:
                 result['releaseSupported'] = sys.platform in ('darwin','win32')
             except (OSError, ValueError, TypeError, KeyError):
                 result['error'] = '共享接入配置无法读取，请重新初始化连接'
-            if sys.platform == 'darwin':
+            if sys.platform in ('darwin', 'win32'):
                 from bridge.clients.codex.desktop_runtime import ordinary_launch_status
                 try:
                     if result.get('disabled'):
@@ -1143,7 +1143,7 @@ class Accounts:
             self.launch_registration = None
             self.desktop_preparation = {'state':'disabled'}
             return False
-        if sys.platform == 'darwin':
+        if sys.platform in ('darwin', 'win32'):
             from bridge.clients.codex.desktop_runtime import repair_ordinary_launch, DesktopRuntimeBusy
             try:
                 # Future launches do not touch the current writer. In particular,
@@ -1194,14 +1194,14 @@ class Accounts:
             from bridge.clients.codex.desktop_runtime import enable_ordinary_launch, record_ordinary_launch_status
             try:
                 ready = enable_ordinary_launch(self.home, app.executable)
-                if sys.platform == 'darwin':
+                if sys.platform in ('darwin', 'win32'):
                     self.launch_registration = record_ordinary_launch_status(self.home, ready=ready,
                         error=None if ready else '普通启动自动接入尚未登记')
                 return {'ordinaryLaunch': ready}
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
                 # A launch-environment conflict must not discard a healthy
                 # connection or cause another desktop restart.
-                if sys.platform == 'darwin':
+                if sys.platform in ('darwin', 'win32'):
                     self.launch_registration = {'state': 'failed', 'error': str(exc)}
                     try:
                         self.launch_registration = record_ordinary_launch_status(self.home, error=str(exc))
@@ -1447,7 +1447,7 @@ class Accounts:
             try:
                 stream = connect_stream(self.bridge.ipc.path, timeout=.5)
             except OSError:
-                if sys.platform in ('darwin', 'linux') and getattr(self.bridge, 'host', 'local') == 'local':
+                if sys.platform in ('darwin', 'win32', 'linux') and getattr(self.bridge, 'host', 'local') == 'local':
                     from bridge.clients.codex.desktop_runtime import wait_stopped
                     wait_stopped(self.home)
                 return

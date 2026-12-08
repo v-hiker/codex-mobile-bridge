@@ -11,7 +11,7 @@ import android.widget.*;
 /** Separate process and WebView store: third-party pages never receive Bridge native APIs. */
 public final class DshMobileActivity extends Activity {
  private static boolean initialized;
- private WebView web;private String entry;private ValueCallback<Uri[]> files;private String filePage;
+ private WebView web;private ProgressBar loadBar;private ImageButton reloadBtn;private android.animation.ObjectAnimator reloadSpin;private String entry;private ValueCallback<Uri[]> files;private String filePage;
  private boolean navigationFailed,connected;
  // HTTP errors can arrive before onPageStarted for the same document.
  private String failedMainDocument;
@@ -27,7 +27,8 @@ public final class DshMobileActivity extends Activity {
   LinearLayout bar=new LinearLayout(ui.context);bar.setGravity(Gravity.CENTER_VERTICAL);bar.setPadding(ui.dp(8),0,ui.dp(8),0);
   ImageButton close=toolbarButton(ui,"ic_menu_monitor","我的电脑",this::finish);bar.addView(close,new LinearLayout.LayoutParams(ui.dp(48),ui.dp(48)));
   TextView title=ui.text("DSH Mobile",17,ui.text);title.setTypeface(null,android.graphics.Typeface.BOLD);title.setGravity(Gravity.CENTER);title.setSingleLine();title.setEllipsize(android.text.TextUtils.TruncateAt.END);bar.addView(title,new LinearLayout.LayoutParams(0,-2,1));
-  ImageButton reload=toolbarButton(ui,"ic_menu_refresh_cw","刷新",()->web.reload());bar.addView(reload,new LinearLayout.LayoutParams(ui.dp(48),ui.dp(48)));root.addView(bar,new LinearLayout.LayoutParams(-1,ui.dp(56)));
+  ImageButton reload=toolbarButton(ui,"ic_menu_refresh_cw","刷新",()->{startLoading();web.reload();});reloadBtn=reload;bar.addView(reload,new LinearLayout.LayoutParams(ui.dp(48),ui.dp(48)));root.addView(bar,new LinearLayout.LayoutParams(-1,ui.dp(56)));
+  loadBar=new ProgressBar(ui.context,null,android.R.attr.progressBarStyleHorizontal);loadBar.setMax(100);loadBar.setProgressTintList(android.content.res.ColorStateList.valueOf(0xFF2F6BFF));loadBar.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(android.graphics.Color.TRANSPARENT));loadBar.setVisibility(View.GONE);root.addView(loadBar,new LinearLayout.LayoutParams(-1,ui.dp(3)));
   web=new WebView(ui.context);web.setBackgroundColor(ui.page);root.addView(web,new LinearLayout.LayoutParams(-1,0,1));setContentView(root);
   new SystemBars(this,root,()->{}).update(ui.page,ui.page);
   WebSettings settings=web.getSettings();settings.setJavaScriptEnabled(true);settings.setDomStorageEnabled(true);settings.setAllowFileAccess(false);settings.setAllowContentAccess(false);settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);CookieManager.getInstance().setAcceptThirdPartyCookies(web,false);
@@ -36,12 +37,13 @@ public final class DshMobileActivity extends Activity {
     String target=request.getUrl().toString();if(DshMobileURL.sameOrigin(target,entry))return false;
     if(request.isForMainFrame()&&request.hasGesture()&&("https".equals(request.getUrl().getScheme())||"http".equals(request.getUrl().getScheme())))new AlertDialog.Builder(ui.context).setMessage(MobileStrings.text(DshMobileActivity.this,"在浏览器打开外部链接？\n")+request.getUrl().getHost()).setPositiveButton(MobileStrings.text(DshMobileActivity.this,"打开"),(d,w)->{try{startActivity(new Intent(Intent.ACTION_VIEW,request.getUrl()));}catch(ActivityNotFoundException ignored){}}).setNegativeButton(MobileStrings.text(DshMobileActivity.this,"取消"),null).show();return true;
    }
-   @Override public void onPageStarted(WebView view,String url,android.graphics.Bitmap icon){navigationFailed=url.equals(failedMainDocument);if(files!=null){files.onReceiveValue(null);files=null;}}
-   @Override public void onPageFinished(WebView view,String url){if(url.equals(failedMainDocument))failedMainDocument=null;CookieManager.getInstance().flush();if(!connected&&!navigationFailed&&DshMobileURL.sameOrigin(url,entry)){connected=true;setResult(RESULT_OK,new Intent().putExtra("computer",getIntent().getStringExtra("computer")).putExtra("connectedAt",System.currentTimeMillis()));}}
-   @Override public void onReceivedError(WebView view,WebResourceRequest request,WebResourceError error){if(request.isForMainFrame()){failedMainDocument=request.getUrl().toString();navigationFailed=true;Toast.makeText(DshMobileActivity.this,MobileStrings.text(DshMobileActivity.this,"连接失败，请刷新重试"),Toast.LENGTH_LONG).show();}}
-   @Override public void onReceivedHttpError(WebView view,WebResourceRequest request,WebResourceResponse response){if(request.isForMainFrame()&&response.getStatusCode()>=400){failedMainDocument=request.getUrl().toString();navigationFailed=true;}}
+   @Override public void onPageStarted(WebView view,String url,android.graphics.Bitmap icon){navigationFailed=url.equals(failedMainDocument);startLoading();if(files!=null){files.onReceiveValue(null);files=null;}}
+   @Override public void onPageFinished(WebView view,String url){finishLoading();if(url.equals(failedMainDocument))failedMainDocument=null;CookieManager.getInstance().flush();if(!connected&&!navigationFailed&&DshMobileURL.sameOrigin(url,entry)){connected=true;setResult(RESULT_OK,new Intent().putExtra("computer",getIntent().getStringExtra("computer")).putExtra("connectedAt",System.currentTimeMillis()));}}
+   @Override public void onReceivedError(WebView view,WebResourceRequest request,WebResourceError error){if(request.isForMainFrame()){finishLoading();failedMainDocument=request.getUrl().toString();navigationFailed=true;Toast.makeText(DshMobileActivity.this,MobileStrings.text(DshMobileActivity.this,"连接失败，请刷新重试"),Toast.LENGTH_LONG).show();}}
+   @Override public void onReceivedHttpError(WebView view,WebResourceRequest request,WebResourceResponse response){if(request.isForMainFrame()&&response.getStatusCode()>=400){finishLoading();failedMainDocument=request.getUrl().toString();navigationFailed=true;}}
   });
   web.setWebChromeClient(new WebChromeClient(){
+   @Override public void onProgressChanged(WebView view,int newProgress){if(loadBar!=null){if(newProgress>=100)finishLoading();else{loadBar.setVisibility(View.VISIBLE);loadBar.setProgress(Math.max(12,newProgress));}}}
    @Override public boolean onShowFileChooser(WebView view,ValueCallback<Uri[]> callback,FileChooserParams params){
     if(!DshMobileURL.sameOrigin(view.getUrl(),entry)||!hasWindowFocus())return false;
     if(files!=null)files.onReceiveValue(null);files=callback;filePage=view.getUrl();
@@ -55,8 +57,10 @@ public final class DshMobileActivity extends Activity {
  private ImageButton toolbarButton(SettingsUi ui,String resource,String label,Runnable action){
   ImageButton button=new ImageButton(ui.context);button.setImageResource(getResources().getIdentifier(resource,"drawable",getPackageName()));button.setColorFilter(ui.text);button.setPadding(ui.dp(12),ui.dp(12),ui.dp(12),ui.dp(12));button.setContentDescription(MobileStrings.text(this,label));ui.clickable(button,action);return button;
  }
+ private void startLoading(){if(loadBar!=null){loadBar.setVisibility(View.VISIBLE);loadBar.setProgress(15);}if(reloadBtn!=null){if(reloadSpin==null){reloadSpin=android.animation.ObjectAnimator.ofFloat(reloadBtn,"rotation",0f,360f);reloadSpin.setDuration(850);reloadSpin.setInterpolator(new android.view.animation.LinearInterpolator());reloadSpin.setRepeatCount(android.animation.ValueAnimator.INFINITE);}if(!reloadSpin.isStarted())reloadSpin.start();}}
+ private void finishLoading(){if(loadBar!=null)loadBar.setVisibility(View.GONE);if(reloadSpin!=null){reloadSpin.cancel();}if(reloadBtn!=null)reloadBtn.setRotation(0f);}
  private void back(){if(web!=null&&web.canGoBack())web.goBack();else finish();}
  @Override public void onBackPressed(){back();}
  @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(request==1&&files!=null){ValueCallback<Uri[]> callback=files;files=null;Uri[] selected=result==RESULT_OK&&web!=null&&filePage.equals(web.getUrl())?WebChromeClient.FileChooserParams.parseResult(result,data):null;callback.onReceiveValue(selected);}}
- @Override protected void onDestroy(){if(files!=null)files.onReceiveValue(null);if(web!=null){((android.view.ViewGroup)web.getParent()).removeView(web);web.destroy();web=null;}super.onDestroy();}
+ @Override protected void onDestroy(){if(reloadSpin!=null){reloadSpin.cancel();reloadSpin=null;}if(files!=null)files.onReceiveValue(null);if(web!=null){((android.view.ViewGroup)web.getParent()).removeView(web);web.destroy();web=null;}super.onDestroy();}
 }

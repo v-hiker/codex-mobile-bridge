@@ -268,8 +268,10 @@ def ordinary_run(configuration, arguments):
                                stderr=sys.stderr, creationflags=subprocess.CREATE_NO_WINDOW)
     from .desktop_runtime import desktop_owner
     desktop_owner(parent, parent['image'])
+    current_launcher = str(Path(sys.executable).resolve())
     if (config['application'] != parent['image'] or config['cli'] != cli or
-            Path(config['launcher']).resolve() != Path(sys.executable).resolve()):
+            Path(config['launcher']).resolve() != Path(current_launcher) or
+            config.get('command') is not None and config.get('command') != [current_launcher]):
         # Store updates move the install directory. Match the registered AUMID,
         # not a version path, and never replace a still-running previous writer.
         with initialization_lock(home):
@@ -277,7 +279,9 @@ def ordinary_run(configuration, arguments):
             if active.exists():
                 require_inactive(_read(active))
             updated = {**config, 'application': parent['image'], 'cli': cli,
-                       'launcher': str(Path(sys.executable).resolve())}
+                       'launcher': current_launcher}
+            if 'command' in config or Path(current_launcher).parent.parent == directory(home) / 'bundles':
+                updated['command'] = [current_launcher]
             _write(path, json.dumps(updated))
     if process_identity(dispatcher['pid']) != dispatcher or process_identity(parent['pid']) != parent:
         raise ValueError('普通启动进程已变化')

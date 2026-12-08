@@ -151,6 +151,7 @@ function updateDirty(){
     button.setAttribute('aria-label',t(titles[button.dataset.tab])+(unsaved?t('，有未保存的修改'):''));
   }
   $('save').disabled=saving||busyActions.size>0;
+  if($('discard-changes'))$('discard-changes').disabled=saving||busyActions.size>0;
   $('dirty-dot').hidden=!dirty;
   $('dirty-label').textContent=dirty?t('有未保存的修改')+' ('+changes.length+')':t('配置已保存');
   renderSaveBar();
@@ -158,6 +159,19 @@ function updateDirty(){
   renderCredentialMigration();
   $('choose-data').disabled=cloudflaredBusy||credentialMigrationBusy;
 }
+function discardChanges(){
+  if(saving||busyActions.size>0||!savedFields)return;
+  for(const node of fields()){
+    if(!Object.hasOwn(savedFields,node.id))continue;
+    if(node.type==='checkbox')node.checked=!!savedFields[node.id];
+    else node.value=savedFields[node.id];
+    node.removeAttribute('aria-invalid');
+  }
+  $('revoke-bound-devices-option').hidden=!$('password').value;
+  if($('dirty-details'))$('dirty-details').open=false;
+  updateDirty();
+}
+if($('discard-changes'))$('discard-changes').onclick=discardChanges;
 function renderSaveBar(){
   const bar=$('save-bar'),hidden=!dirty||activeTab==='network';
   if(bar.hidden!==hidden)bar.hidden=hidden;
@@ -317,7 +331,11 @@ function renderNotificationStatus(value){
   const running=value.runtime.running;
   const notificationsEnabled=value.notifications.enabled||value.notifications.barkEnabled||value.notifications.pushplusEnabled||value.notifications.webhookEndpoints?.some(row=>row.webhookEnabled)||value.notifications.webhookEnabled;
   const channelKeys={'bark-enabled':'barkEnabled','ntfy-enabled':'enabled','pushplus-enabled':'pushplusEnabled','webhook-enabled':'webhookEnabled','mobile-enabled':'mobileEnabled'};
-  for(const status of document.querySelectorAll('[data-notification-status]'))status.textContent=t((status.dataset.notificationStatus==='webhook-enabled'?value.notifications.webhookEndpoints?.some(row=>row.webhookEnabled):value.notifications[channelKeys[status.dataset.notificationStatus]])?'已启用':'未启用');
+  for(const status of document.querySelectorAll('[data-notification-status]')){
+    const active=!!(status.dataset.notificationStatus==='webhook-enabled'?value.notifications.webhookEndpoints?.some(row=>row.webhookEnabled):value.notifications[channelKeys[status.dataset.notificationStatus]]);
+    status.dataset.active=String(active);
+    status.textContent=t(active?'已启用':'未启用');
+  }
   const addressReady=value.notifications.addressEnabled&&notificationsEnabled;
   const addressHint=!value.notifications.addressEnabled?t('入口通知未开启，网关启动或地址变化时不会自动通知你。'):!notificationsEnabled?t('请启用至少一个通知通道，并发送测试通知。'):t('入口通知已开启，每次启动网关都会发送地址，入口变化后补发更新。请先确认手机能收到测试通知。');
   const addressRecords=Object.values(value.addressNotificationStatus?.deliveries||{});
@@ -571,6 +589,12 @@ function openCloudflareSetup(){
 $('cloudflared').oninput=()=>{renderCloudflared();updateDirty();};
 async function loadLogs(){try{$('log-output').textContent=(await api.logs()).text||t('暂无运行日志');$('log-output').scrollTop=0;}catch(e){feedback(e.message,true);}}
 $('refresh-logs').onclick=loadLogs;
+if($('copy-logs'))$('copy-logs').onclick=()=>{
+  if(api.copyLogs){void api.copyLogs().then(()=>feedback(t('已复制日志'))).catch(showError);return;}
+  const text=$('log-output')?.textContent||'';
+  if(!text)return;
+  void api.copy(text).then(()=>feedback(t('已复制日志'))).catch(showError);
+};
 for(const id of ['password','ntfy-token','bark-key','pushplus-token'])secretControl($(id));
 const offEvents=api.onEvents?.(event=>{
   if(event.directory)window.CloudPanel?.directoryChanged();
@@ -758,6 +782,16 @@ function renderUpdate(){
   $('update-channel').disabled=busy||value.state==='unsupported';
   const downloadText=()=>{
     if(value.cached)return t('已复用本地校验缓存，正在准备安装…');
+    if(value.incremental){
+      const reusedSummary=value.reusedFiles>0
+        ?` · ${t('已复用本地')} ${value.reusedFiles} ${t('个文件，节省')} ${updateCacheSize(value.savedBytes||0)}`:'';
+      if(value.total>0&&value.received>0){
+        const pct=Math.min(100,Math.round(100*value.received/value.total));
+        const label=value.source==='mirror'?'正在通过镜像通道增量下载…':'正在增量下载更新…';
+        return `${t(label)} ${updateCacheSize(value.received)} / ${updateCacheSize(value.total)} (${pct}%)${reusedSummary}`;
+      }
+      return `${t('正在计算增量差异…')}${reusedSummary}`;
+    }
     if(value.total>0&&value.received>0){
       const pct=Math.min(100,Math.round(100*value.received/value.total));
       const label=value.source==='mirror'?'正在通过镜像通道下载更新…':'正在下载更新…';

@@ -4,6 +4,7 @@ The Electron controller authenticates the release manifest and passes a verified
 archive. Preparation rechecks its digest before extracting into a sibling of the
 installed app. A copied runtime survives replacement and can restore the backup.
 """
+import gzip
 import hashlib
 import json
 import os
@@ -424,6 +425,146 @@ def reject_pending_transaction(target):
         raise ValueError('上一次更新事务尚未完成；请等待几分钟或重启电脑后再试。')
 
 
+def _validate_entry_name(name, seen):
+    if (not name or '\\' in name or ':' in name or name.startswith('/')
+            or any(p in ('.', '..') for p in name.split('/'))):
+        raise ValueError('更新包包含无效路径。')
+    # Both supported filesystems commonly compare names case-insensitively.
+    key = name.casefold()
+    if key in seen:
+        raise ValueError('更新包包含重复路径。')
+    seen.add(key)
+
+
+def _sha256_file(path):
+    digest = hashlib.sha256()
+    with open(path, 'rb') as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def extract_delta_staged(delta_manifest_path, delta_sha256, archive_sha256, staged_source, destination):
+    """Verify signed delta manifest and every assembled file before staging."""
+    manifest_file = Path(delta_manifest_path)
+    source_root = Path(staged_source)
+    if not manifest_file.is_file() or manifest_file.is_symlink():
+        raise ValueError('更新清单校验失败，已取消安装。')
+    if _sha256_file(manifest_file) != delta_sha256:
+        raise ValueError('更新清单校验失败，已取消安装。')
+    if not source_root.is_dir() or source_root.is_symlink() or source_root.resolve() != source_root.absolute():
+        raise ValueError('增量更新暂存目录无效。')
+    try:
+        manifest = json.loads(gzip.decompress(manifest_file.read_bytes()).decode('utf-8'))
+    except Exception as exc:
+        raise ValueError('更新清单校验失败，已取消安装。') from exc
+    if not isinstance(manifest, dict) or manifest.get('schema') != 1 or manifest.get('archiveSha256') != archive_sha256:
+        raise ValueError('更新清单与目标版本不匹配。')
+    entries = manifest.get('entries')
+    if not isinstance(entries, list) or len(entries) > 50000:
+        raise ValueError('更新包解压大小超出限制。')
+
+    seen = set()
+    total_size = 0
+    links = {}
+    parsed = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise ValueError('更新包包含不支持的文件。')
+        raw_path = entry.get('path')
+        if not isinstance(raw_path, str):
+            raise ValueError('更新包包含无效路径。')
+        name = raw_path.rstrip('/')
+        if name != raw_path:
+            raise ValueError('更新包包含无效路径。')
+        _validate_entry_name(name, seen)
+        kind = entry.get('kind', 'file')
+        if kind not in ('file', 'dir', 'symlink'):
+            raise ValueError('更新包包含不支持的文件。')
+        size = entry.get('size', 0)
+        if not isinstance(size, int) or isinstance(size, bool) or size < 0:
+            raise ValueError('更新包条目大小无效。')
+        total_size += size
+        if total_size > 4 * 1024 ** 3:
+            raise ValueError('更新包解压大小超出限制。')
+        if kind == 'symlink':
+            target = entry.get('target')
+            if (sys.platform == 'win32' or size > 4096 or not isinstance(target, str)
+                    or not target or '\\' in target or Path(target).is_absolute()):
+                raise ValueError('更新包包含无效链接。')
+            resolved = (destination / name).parent.joinpath(target).resolve()
+            if destination.resolve() not in resolved.parents:
+                raise ValueError('更新包链接指向安装目录外。')
+            links[name] = (target, entry.get('sha256'))
+        parsed.append((name, kind, entry))
+
+    link_keys = {name.casefold() for name in links}
+    declared_files = set()
+    declared_dirs = set()
+    for name, kind, _ in parsed:
+        if any(str(parent).casefold() in link_keys for parent in PurePosixPath(name).parents):
+            raise ValueError('更新包通过链接写入文件。')
+        if kind == 'file':
+            declared_files.add(name.casefold())
+        elif kind == 'dir':
+            declared_dirs.add(name.casefold())
+
+    # Reject any extra or symlinked items smuggled into the staged folder.
+    for walk_root, dirnames, filenames in os.walk(source_root, followlinks=False):
+        walk_path = Path(walk_root)
+        rel_root = walk_path.relative_to(source_root).as_posix()
+        if rel_root != '.':
+            if walk_path.is_symlink():
+                raise ValueError('增量暂存目录包含不允许的符号链接。')
+        for dname in dirnames:
+            sub = walk_path / dname
+            if sub.is_symlink():
+                raise ValueError('增量暂存目录包含不允许的符号链接。')
+        for fname in filenames:
+            fpath = walk_path / fname
+            if fpath.is_symlink():
+                raise ValueError('增量暂存目录包含不允许的符号链接。')
+            rel = fpath.relative_to(source_root).as_posix()
+            if rel.casefold() not in declared_files:
+                raise ValueError('增量暂存目录包含未声明的文件：' + rel)
+
+    for name, kind, entry in parsed:
+        if kind == 'symlink':
+            continue
+        dst = destination / name
+        if kind == 'dir':
+            dst.mkdir(parents=True, exist_ok=True)
+            continue
+        src = source_root / name
+        if not src.is_file() or src.is_symlink():
+            raise ValueError('增量更新缺少文件：' + name)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        digest = hashlib.sha256()
+        copied = 0
+        with open(src, 'rb') as rstream, open(dst, 'xb') as wstream:
+            while True:
+                chunk = rstream.read(1024 * 1024)
+                if not chunk:
+                    break
+                copied += len(chunk)
+                digest.update(chunk)
+                wstream.write(chunk)
+        if copied != entry['size'] or digest.hexdigest() != entry.get('sha256'):
+            raise ValueError('更新包校验失败，已取消安装。')
+        mode = int(entry.get('mode', 0o644)) & 0o777
+        os.chmod(dst, mode or 0o644)
+
+    for name, (target, target_sha) in links.items():
+        if hashlib.sha256(target.encode('utf-8')).hexdigest() != target_sha:
+            raise ValueError('更新包校验失败，已取消安装。')
+        link = destination / name
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(target)
+    for name in links:
+        if destination.resolve() not in (destination / name).resolve().parents:
+            raise ValueError('更新包链接指向安装目录外。')
+
+
 def extract(archive, destination):
     """Validate all entries first; links are created after regular files."""
     with zipfile.ZipFile(archive) as source:
@@ -437,15 +578,7 @@ def extract(archive, destination):
             if entry.orig_filename != entry.filename:
                 raise ValueError('更新包包含无效路径。')
             name = entry.filename.rstrip('/')
-            parts = PurePosixPath(name).parts
-            if (not name or '\\' in name or ':' in name or name.startswith('/')
-                    or any(p in ('.', '..') for p in name.split('/'))):
-                raise ValueError('更新包包含无效路径。')
-            # Both supported filesystems commonly compare names case-insensitively.
-            key = name.casefold()
-            if key in seen:
-                raise ValueError('更新包包含重复路径。')
-            seen.add(key)
+            _validate_entry_name(name, seen)
             mode = entry.external_attr >> 16
             kind = stat.S_IFMT(mode)
             if kind not in (0, stat.S_IFREG, stat.S_IFDIR, stat.S_IFLNK):
@@ -532,12 +665,17 @@ def prepare(data_dir, payload):
     transition = validate_transition(target, payload)
     if transition:
         configuration_snapshot(data, rollback=transition['intent'] in ('return-stable', 'switch-version'), transition=transition)
-    digest = hashlib.sha256()
-    with open(payload['archive'], 'rb') as stream:
-        for chunk in iter(lambda: stream.read(1024*1024), b''):
-            digest.update(chunk)
-    if digest.hexdigest() != payload['sha256']:
-        raise ValueError('更新包校验失败，已取消安装。')
+    staged_source = payload.get('stagedDir')
+    if staged_source:
+        delta_manifest = payload.get('deltaManifest')
+        delta_sha256 = payload.get('deltaSha256')
+        if not delta_manifest or not delta_sha256 or not payload.get('sha256'):
+            raise ValueError('增量更新校验信息不完整，已取消安装。')
+        if _sha256_file(Path(delta_manifest)) != delta_sha256:
+            raise ValueError('更新清单校验失败，已取消安装。')
+    else:
+        if _sha256_file(Path(payload['archive'])) != payload['sha256']:
+            raise ValueError('更新包校验失败，已取消安装。')
     reject_pending_transaction(target)
     clean_transactions(target)
     try:
@@ -552,7 +690,10 @@ def prepare(data_dir, payload):
         write_json(transaction / 'plan.json', {'target': str(target)})
         stage = transaction / 'unpacked'
         stage.mkdir()
-        extract(Path(payload['archive']), stage)
+        if staged_source:
+            extract_delta_staged(payload['deltaManifest'], payload['deltaSha256'], payload['sha256'], staged_source, stage)
+        else:
+            extract(Path(payload['archive']), stage)
         staged = stage / (APP + '.app') if sys.platform == 'darwin' else stage
         new_app, new_worker, resources = locations(staged)
         metadata = json.loads((resources / 'update-version.json').read_text(encoding='utf-8'))
@@ -571,9 +712,15 @@ def prepare(data_dir, payload):
                 raise ValueError('更新包的应用标识或版本不匹配。')
             subprocess.run(['/usr/bin/codesign', '--verify', '--deep', '--strict', str(staged)], check=True, capture_output=True, timeout=60)
         else:
-            # The ZIP is also used by NSIS installations. Preserve the registered
+            # The ZIP is also used by NSIS / Inno Setup installations. Preserve the registered
             # uninstaller and shortcuts; neither contains gateway configuration.
-            for uninstaller in [*target.glob('Uninstall *.exe'), target / 'uninstallerIcon.ico']:
+            for uninstaller in [
+                *target.glob('Uninstall *.exe'),
+                target / 'uninstallerIcon.ico',
+                *target.glob('unins*.exe'),
+                *target.glob('unins*.dat'),
+                *target.glob('unins*.msg'),
+            ]:
                 if uninstaller.is_file():
                     shutil.copy2(uninstaller, staged / uninstaller.name)
         subprocess.run([str(new_worker), '--help'], check=True, capture_output=True, timeout=20,

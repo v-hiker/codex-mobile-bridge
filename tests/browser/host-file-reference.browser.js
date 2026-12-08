@@ -96,7 +96,7 @@ window.runHostFileReferenceChecks=async()=>{
     const label=container.querySelector('.timeline-attachments small'),file=label.querySelector('a');
     const before=label.querySelector('.attachment-caption-prefix').textContent,href=file.getAttribute('href');
     let clicked=0;file.addEventListener('click',event=>{event.preventDefault();event.stopPropagation();clicked++;});
-    BridgeI18n.setLanguage(nextLanguage);timeline.relabel();
+    if(nextLanguage==='en')await BridgeI18n.ensureEnglish?.();BridgeI18n.setLanguage(nextLanguage);timeline.relabel();
     const prefix=label.querySelector('.attachment-caption-prefix').textContent;
     check(prefix===BridgeI18n.t('附件：')&&prefix!==before,'timeline relabel translates only the caption prefix');
     check(label.querySelector('a')===file&&file.getAttribute('href')===href&&label.textContent.includes('unavailable.txt'),

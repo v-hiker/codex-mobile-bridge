@@ -259,7 +259,11 @@ def local_file_path(uri, *, windows=None):
         windows = os.name == 'nt'
     if windows:
         from nturl2path import url2pathname as windows_path
-        return windows_path(('//' + parsed.netloc if parsed.netloc else '') + parsed.path)
+        path = re.sub(r'^/([A-Za-z])%3[Aa](?=/|$)', r'/\1:', parsed.path)
+        if re.fullmatch(r'/[A-Za-z]:', path):
+            path += '/'
+        netloc = '' if parsed.netloc.lower() == 'localhost' else parsed.netloc
+        return windows_path(('//' + netloc if netloc else '') + path)
     if parsed.netloc not in ('', 'localhost'):
         return ''
     return unquote(parsed.path)

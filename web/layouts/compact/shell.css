@@ -1,3 +1,53 @@
-@media(max-width:720px){.app{display:block}aside{height:100%;border:0;padding:4px 14px 0}main{display:none;height:100%}.app.chat-open aside{display:none}.app.chat-open main{display:block}#back{display:block;margin-left:-9px}.chat-head{padding:13px 17px;gap:8px}.chat-info h1{font-size:15px}.timeline{padding:15px 18px}.composer{flex:none;margin:0 14px;padding-top:8px}.composer textarea{height:70px;min-height:70px;font-size:16px;padding:8px 12px}.compose-bottom{padding-top:6px}.compose-foot{margin-top:6px}.notice{padding:10px 14px}.message{font-size:14px}.message.user{margin-left:28px;padding:12px 15px}.login{padding-top:20px}.login-card{padding:28px 4px;border:0;box-shadow:none;background:transparent}.session strong{font-size:var(--session-font-size,14px)}.session small{font-size:var(--session-meta-size,11px)}.status{max-width:96px;overflow:hidden;text-overflow:ellipsis}.approval{padding:16px}.approval .primary{flex:1}.sidebar-foot>.plain{padding:10px 4px}.sidebar-foot>span{font-size:10px}.list-mode>span{display:none}}
-@media(max-width:720px){.app:not(.chat-open) #sessions .session.selected:not(.project-session),.desktop-sessions:not(.ds-open) .ds-list .session.selected:not(.project-session){background:transparent;border-color:transparent;box-shadow:none}}
-@media(max-width:720px) and (hover:none){.app:not(.chat-open) #sessions .session:hover:not(.project-session.selected),.desktop-sessions:not(.ds-open) .ds-list .session:hover:not(.project-session.selected){background:transparent}}
+@media(max-width:720px){
+  .app{display:block}
+  aside,.ds-list{height:100%;border:0;padding:4px 14px 0;background:#f2f3f7}
+  :root[data-theme=dark] aside,:root[data-theme=dark] .ds-list{background:#0d0f13}
+  main{display:none;height:100%}.app.chat-open aside{display:none}.app.chat-open main{display:block}
+  #back{display:block;margin-left:-9px}.chat-head{padding:13px 17px;gap:8px}.chat-info h1{font-size:15px}
+  .timeline{padding:15px 18px}.composer{flex:none;margin:0 14px;padding-top:8px}.composer textarea{height:70px;min-height:70px;font-size:16px;padding:8px 12px}.compose-bottom{padding-top:6px}.compose-foot{margin-top:6px}.notice{padding:10px 14px}.message{font-size:14px}.message.user{margin-left:28px;padding:12px 15px}
+  .login{padding-top:20px}.login-card{padding:28px 4px;border:0;box-shadow:none;background:transparent}
+  .session strong{font-size:var(--session-font-size,14px)}.session small{font-size:var(--session-meta-size,11px)}.status{max-width:96px;overflow:hidden;text-overflow:ellipsis}.approval{padding:16px}.approval .primary{flex:1}.sidebar-foot>.plain{padding:10px 4px}.sidebar-foot>span{font-size:10px}.list-mode>span{display:none}
+
+  /* Scroll clearance above floating dock + bottom-right FAB */
+  #app .sessions{margin:0;padding:2px 0 calc(120px + env(safe-area-inset-bottom))}
+  :root[data-mobile-dock="pill"] #app .sessions{padding-bottom:calc(184px + env(safe-area-inset-bottom))}
+  :root[data-mobile-dock="both"] #app .sessions{padding-bottom:calc(226px + env(safe-area-inset-bottom))}
+  :root[data-mobile-dock="functions"] #app .sessions{padding-bottom:calc(164px + env(safe-area-inset-bottom))}
+
+  /* iOS Inset Grouped Project Cards */
+  #app .project-group,#app .ds-session-group{background:var(--raised);border:1px solid color-mix(in srgb,var(--line) 92%,transparent);border-radius:16px;padding:4px 6px 6px;margin:0 0 10px;box-shadow:0 1px 3px rgba(15,23,42,.04)}
+  :root[data-theme=dark] #app .project-group,:root[data-theme=dark] #app .ds-session-group{border-color:color-mix(in srgb,var(--line-strong) 72%,transparent);box-shadow:none}
+  #app .project-group+.project-group,#app .ds-session-group+.ds-session-group{margin-top:0;padding-top:4px;border-top:1px solid color-mix(in srgb,var(--line) 92%,transparent)}
+  :root[data-theme=dark] #app .project-group+.project-group,:root[data-theme=dark] #app .ds-session-group+.ds-session-group{border-top-color:color-mix(in srgb,var(--line-strong) 72%,transparent)}
+  #app .project-group[open]::before{display:none}
+  #app .project-group>summary,#app .ds-session-group>summary{padding:8px 8px 8px 10px;min-height:40px;border-radius:12px;-webkit-tap-highlight-color:transparent}
+  #app .project-group>summary:focus:not(:focus-visible),#app .ds-session-group>summary:focus:not(:focus-visible){outline:none}
+  #app .project-group>summary:active,#app .ds-session-group>summary:active{background:color-mix(in srgb,var(--text) 6%,transparent)}
+  #app .project-group-name{font-size:var(--session-font-size,13.5px);font-weight:600}
+  #app .project-group-add{opacity:.8;width:30px;height:30px;border-radius:9px;background:color-mix(in srgb,var(--text) 4%,transparent)}
+  #app .project-group>.session,#app .ds-session-group>.session{position:relative;width:100%;margin-left:0;padding-left:12px;padding-right:28px;border-radius:11px;border-color:transparent;background:transparent}
+  #app .project-group>.session+.session::before,#app .ds-session-group>.session+.session::before{content:"";position:absolute;left:12px;right:12px;top:calc(-1 * var(--session-gap,2px) / 2);height:1px;background:color-mix(in srgb,var(--line) 82%,transparent);pointer-events:none}
+  #app .project-group>.session::after,#app .ds-session-group>.session::after{content:"";position:absolute;right:10px;top:50%;width:13px;height:13px;transform:translateY(-50%);background:var(--muted);opacity:.38;pointer-events:none;-webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m9 6 6 6-6 6'/%3E%3C/svg%3E") center/contain no-repeat;mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m9 6 6 6-6 6'/%3E%3C/svg%3E") center/contain no-repeat}
+  #app .project-group>.session.selected,#app .ds-session-group>.session.selected{background:var(--soft);border-color:color-mix(in srgb,var(--accent) 22%,transparent);box-shadow:none}
+  #app .project-group>.session:active,#app .ds-session-group>.session:active{background:color-mix(in srgb,var(--text) 6%,transparent)}
+  #app .project-empty-action{width:calc(100% - 16px);margin:4px 8px 2px;border-radius:11px}
+
+  /* Standalone rounded cards for recent (ungrouped) list */
+  #app .sessions>.session{background:var(--raised);border:1px solid color-mix(in srgb,var(--line) 90%,transparent);border-radius:14px;padding-left:14px;padding-right:14px;margin-bottom:max(6px,var(--session-gap));box-shadow:0 1px 2px rgba(15,23,42,.03)}
+  :root[data-theme=dark] #app .sessions>.session{border-color:color-mix(in srgb,var(--line-strong) 72%,transparent);box-shadow:none}
+  #app:not(.chat-open) #sessions>.session.selected,#app .desktop-sessions:not(.ds-open) .ds-list .sessions>.session.selected{background:var(--raised);border-color:color-mix(in srgb,var(--line) 90%,transparent);box-shadow:0 1px 2px rgba(15,23,42,.03)}
+
+  /* Thumb-zone circular New Chat FAB (beats host header button rule cleanly) */
+  #app .list-heading #new-chat{position:fixed;right:30px;bottom:calc(104px + env(safe-area-inset-bottom));z-index:22;width:64px;height:64px;min-width:64px;min-height:64px;padding:0;margin:0;border:0;border-radius:50%;background:var(--accent);color:var(--accent-ink);gap:0;box-shadow:0 10px 28px color-mix(in srgb,var(--accent) 36%,rgba(15,23,42,.26)),0 3px 8px rgba(15,23,42,.14);transition:bottom .2s cubic-bezier(.2,.8,.2,1),transform .12s ease,opacity .15s ease,box-shadow .16s ease}
+  :root[data-mobile-dock="none"] #app .list-heading #new-chat{bottom:calc(40px + env(safe-area-inset-bottom))}
+  :root[data-mobile-dock="functions"] #app .list-heading #new-chat{bottom:calc(88px + env(safe-area-inset-bottom))}
+  :root[data-mobile-dock="both"] #app .list-heading #new-chat{bottom:calc(150px + env(safe-area-inset-bottom))}
+  #app .list-heading #new-chat>span{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0}
+  #app .list-heading #new-chat .header-icon{width:28px;height:28px;stroke-width:2.4}
+  #app .list-heading #new-chat:hover{background:var(--accent);color:var(--accent-ink);filter:brightness(1.05)}
+  #app .list-heading #new-chat:active{transform:scale(.94)}
+  #app .list-heading #new-chat:disabled{opacity:.42;box-shadow:var(--shadow-sm)}
+  #app[hidden] .list-heading #new-chat,#app.no-enabled-client .list-heading #new-chat{display:none}
+}
+@media(max-width:720px){#app .app:not(.chat-open) #sessions .session.selected:not(.project-session),.desktop-sessions:not(.ds-open) .ds-list .project-session{}}
+@media(max-width:720px) and (hover:none){#app:not(.chat-open) #sessions .project-session:hover:not(.selected),.desktop-sessions:not(.ds-open) .ds-list .project-session:hover:not(.selected){background:transparent}}

@@ -13,6 +13,8 @@ function writeIdentity(context){
   if(context.electronPlatformName==='win32'){
     const directory=path.join(resources,'icons');fs.mkdirSync(directory,{recursive:true});
     for(const name of ['icon.ico','icon-dark.ico'])fs.copyFileSync(path.join(__dirname,'../desktop/assets',name),path.join(directory,name));
+    const installerDir=path.join(resources,'installer');fs.mkdirSync(installerDir,{recursive:true});
+    fs.copyFileSync(path.join(__dirname,'../desktop/nsis-stop-instances.ps1'),path.join(installerDir,'stop-instances.ps1'));
   }
 }
 module.exports=async context=>{await verifyQR(context);writeIdentity(context);};

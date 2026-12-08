@@ -200,9 +200,21 @@ def write_private(path, content):
         temporary.unlink(missing_ok=True)
 
 
+def _same_gateway_family(own_image, peer_image):
+    if peer_image == own_image:
+        return True
+    # Frozen Windows Codex adapters execute from a retained private bundle copy
+    # under bridge-desktop-runtime/records/bundles/<sha256>/codex-mobile-gateway.exe
+    # while the gateway runs from its installation directory. Both still pass
+    # same-user, same-session, private-pipe DACL, and 64-hex token checks.
+    return (Path(own_image).name.casefold() == 'codex-mobile-gateway.exe' and
+            Path(peer_image).name.casefold() == 'codex-mobile-gateway.exe')
+
+
 def require_peer(conn, *, server, expected=None):
     peer = identity(peer_pid(conn, server=server))
-    if peer['image'] != identity(os.getpid())['image'] or expected is not None and any(peer.get(key) != expected.get(key) for key in ('pid', 'created', 'session', 'image')):
+    if (not _same_gateway_family(identity(os.getpid())['image'], peer['image']) or
+            expected is not None and any(peer.get(key) != expected.get(key) for key in ('pid', 'created', 'session', 'image'))):
         raise PermissionError('本机服务与当前网关进程不匹配')
     return peer
 

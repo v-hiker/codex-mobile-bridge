@@ -5,15 +5,18 @@
 .custom-composer .composer-frame {
   min-width: 0;
   padding: 6px 8px;
-  border: 1px solid var(--line);
-  border-radius: 22px;
+  border: 1px solid var(--line-strong);
+  border-radius: 20px;
   background: var(--raised);
-  box-shadow: var(--shadow-sm);
+  box-shadow: 0 4px 18px rgba(15, 23, 42, 0.06), 0 1px 3px rgba(15, 23, 42, 0.04);
   transition: border-color 0.16s ease, box-shadow 0.16s ease;
 }
+:root[data-theme=dark] .custom-composer .composer-frame {
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.28), 0 1px 4px rgba(0, 0, 0, 0.2);
+}
 .custom-composer .composer-frame:focus-within {
-  border-color: color-mix(in srgb, var(--accent) 50%, var(--line));
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 13%, transparent), var(--shadow-sm);
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--line-strong));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent), 0 6px 20px rgba(15, 23, 42, 0.07);
 }
 .custom-composer .composer-frame textarea {
   width: 100%;

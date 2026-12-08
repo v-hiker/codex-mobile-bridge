@@ -470,5 +470,88 @@ class HttpUpdatesNotificationsHardeningTests(unittest.TestCase):
                     conn.close()
 
 
+class WindowsMountPointTraversalTests(unittest.TestCase):
+    def setUp(self):
+        (ROOT / '.tmp').mkdir(exist_ok=True)
+        self.temp = tempfile.TemporaryDirectory(dir=ROOT / '.tmp')
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name).resolve()
+
+    def test_desktop_app_processes_and_inventory_skip_untrusted_mount_point_errors(self):
+        from bridge.clients.desktop_app import DesktopApp, process_inventory
+
+        exe = self.root / 'Codex.exe'
+        exe.write_bytes(b'MZ')
+        home = self.root / 'codex-home'
+        home.mkdir()
+        app = DesktopApp(exe, home)
+        bad_path = r'C:\Users\demo\.codex\plugins\cache\openai-bundled\chrome\latest\extension-host.exe'
+        good_path = str(exe)
+        orig_resolve = Path.resolve
+
+        def guarded_resolve(path_self, *args, **kwargs):
+            if str(path_self) == bad_path:
+                raise OSError(22, 'untrusted mount point', str(path_self), 448)
+            return orig_resolve(path_self, *args, **kwargs)
+
+        rows = [
+            {'ProcessId': 101, 'ExecutablePath': bad_path, 'CommandLine': bad_path},
+            {'ProcessId': 202, 'ExecutablePath': good_path, 'CommandLine': good_path},
+        ]
+
+        class FakeNative:
+            def processes(self, matches):
+                return [row['ProcessId'] for row in rows if matches(row['ExecutablePath'])]
+
+            def inventory(self, result, match):
+                for row in rows:
+                    state = match(row['ExecutablePath'])
+                    if state is not None:
+                        pid = row['ProcessId']
+                        state['pids'].append(pid)
+                        state['commands'][pid] = row['CommandLine']
+
+        with patch('bridge.clients.desktop_app._native', return_value=FakeNative()), \
+                patch.object(Path, 'resolve', guarded_resolve):
+            self.assertEqual(app.processes(), [202])
+            inv = process_inventory([exe])
+            self.assertEqual(inv[exe]['pids'], [202])
+
+    def test_windows_desktop_and_claude_main_pids_ignore_row_oserror(self):
+        from bridge.platforms.windows import claude as win_claude
+        from bridge.platforms.windows import desktop as win_desktop
+
+        exe = self.root / 'Claude.exe'
+        exe.write_bytes(b'MZ')
+        bad_path = r'C:\Users\demo\.codex\plugins\cache\openai-bundled\chrome\latest\extension-host.exe'
+        rows = [
+            {'ProcessId': 11, 'ExecutablePath': bad_path, 'CommandLine': bad_path},
+            {'ProcessId': 22, 'ExecutablePath': str(exe), 'CommandLine': str(exe)},
+            {'ProcessId': 33, 'ExecutablePath': str(exe), 'CommandLine': f'"{exe}" --type=renderer'},
+        ]
+
+        with patch.object(win_desktop, '_rows', return_value=rows):
+            result = {exe: {'pids': [], 'commands': {}}}
+            def flaky_match(path):
+                if path == bad_path:
+                    raise OSError(22, 'untrusted mount point', path, 448)
+                return result[exe] if path == str(exe) else None
+            win_desktop.inventory(result, flaky_match)
+            self.assertEqual(result[exe]['pids'], [22, 33])
+            self.assertEqual(win_desktop.processes(lambda p: (_ for _ in ()).throw(OSError(22, 'bad', p, 448)) if p == bad_path else p == str(exe)), [22, 33])
+
+        orig_resolve = Path.resolve
+        def guarded_resolve(path_self, *args, **kwargs):
+            if str(path_self) == bad_path:
+                raise OSError(22, 'untrusted mount point', str(path_self), 448)
+            return orig_resolve(path_self, *args, **kwargs)
+
+        completed = SimpleNamespace(stdout=json.dumps(rows))
+        app = SimpleNamespace(executable=exe)
+        with patch.object(win_claude.subprocess, 'run', return_value=completed), \
+                patch.object(Path, 'resolve', guarded_resolve):
+            self.assertEqual(win_claude.main_pids(app), [22])
+
+
 if __name__ == '__main__':
     unittest.main()

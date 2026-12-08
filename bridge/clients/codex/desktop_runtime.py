@@ -287,14 +287,17 @@ def takeover_disabled(home):
 
 def _record_environment(home, platform, launcher):
     state = takeover_state(home)
+    previous = dict(state) if state is not None else None
     if state is None or 'originalEnvironment' not in state:
         original = platform.capture_environment()
-        previous = platform.get_environment()
-        if previous and platform.owned_launcher(previous, directory(home)):
+        current_env = platform.get_environment()
+        if current_env and platform.owned_launcher(current_env, directory(home)):
             original = None  # Legacy versions did not record an earlier value.
         state = {'version':VERSION, 'home':str(Path(home).resolve()), 'enabled':True,
                  'originalEnvironment':original}
-    _write(directory(home)/'takeover.json', json.dumps({**state,'installedEnvironment':str(launcher)}))
+    updated = {**state,'installedEnvironment':str(launcher)}
+    if previous is None or updated != previous:
+        _write(directory(home)/'takeover.json', json.dumps(updated))
 
 
 def release_takeover(home):
@@ -393,6 +396,54 @@ def _runtime_command(home):
     with exclusive_lock(home, 'gateway-bundle', timeout=35):
         root = private_directory(directory(home) / 'bundles')
         return [str(install(root, sys.executable, private_directory))]
+
+
+def _application_matches(home, value, application):
+    if sys.platform != 'win32':
+        return value['application'] == str(Path(application).resolve())
+    norm_app = os.path.normcase(str(Path(application).resolve()))
+    if value['application'] == norm_app:
+        return True
+    ordinary_path = directory(home) / 'ordinary-launch.json'
+    if not ordinary_path.exists() and not ordinary_path.is_symlink():
+        return False
+    try:
+        record = _read(ordinary_path)
+        if (record.get('version') != VERSION or record.get('home') != value['home'] or
+                not record.get('applicationUserModelId')):
+            return False
+        from bridge.platforms.windows import codex_launch
+        return bool(codex_launch.selected_application(application, record))
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def _cli_matches(value, cli):
+    resolved = str(Path(cli).resolve())
+    if sys.platform != 'win32':
+        return value['cli'] == resolved
+    if os.path.normcase(value['cli']) == os.path.normcase(resolved):
+        return True
+    local = Path(os.environ.get('LOCALAPPDATA', str(Path.home() / 'AppData/Local')))
+    try:
+        cache_root = (local / 'OpenAI/Codex/bin').resolve()
+    except OSError:
+        cache_root = local / 'OpenAI/Codex/bin'
+    app_root = Path(value['application']).resolve().parent
+    bundled = (
+        os.path.normcase(str((app_root / 'resources/codex.exe').resolve())),
+        os.path.normcase(str((app_root / 'resources/codex-cli/bin/codex.exe').resolve())),
+    )
+
+    def _is_native_codex_cli(path_str):
+        p = Path(path_str).resolve()
+        if p.name.casefold() != 'codex.exe':
+            return False
+        if os.path.normcase(str(p.parent.parent)) == os.path.normcase(str(cache_root)):
+            return True
+        return os.path.normcase(str(p)) in bundled
+
+    return _is_native_codex_cli(value['cli']) and _is_native_codex_cli(resolved)
 
 
 def _windows_runtime_command(home, value):
@@ -503,22 +554,29 @@ def enable_ordinary_launch(home, application, *, cancelled=lambda: False):
         value = settings(home)
         if value is None:
             return False
-        if value['application'] != os.path.normcase(str(Path(application).resolve())):
+        if not _application_matches(home, value, application):
             raise DesktopRuntimeOutdated('Codex 程序已变化，请重新初始化共享接入')
         from bridge.platforms.windows import codex_launch
         with exclusive_lock(home, 'ordinary-launch'):
-            if takeover_disabled(home):
+            if cancelled() or takeover_disabled(home):
                 return False
-            for previous in (codex_launch.get_environment(), os.environ.get(codex_launch.KEY)):
-                if previous and not codex_launch.owned_launcher(previous,directory(home)):
+            previous = codex_launch.get_environment()
+            if cancelled():
+                return False
+            for candidate_env in (previous, os.environ.get(codex_launch.KEY)):
+                if candidate_env and not codex_launch.owned_launcher(candidate_env, directory(home)):
                     raise ValueError('已有其他 Codex 启动配置，保留原配置；当前连接不受影响')
-            command = _windows_runtime_command(home, value)
+            command = _runtime_command(home) if getattr(sys, 'frozen', False) else _windows_runtime_command(home, value)
             command += ['codex-desktop-launch', '--configuration', str(directory(home)/'settings.json'), '--']
             # Capture the original registry value/type before first install.
-            launcher = codex_launch.install(directory(home), value, ordinary_launch_helper(), command,
+            install_value = {**value, 'application': os.path.normcase(str(Path(application).resolve()))}
+            launcher = codex_launch.install(directory(home), install_value, ordinary_launch_helper(), command,
                                             register_environment=False)
-            _record_environment(home,codex_launch,launcher)
-            codex_launch.set_environment(launcher)
+            if cancelled():
+                return False
+            _record_environment(home, codex_launch, launcher)
+            if not previous or os.path.normcase(str(Path(previous).resolve())) != os.path.normcase(str(Path(launcher).resolve())):
+                codex_launch.set_environment(launcher)
         return True
     if sys.platform == 'linux':
         from bridge.platforms.linux.codex_launch import install
@@ -603,12 +661,12 @@ def record_ordinary_launch_status(home, *, ready=False, error=None):
 
 
 def repair_ordinary_launch(home, application, cli, *, cancelled=lambda: False):
-    """Repair only a completed macOS registration, independently of live tasks.
+    """Repair only a completed registration, independently of live tasks.
 
     This never configures a runtime or completes/replays an initialization.
     The caller's existing maintenance loop supplies the retry cadence.
     """
-    if sys.platform != 'darwin' or cancelled():
+    if sys.platform not in ('darwin', 'win32') or cancelled():
         return None
     configured = directory(home) / 'settings.json'
     if not configured.exists() and not configured.is_symlink():
@@ -622,8 +680,8 @@ def repair_ordinary_launch(home, application, cli, *, cancelled=lambda: False):
             value, receipt = settings(home), preparation(home)
             if value is None or receipt is None or receipt['state'] != 'complete':
                 return None
-            if (value['application'] != str(Path(application).resolve()) or
-                    value['cli'] != str(Path(cli).resolve())):
+            if (not _application_matches(home, value, application) or
+                    not _cli_matches(value, cli)):
                 raise DesktopRuntimeOutdated('Codex 程序已变化，普通启动登记尚未更新')
             ready = enable_ordinary_launch(home, application, cancelled=cancelled)
             if cancelled():
@@ -761,7 +819,7 @@ def connect(home, cli):
         record = _read(directory(home) / 'active.json')
         if (record.get('version') != VERSION or record.get('ready') is not True or
                 record.get('home') != value['home'] or
-                record.get('cli') != value['cli'] or value['cli'] != str(Path(cli).resolve()) or
+                record.get('cli') != value['cli'] or not _cli_matches(value, cli) or
                 record['app']['image'] != value['application'] or
                 record['adapter']['parent'] != record.get('dispatcher', record.get('host', record['app']))['pid'] or
                 record['runtime']['parent'] != record.get('supervisor', record['adapter'])['pid']):

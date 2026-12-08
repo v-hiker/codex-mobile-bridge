@@ -8,6 +8,7 @@ app.whenReady().then(async()=>{
   const window=new BrowserWindow({show:false,width:390,height:844,webPreferences:{nodeIntegration:false,contextIsolation:true,sandbox:true}});
   try{
     await window.loadURL(url.href);
+    await window.webContents.executeJavaScript('window.BridgeFeatures?window.BridgeFeatures.load("i18n-en"):Promise.resolve()');
     await window.webContents.executeJavaScript(fs.readFileSync(path.join(__dirname,'../tests/browser/i18n.browser.js'),'utf8'));
     const result=await window.webContents.executeJavaScript('(()=>{try{return runI18nTests();}catch(error){return {error:error.message,stack:error.stack};}})()');
     assert.ok(!result.error,result.stack||result.error);

@@ -2,6 +2,7 @@
 // Release metadata is authenticated independently of macOS/Windows code signing.
 const sync=require('node:fs'),fs=require('node:fs/promises'),path=require('node:path');
 const {createHash,verify,randomUUID}=require('node:crypto');
+const zlib=require('node:zlib');
 const REPO='v-hiker/codex-mobile-bridge';
 const RELEASES=`https://api.github.com/repos/${REPO}/releases?per_page=100`;
 // The mirror only changes transport. Release selection still requires GitHub's
@@ -131,6 +132,14 @@ function returnCompatible(current,target,dataFormat){
   // Only this reviewed data-format pair may cross the anti-downgrade boundary.
   return /^2\.2\.2-preview\.\d+$/.test(current)&&target==='2.2.1'&&(!dataFormat||dataFormat==='bridge-data-v1');
 }
+function parseDeltaRef(asset,versionStr){
+  if(!asset||asset.delta===undefined||asset.delta===null)return undefined;
+  const d=asset.delta;
+  if(typeof d!=='object'||typeof d.name!=='string'||!d.name.endsWith('.delta.json.gz')||/[\\/:]/.test(d.name)||
+    !Number.isSafeInteger(d.size)||d.size<=0||d.size>16*1024*1024||!/^[a-f0-9]{64}$/.test(d.sha256||''))
+    throw Error('更新清单增量校验信息无效。');
+  return {name:d.name,size:d.size,sha256:d.sha256,url:releaseUrl(versionStr,d.name)};
+}
 function manifest(bytes,key,{current,platform,arch,expected,format=platform==='linux'?'deb':'zip',channel=currentChannel(current),intent='update'}){
   const envelope=JSON.parse(bytes.toString('utf8'));
   if(typeof envelope.payload!=='string'||typeof envelope.signature!=='string')throw Error('更新清单签名无效。');
@@ -148,14 +157,16 @@ function manifest(bytes,key,{current,platform,arch,expected,format=platform==='l
     const compatible=value.dataFormat==='bridge-data-v1'||value.version==='2.2.1'&&value.dataFormat===undefined;
     if(!asset)return {version:value.version,notes,manualInstall:true,transition};
     if(asset.name!==name||!Number.isSafeInteger(asset.size)||asset.size<=0||asset.size>MAX_PACKAGE||!/^[a-f0-9]{64}$/.test(asset.sha256))throw Error('更新包校验信息不完整。');
-    return {version:value.version,notes,asset:{...asset,url:releaseUrl(value.version,name)},manualInstall:!compatible||platform==='linux'||format!=='zip',transition};
+    const delta=parseDeltaRef(asset,value.version);
+    return {version:value.version,notes,asset:{...asset,url:releaseUrl(value.version,name),...(delta?{delta}:{})},manualInstall:!compatible||platform==='linux'||format!=='zip',transition};
   }
   // Historical releases without signed Linux hashes can only offer the official
   // release page. Their public checksum file is not an authenticated manifest.
   if((platform==='linux'||platform==='win32'&&format==='exe')&&!asset)return {version:value.version,notes,manualRelease:true,
     releasePage:`https://github.com/${REPO}/releases/tag/v${value.version}`,transition};
   if(!asset||asset.name!==name||!Number.isSafeInteger(asset.size)||asset.size<=0||asset.size>MAX_PACKAGE||!/^[a-f0-9]{64}$/.test(asset.sha256))throw Error('更新包校验信息不完整。');
-  return {version:value.version,notes,asset:{...asset,url:releaseUrl(value.version,name)},
+  const delta=parseDeltaRef(asset,value.version);
+  return {version:value.version,notes,asset:{...asset,url:releaseUrl(value.version,name),...(delta?{delta}:{})},
     ...(platform==='win32'&&format==='exe'?{manualInstall:true,format:'exe'}:{}),transition};
 }
 async function transfer(fetch,url,{limit,signal,file,onProgress=()=>{},catalogue=false,connectTimeoutMs,stallTimeoutMs,mirrorConnectTimeoutMs,mirrorStallTimeoutMs}){
@@ -246,14 +257,204 @@ async function validCache(file,asset){
 async function cleanDownloadStaging(directory){
   try{
     for(const entry of await fs.readdir(directory,{withFileTypes:true}))
-      if(entry.isDirectory()&&/^download-[A-Za-z0-9]+$/.test(entry.name))
+      if(entry.isDirectory()&&/^(?:download|delta)-[A-Za-z0-9-]+$/.test(entry.name))
         await fs.rm(path.join(directory,entry.name),{recursive:true,force:true});
   }catch(error){if(error.code!=='ENOENT')throw error;}
 }
+const MAX_DELTA_MANIFEST_BYTES=16*1024*1024;
+const MAX_DELTA_GAP=64*1024;
+const MAX_DELTA_BATCH=8*1024*1024;
+function validateDeltaRelPath(rel){
+  if(typeof rel!=='string'||!rel||rel.startsWith('/')||rel.endsWith('/')||rel.includes('\\')||rel.includes(':')||rel.includes('\0')||
+    rel.split('/').some(seg=>!seg||seg==='.'||seg==='..'))throw Error('更新包包含无效路径。');
+  return rel;
+}
+function coalesceDeltaBatches(entries){
+  const list=entries.filter(e=>e.compSize>0).sort((a,b)=>a.offset-b.offset);
+  const batches=[];
+  for(const entry of list){
+    const start=entry.offset,end=entry.offset+entry.compSize-1;
+    const prev=batches[batches.length-1];
+    if(prev&&start<=prev.end+1+MAX_DELTA_GAP&&(end-prev.start+1)<=MAX_DELTA_BATCH){
+      if(end>prev.end)prev.end=end;
+      prev.entries.push(entry);
+    }else batches.push({start,end,entries:[entry]});
+  }
+  return batches;
+}
+async function fetchRangeWithMirror(fetch,url,start,end,{signal,onChunk,transferOptions={}}){
+  allowedUrl(url);
+  const expectedLen=end-start+1;
+  const attempts=signal?.aborted?[['official',url,transferOptions.connectTimeoutMs??OFFICIAL_CONNECT_TIMEOUT_MS,transferOptions.stallTimeoutMs??OFFICIAL_STALL_TIMEOUT_MS]]:
+    [['official',url,transferOptions.connectTimeoutMs??OFFICIAL_CONNECT_TIMEOUT_MS,transferOptions.stallTimeoutMs??OFFICIAL_STALL_TIMEOUT_MS],
+     ['mirror',mirrorUrl(url),transferOptions.mirrorConnectTimeoutMs??MIRROR_CONNECT_TIMEOUT_MS,transferOptions.mirrorStallTimeoutMs??MIRROR_STALL_TIMEOUT_MS]];
+  let lastError;
+  for(const [idx,[label,target,connectMs,stallMs]] of attempts.entries()){
+    const attemptController=new AbortController();
+    const combined=signal?AbortSignal.any([signal,attemptController.signal]):attemptController.signal;
+    let connectTimer=null,stallTimer=null;
+    const resetStall=()=>{stopTimer(stallTimer);stallTimer=startTimer(()=>attemptController.abort(Object.assign(Error('更新下载超时。'),{code:'CMB_ATTEMPT_TIMEOUT'})),stallMs);};
+    try{
+      if(!combined.aborted)connectTimer=startTimer(()=>attemptController.abort(Object.assign(Error('更新连接超时。'),{code:'CMB_ATTEMPT_TIMEOUT'})),connectMs);
+      const response=await withAbortRace(fetch(allowedMirrorUrl(target),{signal:combined,headers:{'User-Agent':'Codex-Mobile-Bridge','Accept':'application/octet-stream','Range':`bytes=${start}-${end}`}}),combined);
+      stopTimer(connectTimer);connectTimer=null;
+      if(response.status!==206){
+        await response.body?.cancel?.();
+        throw Object.assign(Error(`服务器不支持 Range 请求（HTTP ${response.status}）`),{updateSource:label,noRange:response.status===200});
+      }
+      const cr=response.headers?.get?.('content-range')||'';
+      if(!cr.startsWith(`bytes ${start}-${end}/`)){
+        await response.body?.cancel?.();
+        throw Object.assign(Error('服务器返回的 Content-Range 无效。'),{updateSource:label});
+      }
+      const reader=response.body.getReader();
+      const chunks=[];let total=0;
+      try{
+        for(;;){
+          resetStall();
+          const {done,value}=await withAbortRace(reader.read(),combined);
+          stopTimer(stallTimer);stallTimer=null;
+          if(done)break;
+          total+=value.length;
+          if(total>expectedLen)throw Error('增量分片长度超出预期。');
+          chunks.push(Buffer.from(value));
+          onChunk?.(value.length,label);
+        }
+      }finally{stopTimer(stallTimer);stallTimer=null;await reader?.cancel?.().catch(()=>{});}
+      if(total!==expectedLen)throw Error('增量分片字节数不匹配。');
+      return {bytes:Buffer.concat(chunks),source:label};
+    }catch(error){
+      stopTimer(connectTimer);stopTimer(stallTimer);
+      lastError=error;
+      if(signal?.aborted||idx===attempts.length-1)throw error;
+    }
+  }
+  throw lastError||Error('无法获取增量更新分片。');
+}
+async function assembleIncrementalPackage({fetch,asset,targetDir,platform,directory,onProgress=()=>{},transferOptions={}}){
+  const delta=asset?.delta;
+  if(!delta?.url||!targetDir)throw Error('无可用增量清单。');
+  const signal=AbortSignal.timeout(15*60*1000);
+  const dlManifest=await transfer(fetch,delta.url,{signal,limit:MAX_DELTA_MANIFEST_BYTES,...transferOptions});
+  if(dlManifest.size!==delta.size||dlManifest.sha256!==delta.sha256)throw Error('增量清单校验失败。');
+  const manifestObj=JSON.parse(zlib.gunzipSync(dlManifest.bytes).toString('utf8'));
+  if(manifestObj?.schema!==1||manifestObj.archiveSize!==asset.size||manifestObj.archiveSha256!==asset.sha256||!Array.isArray(manifestObj.entries)||manifestObj.entries.length>50000)
+    throw Error('增量清单与目标更新包不匹配。');
+
+  let localBase=targetDir;
+  if(platform==='darwin'&&path.basename(targetDir)==='Codex Mobile Bridge.app'&&manifestObj.entries.every(e=>e.path==='Codex Mobile Bridge.app'||e.path.startsWith('Codex Mobile Bridge.app/'))){
+    localBase=path.dirname(targetDir);
+  }
+
+  const seen=new Set();let unpackedTotal=0;
+  const reused=[],changed=[],dirs=[],symlinks=[];
+  for(const entry of manifestObj.entries){
+    const rel=validateDeltaRelPath(entry.path);
+    const fold=rel.toLowerCase();if(seen.has(fold))throw Error('增量清单路径重复。');seen.add(fold);
+    const kind=entry.kind||'file';
+    unpackedTotal+=entry.size||0;if(unpackedTotal>4*1024*1024*1024)throw Error('增量解压大小超限。');
+    if(kind==='dir'){dirs.push(rel);continue;}
+    if(kind==='symlink'){
+      if(platform==='win32'||typeof entry.target!=='string'||!entry.target||entry.target.includes('\\')||path.isAbsolute(entry.target))throw Error('增量清单包含无效链接。');
+      symlinks.push(entry);continue;
+    }
+    if(kind!=='file'||![0,8].includes(entry.method)||!/^[a-f0-9]{64}$/.test(entry.sha256||'')||entry.offset+entry.compSize>asset.size)
+      throw Error('增量清单条目无效。');
+    let matched=false;
+    try{
+      const src=path.join(localBase,rel);
+      const st=await fs.lstat(src);
+      if(st.isFile()&&!st.isSymbolicLink()&&st.size===entry.size){
+        const d=await digestFile(src);
+        if(d.sha256===entry.sha256)matched=true;
+      }
+    }catch{}
+    (matched?reused:changed).push(entry);
+  }
+
+  const batches=coalesceDeltaBatches(changed);
+  const downloadBytes=batches.reduce((sum,b)=>sum+(b.end-b.start+1),0);
+  const reusedBytes=reused.reduce((sum,e)=>sum+e.compSize,0);
+  if(reusedBytes<=0||downloadBytes>=Math.floor(asset.size*0.85))throw Error('增量复用率不足，使用整包下载。');
+
+  const stagingRoot=await fs.mkdtemp(path.join(directory,'delta-'));
+  const stagedDir=path.join(stagingRoot,'staged');
+  const deltaManifestPath=path.join(stagingRoot,'delta.json.gz');
+  try{
+    await fs.mkdir(stagedDir,{recursive:true});
+    await fs.writeFile(deltaManifestPath,dlManifest.bytes);
+    for(const rel of dirs)await fs.mkdir(path.join(stagedDir,rel),{recursive:true});
+
+    let reusedFiles=0,savedBytes=0;const retryRemote=[];
+    for(const entry of reused){
+      const src=path.join(localBase,entry.path),dst=path.join(stagedDir,entry.path);
+      try{
+        await fs.mkdir(path.dirname(dst),{recursive:true});
+        await fs.copyFile(src,dst);
+        const d=await digestFile(dst);
+        if(d.size!==entry.size||d.sha256!==entry.sha256)throw Error('changed');
+        reusedFiles++;savedBytes+=entry.compSize;
+      }catch{await fs.rm(dst,{force:true}).catch(()=>{});retryRemote.push(entry);}
+    }
+
+    const activeChanged=[...changed,...retryRemote];
+    const activeBatches=coalesceDeltaBatches(activeChanged);
+    const totalForUi=Math.max(1,activeBatches.reduce((sum,b)=>sum+(b.end-b.start+1),0));
+    const changedFiles=activeChanged.length;
+    let received=0,lastEmit=0;
+    onProgress({received:0,total:totalForUi,source:'official',incremental:true,reusedFiles,changedFiles,savedBytes});
+
+    for(const zeroEntry of activeChanged.filter(e=>e.compSize===0)){
+      const dst=path.join(stagedDir,zeroEntry.path);
+      await fs.mkdir(path.dirname(dst),{recursive:true});
+      const empty=Buffer.alloc(0);
+      if(createHash('sha256').update(empty).digest('hex')!==zeroEntry.sha256||zeroEntry.size!==0)throw Error('增量空文件校验失败。');
+      await fs.writeFile(dst,empty);
+    }
+
+    for(const batch of activeBatches){
+      const batchStart=received;
+      let batchRecv=0;
+      const {bytes,source}=await fetchRangeWithMirror(fetch,asset.url,batch.start,batch.end,{signal,transferOptions,onChunk:(n,srcLabel)=>{
+        batchRecv+=n;
+        const now=Date.now();
+        if(now-lastEmit>=120){
+          lastEmit=now;
+          onProgress({received:Math.min(totalForUi,batchStart+batchRecv),total:totalForUi,source:srcLabel,incremental:true,reusedFiles,changedFiles,savedBytes});
+        }
+      }});
+      received+=batch.end-batch.start+1;
+      for(const entry of batch.entries){
+        const slice=bytes.subarray(entry.offset-batch.start,entry.offset-batch.start+entry.compSize);
+        const raw=entry.method===8?zlib.inflateRawSync(slice):slice;
+        if(raw.length!==entry.size||createHash('sha256').update(raw).digest('hex')!==entry.sha256)
+          throw Error(`增量条目校验失败：${entry.path}`);
+        const dst=path.join(stagedDir,entry.path);
+        await fs.mkdir(path.dirname(dst),{recursive:true});
+        await fs.writeFile(dst,raw);
+        if(platform!=='win32'&&entry.mode)await fs.chmod(dst,(entry.mode&0o777)||0o644);
+      }
+      onProgress({received:Math.min(totalForUi,received),total:totalForUi,source,incremental:true,reusedFiles,changedFiles,savedBytes});
+    }
+
+    for(const linkEntry of symlinks){
+      if(createHash('sha256').update(Buffer.from(linkEntry.target,'utf8')).digest('hex')!==linkEntry.sha256)
+        throw Error('增量符号链接校验失败。');
+      const dst=path.join(stagedDir,linkEntry.path);
+      await fs.mkdir(path.dirname(dst),{recursive:true});
+      await fs.symlink(linkEntry.target,dst);
+    }
+    const localStaged=localBase!==targetDir?path.join(stagedDir,path.basename(targetDir)):stagedDir;
+    return {stagingRoot,stagedDir:localStaged,deltaManifest:deltaManifestPath,deltaSha256:dlManifest.sha256,downloadedBytes:received,savedBytes,reusedFiles,changedFiles};
+  }catch(error){
+    await fs.rm(stagingRoot,{recursive:true,force:true}).catch(()=>{});
+    throw error;
+  }
+}
 class Updater{
-  constructor({current,platform=process.platform,arch=process.arch,format=platform==='linux'?'deb':'zip',key,fetch,catalogueFetch=fetch,directory,install,preflight,supported=true,installSupported=supported,skipFile,onChange,installDirProtected=false,transferOptions={}}){
+  constructor({current,platform=process.platform,arch=process.arch,format=platform==='linux'?'deb':'zip',key,fetch,catalogueFetch=fetch,directory,install,preflight,supported=true,installSupported=supported,skipFile,onChange,installDirProtected=false,installTarget,transferOptions={}}){
     if(platform!=='linux'&&format==='deb')format='zip';
-    Object.assign(this,{current,platform,arch,format,key,fetch,catalogueFetch,directory,apply:install,preflight,supported,installSupported,skipFile,onChange,installDirProtected:!!installDirProtected,transferOptions:transferOptions||{}});
+    Object.assign(this,{current,platform,arch,format,key,fetch,catalogueFetch,directory,apply:install,preflight,supported,installSupported,skipFile,onChange,installDirProtected:!!installDirProtected,installTarget,transferOptions:transferOptions||{}});
     this.currentChannel=currentChannel(current);this.channel=this.currentChannel;this.checkToken=0;
     this.catalogueAssets=new Map();this.cacheHandoffs=new Set();this.catalogueToken=0;
     this.set(supported?'idle':'unsupported');
@@ -485,20 +686,34 @@ class Updater{
     if(this.busy)return this.status();
     if(!this.candidate||this.checking||this.skipping||candidateId!==undefined&&candidateId!==this.candidate.id)throw Error('请先检查更新。');
     if(this.candidate.transition.intent!=='update'&&(!confirmed||candidateId!==this.candidate.id))throw Error('请确认所选版本后再安装。');
-    const candidate=this.candidate,details=this.details(candidate);let archive;
+    const candidate=this.candidate,details=this.details(candidate);let archive,deltaPackage;
     this.set('preparing',details);
     try{
       if(candidate.manualRelease){await this.apply(candidate);return this.set('manual-release',details);}
       if(!(this.installDirProtected&&candidate.manualInstall))await this.preflight?.();
-      archive=await this.package(candidate,details);
+      const targetDir=this.installTarget;
+      const cacheCandidate=candidate.asset?path.join(this.directory,cacheName(candidate,this.platform,this.arch,candidate.format||this.format)):null;
+      const hasCached=cacheCandidate&&await validCache(cacheCandidate,candidate.asset);
+      if(!hasCached&&!candidate.manualInstall&&(candidate.format||this.format)==='zip'&&candidate.asset?.delta&&targetDir){
+        try{
+          await fs.mkdir(this.directory,{recursive:true,mode:0o700});
+          this.set('downloading',{...details,received:0,total:0,incremental:true});
+          deltaPackage=await assembleIncrementalPackage({fetch:this.fetch,asset:candidate.asset,targetDir,platform:this.platform,directory:this.directory,transferOptions:this.transferOptions,
+            onProgress:(prog)=>this.set('downloading',{...details,...prog})});
+        }catch{deltaPackage=undefined;}
+      }
+      if(!deltaPackage)archive=await this.package(candidate,details);
       this.set('preparing',details);
       // Complete packages remain available after a successful restart and may
       // be removed only through the desktop cache-management confirmation.
-      const outcome=await this.apply({...candidate,archive});
-      if(outcome?.state==='installer-handoff')this.cacheHandoffs.add(path.basename(archive));
+      const outcome=deltaPackage
+        ?await this.apply({...candidate,stagedDir:deltaPackage.stagedDir,deltaManifest:deltaPackage.deltaManifest,deltaSha256:deltaPackage.deltaSha256})
+        :await this.apply({...candidate,archive});
+      if(outcome?.state==='installer-handoff'&&archive)this.cacheHandoffs.add(path.basename(archive));
       if(candidate.manualInstall||this.platform==='linux')return this.set(outcome?.state==='installer-handoff'?'installer-handoff':'downloaded',{...details,path:archive});
       return this.set('restarting',details);
     }catch(error){return this.set('error',{...details,message:error.message,...(error?.updateSource?{source:error.updateSource}:{}),...(archive&&(candidate.manualInstall||this.platform==='linux')?{path:archive}:{})});}
+    finally{if(deltaPackage?.stagingRoot)await fs.rm(deltaPackage.stagingRoot,{recursive:true,force:true}).catch(()=>{});}
   }
 }
-module.exports={Updater,activeUpdateHandoff,version,compare,manifest,assetName,allowedUrl,allowedCatalogueUrl,allowedMirrorUrl,mirrorUrl,releaseUrl,RELEASES,MIRROR,OFFICIAL_CONNECT_TIMEOUT_MS,OFFICIAL_STALL_TIMEOUT_MS,MIRROR_CONNECT_TIMEOUT_MS,MIRROR_STALL_TIMEOUT_MS,transfer,cacheName,validCache,cleanDownloadStaging};
+module.exports={Updater,activeUpdateHandoff,version,compare,manifest,assetName,allowedUrl,allowedCatalogueUrl,allowedMirrorUrl,mirrorUrl,releaseUrl,RELEASES,MIRROR,OFFICIAL_CONNECT_TIMEOUT_MS,OFFICIAL_STALL_TIMEOUT_MS,MIRROR_CONNECT_TIMEOUT_MS,MIRROR_STALL_TIMEOUT_MS,transfer,cacheName,validCache,cleanDownloadStaging,assembleIncrementalPackage,fetchRangeWithMirror,coalesceDeltaBatches};

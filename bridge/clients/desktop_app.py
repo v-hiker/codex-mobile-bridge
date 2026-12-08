@@ -12,6 +12,14 @@ def _native():
     return native_desktop(sys.platform)
 
 
+def _resolved_normcase(path):
+    """Resolve an external process path without failing on untrusted mount points."""
+    try:
+        return os.path.normcase(str(Path(path).resolve()))
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
 def process_inventory(executables):
     """One uncached display snapshot; control operations perform fresh checks."""
     result = {Path(executable): {'pids': [], 'commands': {}} for executable in executables}
@@ -20,7 +28,8 @@ def process_inventory(executables):
         return result
 
     def match(executable):
-        return targets.get(os.path.normcase(str(Path(executable).resolve())))
+        resolved = _resolved_normcase(executable)
+        return targets.get(resolved) if resolved is not None else None
 
     _native().inventory(result, match)
     return result
@@ -87,7 +96,7 @@ class DesktopApp:
 
     def processes(self):
         expected = os.path.normcase(str(self.executable))
-        return _native().processes(lambda path: os.path.normcase(str(Path(path).resolve())) == expected)
+        return _native().processes(lambda path: _resolved_normcase(path) == expected)
 
     def stop(self, *, runtime_pids=(), gui_pids=None, provider=None, selected_pids=None):
         if sys.platform == 'win32' and provider in ('codex', 'zcode'):

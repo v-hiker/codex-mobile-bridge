@@ -692,6 +692,31 @@ class DeepSeekMigrationTests(unittest.TestCase):
             self.assertFalse(self.new.call('status')['updateRequired'])
         self.assertFalse(self.new.legacy_protocol)
 
+    def test_compatible_official_sources_accept_069ba77e_lf_and_crlf_digests(self):
+        from bridge.clients.deepseek.setup import verified_directory
+
+        entry = json.loads(self.old._line()[2:])
+        source = self.old.directory/'mobile-host.mjs'
+        source_bytes = b'// simulated 069ba77e official release\n'
+        source.write_bytes(source_bytes)
+        real_sha256 = hashlib.sha256
+
+        def selective_sha256(digest):
+            def _fn(data=b''):
+                if data == source_bytes:
+                    return Mock(hexdigest=Mock(return_value=digest))
+                return real_sha256(data)
+            return _fn
+
+        for digest in (
+            '09ee614a174ee873c084a6e414e25fd02a24d91f8e78c66989b057992ffb5ef0',
+            'b01095441868d1cd719be1fc207a46fed569111892eed877c9aab13fda6a045d',
+        ):
+            with patch('bridge.clients.deepseek.setup.hashlib.sha256', side_effect=selective_sha256(digest)):
+                self.assertEqual(verified_directory(entry, self.home), (self.old.directory, False))
+        with patch('bridge.clients.deepseek.setup.hashlib.sha256', side_effect=selective_sha256('0' * 64)):
+            self.assertIsNone(verified_directory(entry, self.home))
+
 
 if __name__ == '__main__':
     unittest.main()

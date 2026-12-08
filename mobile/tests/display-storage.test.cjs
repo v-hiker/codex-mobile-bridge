@@ -30,3 +30,13 @@ test('toolbar layout persists across a fresh transfer document and ignores a lat
  const changed=page(store);changed.window.dispatchEvent({type:'bridge-composer-preferences-change',detail:{layout:{bottomLeft:['context']}}});await tick();
  assert.equal(changed.events.some(e=>e.type==='bridge-composer-preferences-restored'),false);
 });
+
+test('list-mode and source-filter preferences persist across LAN and remote documents',async()=>{
+ const store=new Map(),lan=page(store);await tick();
+ lan.window.dispatchEvent({type:'bridge-list-preferences-change',detail:{listMode:'project',sourceFilter:'desktop'}});await tick();
+ const remote=page(store);await tick();
+ assert.deepEqual(JSON.parse(remote.storage.get('bridge-list-preferences')),{listMode:'project',sourceFilter:'desktop'});
+ assert.deepEqual(remote.events.find(e=>e.type==='bridge-list-preferences-restored').detail,{listMode:'project',sourceFilter:'desktop'});
+ const edited=page(store);edited.window.dispatchEvent({type:'bridge-list-preferences-change',detail:{listMode:'recent',sourceFilter:'all'}});await tick();
+ assert.equal(edited.events.some(e=>e.type==='bridge-list-preferences-restored'),false);
+});

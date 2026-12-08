@@ -1,6 +1,6 @@
 :root {
-  --ui-font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", "Inter", sans-serif;
-  --ui-font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --ui-font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei UI", "Segoe UI", "Inter", sans-serif;
+  --ui-font-mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
 
   /* Radius scale */
   --ui-radius-dialog: 30px;      /* pad 14px -> stage 16px */
@@ -54,6 +54,8 @@
   --ui-iris-11: #5753C6;
 
   --ui-amber-9: #FFC53D;
+  --ui-amber-soft: #FFF6DF;
+  --ui-amber-ink: #8A5800;
 
   /* Gateway status bar */
   --ui-hero-idle-bg: #FFFFFF;
@@ -110,6 +112,9 @@
 
     --ui-iris-3: #202248;
     --ui-iris-11: #B1A9FF;
+
+    --ui-amber-soft: #2E2511;
+    --ui-amber-ink: #F5C76A;
 
 
     /* Gateway status bar */

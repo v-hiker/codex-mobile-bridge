@@ -1,15 +1,33 @@
 'use strict';
 const qrEntries=new Map();
 let networkPairing=null;
+let transferPicker=null;
 let qrPolling=false,qrTick=null,qrPoll=null,pairingCopyTimer;
 function pairingLabel(tag,text,cls=''){
   const node=document.createElement(tag);node.textContent=text;if(cls)node.className=cls;return node;
 }
-function appendPairing(card,url,running,{dialog=false,transfer=!dialog}={}){
+function qrIconSvg(){
+  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+  svg.setAttribute('viewBox','0 0 24 24');
+  svg.setAttribute('aria-hidden','true');
+  const path=document.createElementNS('http://www.w3.org/2000/svg','path');
+  path.setAttribute('d','M4 4h6v6H4zm10 0h6v6h-6zM4 14h6v6H4zm10 0h3v3h3v3h-6zm6 0v1');
+  svg.append(path);
+  return svg;
+}
+function updateTransferToggleState(entry){
+  if(!transferPicker||transferPicker.activeUrl!==entry?.url)return;
+  const open=Boolean(entry.node.open&&entry.running);
+  transferPicker.toggle.disabled=!entry.running;
+  transferPicker.toggle.setAttribute('aria-expanded',String(open));
+  transferPicker.toggleLabel.textContent=entry.running?t(open?'收起二维码':'扫码选择会话'):t('网关未启动');
+  transferPicker.stage.hidden=!open;
+}
+function appendPairing(card,url,running,{dialog=false,transfer=!dialog,mount=true}={}){
   const key=(dialog?(transfer?'transfer-dialog:':'dialog:'):'transfer:')+url;
   let entry=qrEntries.get(key);
   if(!entry){
-    const node=document.createElement(dialog?'div':'details'),image=document.createElement('img');
+    const node=document.createElement('div'),image=document.createElement('img');
     node.className=dialog?'qr-frame squircle':'qr-entry';
     image.width=image.height=320;image.hidden=true;
     const status=pairingLabel('p','',dialog?'qr-message':'qr-status');
@@ -21,12 +39,15 @@ function appendPairing(card,url,running,{dialog=false,transfer=!dialog}={}){
       entry.countdown=pairingLabel('p','','qr-meta tabular');
       node.append(image,status,error);
     }else{
-      const summary=pairingLabel('summary',''),body=pairingLabel('div','','qr-body');
+      node.open=false;
+      node.dataset.transferUrl=url;
+      const body=pairingLabel('div','','qr-body');
+      const frame=pairingLabel('div','','qr-frame squircle');
       const hint=pairingLabel('p','','hint'),privacy=pairingLabel('p','','hint');
-      Object.assign(entry,{summary,hint,privacy});
-      body.append(image,status,error,hint,privacy,refresh);node.append(summary,body);
-      summary.onclick=event=>{if(!entry.running)event.preventDefault();};
-      node.ontoggle=()=>{if(node.open&&entry.running)refreshPairing(entry);else clearPairing(entry);};
+      frame.hidden=true;
+      frame.append(image);
+      Object.assign(entry,{frame,hint,privacy});
+      body.append(frame,status,error,hint,privacy,refresh);node.append(body);
     }
     refresh.onclick=()=>refreshPairing(entry);
     qrEntries.set(key,entry);
@@ -34,10 +55,7 @@ function appendPairing(card,url,running,{dialog=false,transfer=!dialog}={}){
   entry.running=running;
   if(!running&&entry.node.open)entry.node.open=false;
   if(dialog)card.prepend(entry.node,entry.countdown);
-  else{
-    entry.summary.setAttribute('aria-disabled',String(!running));
-    card.append(entry.node);
-  }
+  else if(mount&&card)card.append(entry.node);
   renderPairingEntry(entry);
   return entry;
 }
@@ -46,12 +64,113 @@ function renderTransferEntries(value){
   if(!container)return;
   const {runtime}=value;
   const urls=value.urls.filter(url=>!isLoopbackAddress(url));
-  const signature=JSON.stringify([value.dataDir,runtime.instanceId,runtime.running,urls,BridgeI18n.language()]);
+  const options=urls.map(url=>{
+    const host=new URL(url).host;
+    const label=typeof connectionEntrances==='function'?connectionEntrances([url],value.preferences?.connections)[0]?.label:'';
+    return {url,text:label?`${t(label)} · ${host}`:host};
+  });
+  const signature=JSON.stringify([value.dataDir,runtime.instanceId,runtime.running,options,BridgeI18n.language()]);
   if(container.dataset.addresses===signature&&urls.every(url=>qrEntries.has('transfer:'+url)))return;
   container.dataset.addresses=signature;
-  container.replaceChildren();
-  for(const url of urls)appendPairing(container,url,runtime.running);
-  if(!urls.length)container.textContent=t('开启局域网或外网访问后，可扫码传输。');
+  const hadPreviousOpen=Boolean(transferPicker?.open&&runtime.running);
+  const previousUrl=transferPicker?.activeUrl;
+  if(!urls.length){
+    transferPicker=null;
+    container.replaceChildren(pairingLabel('p',t('开启局域网或外网访问后，可扫码传输。'),'hint local-transfer-empty'));
+    return;
+  }
+  const activeUrl=urls.includes(previousUrl)?previousUrl:(urls.find(url=>url.startsWith('http://'))||urls[0]);
+  const activeStillHadEntry=qrEntries.has('transfer:'+activeUrl);
+  const pickerWrap=pairingLabel('div','','local-transfer-picker');
+  const label=pairingLabel('label',t('传输入口'),'local-transfer-label');
+  label.htmlFor='local-transfer-select';
+  const controls=pairingLabel('div','','local-transfer-controls');
+  const select=document.createElement('select');
+  select.id='local-transfer-select';
+  select.className='local-transfer-select';
+  for(const item of options){
+    const opt=document.createElement('option');
+    opt.value=item.url;
+    opt.textContent=item.text;
+    select.append(opt);
+  }
+  const toggle=pairingLabel('button','','qr-pill-btn local-transfer-toggle');
+  toggle.type='button';
+  const toggleLabel=pairingLabel('span','');
+  toggle.append(qrIconSvg(),toggleLabel);
+  controls.append(select,toggle);
+  pickerWrap.append(label,controls);
+  const stage=pairingLabel('div','','local-transfer-stage');
+  stage.hidden=true;
+  container.replaceChildren(pickerWrap,stage);
+
+  transferPicker={select,toggle,toggleLabel,stage,activeUrl,open:false};
+  const outerDetails=$('local-data-transfer');
+  if(outerDetails&&!outerDetails.dataset.transferToggleBound){
+    outerDetails.dataset.transferToggleBound='true';
+    outerDetails.addEventListener('toggle',()=>{
+      if(!outerDetails.open&&transferPicker?.activeUrl){
+        const cur=qrEntries.get('transfer:'+transferPicker.activeUrl);
+        if(cur&&cur.node.open){
+          cur.node.open=false;
+          transferPicker.open=false;
+          clearPairing(cur);
+          renderPairingEntry(cur);
+        }
+      }
+    });
+  }
+
+  for(const url of urls)appendPairing(stage,url,runtime.running,{mount:false});
+  select.value=activeUrl;
+  const activeEntry=qrEntries.get('transfer:'+activeUrl);
+  if(activeEntry){
+    stage.replaceChildren(activeEntry.node);
+    const shouldStayOpen=hadPreviousOpen&&activeStillHadEntry&&Boolean(activeEntry.node.open);
+    activeEntry.node.open=shouldStayOpen;
+    transferPicker.open=shouldStayOpen;
+    renderPairingEntry(activeEntry);
+  }
+
+  select.onchange=()=>{
+    if(!transferPicker)return;
+    const prev=qrEntries.get('transfer:'+transferPicker.activeUrl);
+    const wasOpen=Boolean(prev?.node.open&&prev.running);
+    if(prev&&prev.node.open){
+      prev.node.open=false;
+      clearPairing(prev);
+      renderPairingEntry(prev);
+    }
+    transferPicker.activeUrl=select.value;
+    const next=qrEntries.get('transfer:'+transferPicker.activeUrl);
+    if(!next)return;
+    stage.replaceChildren(next.node);
+    if(wasOpen&&next.running){
+      next.node.open=true;
+      transferPicker.open=true;
+      refreshPairing(next);
+    }else{
+      next.node.open=false;
+      transferPicker.open=false;
+      renderPairingEntry(next);
+    }
+  };
+
+  toggle.onclick=()=>{
+    if(!transferPicker)return;
+    const entry=qrEntries.get('transfer:'+transferPicker.activeUrl);
+    if(!entry||!entry.running)return;
+    if(entry.node.open){
+      entry.node.open=false;
+      transferPicker.open=false;
+      clearPairing(entry);
+      renderPairingEntry(entry);
+    }else{
+      entry.node.open=true;
+      transferPicker.open=true;
+      refreshPairing(entry);
+    }
+  };
 }
 function bindNetworkPairing(){
   $('pairing-download').onclick=()=>api.open('releases').catch(showError);
@@ -125,10 +244,11 @@ function renderPairingEntry(entry){
     }
     return;
   }
-  entry.summary.textContent=t('扫码选择会话')+' '+new URL(entry.url).host+(entry.running?'':' ('+t('网关未启动')+')');
+  if(entry.frame)entry.frame.hidden=!active;
   entry.status.textContent=message?t(message):active?t('剩余有效时间：')+time:'';
   entry.hint.textContent=t('使用新版手机 App 扫码，选择要保存到手机的会话，核对下载量后开始传输。');
   entry.privacy.textContent=t('二维码 5 分钟内有效，仅可使用一次。持有码即可登录，请勿分享截图；收起或刷新会撤销旧码。手机 App 绑定后可持续使用，直到退出登录或在“登录设备”中撤销；浏览器遵循登录有效期设置。');
+  updateTransferToggleState(entry);
 }
 function renderPairing(){for(const entry of qrEntries.values())renderPairingEntry(entry);}
 function refreshPairing(entry){
@@ -153,6 +273,7 @@ function refreshPairing(entry){
 function clearPairing(entry){
   const grant=entry.grant;entry.generation++;entry.grant=null;entry.busy=false;
   entry.image.removeAttribute('src');entry.image.hidden=true;
+  if(entry.frame)entry.frame.hidden=true;
   if(grant)api.pairing({action:'revoke',id:grant.id}).catch(()=>{});
   syncPairingClocks();
 }

@@ -65,9 +65,15 @@ async function install(archive,target,work,phase,reinstall=false){
     await fs.rm(target,{recursive:true,force:true});execFileSync('ditto',[source,target]);
     await fs.rm(unpack,{recursive:true});
   }else if(process.platform==='win32'){
-    // NSIS requires /D last and unquoted. Reject shell metacharacters in paths.
-    assert.ok(!/["\r\n&|<>^%]/.test(archive+target),'Unsafe installer path');
-    execFileSync('python',['-c',`import subprocess,sys; subprocess.run('"'+sys.argv[1]+'" /S /D='+sys.argv[2],check=True,timeout=180)`,archive,target],{timeout:190000,stdio:'inherit'});
+    const installerBytes=await fs.readFile(archive);
+    const isModernSilent=installerBytes.includes('Inno Setup Setup Data')||installerBytes.includes('CMBINST1');
+    if(isModernSilent){
+      execFileSync(archive,['/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-','/CURRENTUSER','/DIR='+target],{timeout:190000,stdio:'inherit'});
+    }else{
+      // NSIS requires /D last and unquoted. Reject shell metacharacters in paths.
+      assert.ok(!/["\r\n&|<>^%]/.test(archive+target),'Unsafe installer path');
+      execFileSync('python',['-c',`import subprocess,sys; subprocess.run('"'+sys.argv[1]+'" /S /D='+sys.argv[2],check=True,timeout=180)`,archive,target],{timeout:190000,stdio:'inherit'});
+    }
   }else{
     // Hosted ephemeral runner only. Explicitly permit downgrading for rollback.
     execFileSync('sudo',['apt-get','install','-y','--allow-downgrades',...(reinstall?['--reinstall']:[]),archive],{timeout:180000,stdio:'inherit'});

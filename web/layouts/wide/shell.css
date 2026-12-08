@@ -1,9 +1,10 @@
-.app{flex:1;min-height:0;display:grid;grid-template-columns:312px minmax(0,1fr)}aside{display:flex;flex-direction:column;border-right:1px solid var(--line);padding:8px 14px 0;background:var(--surface);min-height:0}
+.app{flex:1;min-height:0;display:grid;grid-template-columns:var(--sidebar-width,312px) minmax(0,1fr)}aside{display:flex;flex-direction:column;border-right:1px solid var(--line);padding:8px 14px 0;background:var(--surface);min-height:0}
 .chat-list-toggle{display:none}
+@media(min-width:1280px){:root{--sidebar-width:328px}}
 @media(min-width:1101px){
  .app{position:relative}
- .chat-list-toggle{display:flex;align-items:center;justify-content:center;position:absolute;left:303px;top:50%;transform:translateY(-50%);z-index:10;width:18px;height:38px;padding:0;border:1px solid var(--line);border-radius:999px;background:var(--raised);color:var(--muted);font-size:15px;line-height:1;opacity:.72;box-shadow:var(--shadow-xs);cursor:pointer;transition:opacity .15s ease,background-color .15s ease,border-color .15s ease,color .15s ease}
- .chat-list-toggle:hover{opacity:1;color:var(--text);border-color:var(--line-strong)}
+ .chat-list-toggle{display:flex;align-items:center;justify-content:center;position:absolute;left:calc(var(--sidebar-width,312px) - 10px);top:50%;transform:translateY(-50%);z-index:10;width:20px;height:40px;padding:0;border:1px solid var(--line);border-radius:999px;background:var(--raised);color:var(--muted);font-size:14px;line-height:1;opacity:.42;box-shadow:var(--shadow-xs);cursor:pointer;transition:opacity .15s ease,background-color .15s ease,border-color .15s ease,color .15s ease,box-shadow .15s ease}
+ .app:has(>aside:hover)>.chat-list-toggle,.app:has(>.desktop-sessions>.ds-list:hover)>.chat-list-toggle,.chat-list-toggle:hover,.chat-list-toggle:focus-visible{opacity:1;color:var(--text);border-color:var(--line-strong);box-shadow:var(--shadow-sm)}
  .app.chat-list-collapsed{grid-template-columns:24px minmax(0,1fr)}
  .app.chat-list-collapsed>#sidebar{display:none}
  .app.chat-list-collapsed>main{grid-column:2}

@@ -19,10 +19,13 @@ def _rows(commands=False, timeout=15):
 
 def inventory(result, match):
     for row in _rows(commands=True):
-        state = match(row['ExecutablePath'])
-        if state is not None:
-            pid = int(row['ProcessId']); state['pids'].append(pid)
-            state['commands'][pid] = row.get('CommandLine') or ''
+        try:
+            state = match(row['ExecutablePath'])
+            if state is not None:
+                pid = int(row['ProcessId']); state['pids'].append(pid)
+                state['commands'][pid] = row.get('CommandLine') or ''
+        except (KeyError, TypeError, ValueError, OSError):
+            continue
 
 
 def process_inventory(executables, *, timeout=None):
@@ -42,7 +45,14 @@ def process_inventory(executables, *, timeout=None):
 
 
 def processes(matches):
-    return [int(row['ProcessId']) for row in _rows() if matches(row['ExecutablePath'])]
+    matched = []
+    for row in _rows():
+        try:
+            if matches(row['ExecutablePath']):
+                matched.append(int(row['ProcessId']))
+        except (KeyError, TypeError, ValueError, OSError):
+            continue
+    return matched
 
 
 def commands(pids):

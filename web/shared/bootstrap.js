@@ -207,7 +207,7 @@
   }
   addRequiredSource(startWhenParsed.source);
   Array.from(document.querySelectorAll('script[data-bridge-src], #bridge-clipboard-script')).forEach(function (node) {
-    if (!node.dataset.bridgeFeature) addRequiredSource(node.getAttribute('data-bridge-src') || node.src);
+    if (!node.dataset.bridgeFeature || (english && node.dataset.bridgeFeature === 'i18n-en')) addRequiredSource(node.getAttribute('data-bridge-src') || node.src);
   });
   function diagnostics() {
     var missing = [];
@@ -405,7 +405,7 @@
   }
   function loadResources() {
     var styles = Array.from(document.querySelectorAll('link[data-bridge-href]')).filter(function (node) { return !node.dataset.bridgeFeature; }), next = 0, active = 0;
-    var scripts = Array.from(document.querySelectorAll('script[data-bridge-src]')).filter(function (node) { return !node.dataset.bridgeFeature; });
+    var scripts = Array.from(document.querySelectorAll('script[data-bridge-src]')).filter(function (node) { return !node.dataset.bridgeFeature || (english && node.dataset.bridgeFeature === 'i18n-en'); });
     var cloudPrefetch = window.BridgeCloudWeb === true, nextPreload = 0, activePreloads = 0;
     var probe = document.createElement('link');
     var canPreload = probe.relList && probe.relList.supports && probe.relList.supports('preload');

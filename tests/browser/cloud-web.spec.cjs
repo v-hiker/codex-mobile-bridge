@@ -65,7 +65,11 @@ test('account Web footer opens management panels and returns to the computer dir
  }
  await page.evaluate(()=>document.documentElement.classList.remove('bridge-mobile'));
  await page.locator('#sidebar .list-more').click();
+ await page.locator('.list-more-menu button[data-menu-action="preferences"]').click();
  const settings=page.locator('#appearance-dialog');
+ await settings.locator('[data-settings-tab="system"]').click();
+ const footerDisclosure=settings.locator('.settings-footer-disclosure');
+ if(!await footerDisclosure.evaluate(el=>el.open))await footerDisclosure.locator('summary').click();
  await expect(settings.locator('#appearance-pushplus')).toBeVisible();
  await settings.locator('.settings-action-row button[aria-label="第三方通知"]').click();
  await expect(page.locator('#notification-channels-dialog')).toBeVisible();

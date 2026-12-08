@@ -461,6 +461,8 @@ test('device usage is requested on open and signed-out users can clear selected 
     await expect(page.locator('#messages')).toContainText('Answer 89');
     expect(summaries).toBe(0);
     await page.locator('[data-open-appearance]:visible').first().click();
+    await page.locator('.list-more-menu button[data-menu-action="preferences"]').click();
+    await page.locator('#appearance-dialog [data-settings-tab="system"]').click();
     await page.locator('#transfer-usage').click();
     await expect(page.locator('#transfer-usage-dialog [data-usage]')).toContainText(/\d[\d,.]* [KMGT]?B/);
     expect(summaries).toBe(1);

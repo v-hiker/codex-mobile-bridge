@@ -90,6 +90,9 @@ STATIC = {"/file-actions.js": ("file-actions.js", "text/javascript; charset=utf-
           "/vendor/texmath.js": ("vendor/texmath.js", "text/javascript; charset=utf-8"),
           "/vendor/katex/katex.min.js": ("vendor/katex/katex.min.js", "text/javascript; charset=utf-8"),
           "/vendor/katex/katex.min.css": ("vendor/katex/katex.min.css", "text/css; charset=utf-8"),
+          "/i18n-en.js": ("shared/i18n-en.js", "text/javascript; charset=utf-8"),
+          "/core-views.css": ("core-views.css", "text/css; charset=utf-8"),
+          "/core-runtime.js": ("core-runtime.js", "text/javascript; charset=utf-8"),
           "/style.css": ("style.css", "text/css; charset=utf-8"),
           "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json"),
           "/manifest-dark.webmanifest": ("manifest-dark.webmanifest", "application/manifest+json"),
@@ -113,9 +116,9 @@ for _url, (_name, _mime) in list(STATIC.items()):
 
 
 @lru_cache(maxsize=64)
-def _assembled(paths, contents):
+def _assembled(paths, contents, sep=b''):
     # Cache assembly by the bytes actually read: file metadata may not change.
-    return b''.join(contents)
+    return sep.join(contents)
 
 
 def asset_bytes(web_dir, public_path):
@@ -124,7 +127,8 @@ def asset_bytes(web_dir, public_path):
         return (Path(web_dir) / sources).read_bytes()
     paths = tuple(str((Path(web_dir) / relative).resolve()) for relative in sources)
     contents = tuple(Path(path).read_bytes() for path in paths)
-    return _assembled(paths, contents)
+    sep = b'\n;\n' if public_path.endswith(('.js', '.mjs')) else b''
+    return _assembled(paths, contents, sep)
 
 
 VERSION_KEY = 'v'
@@ -199,7 +203,8 @@ def _read_tracked_source(web_dir, public_path, deps, routes, file_cache=None):
             deps[str(raw_path)] = sig
             paths.append(str(raw_path.resolve()))
             contents.append(data)
-        return _assembled(tuple(paths), tuple(contents))
+        sep = b'\n;\n' if public_path.endswith(('.js', '.mjs')) else b''
+        return _assembled(tuple(paths), tuple(contents), sep)
     for route, directory in ((FONT_ROUTE, 'vendor/katex/fonts'),
                              (PDF_CMAP_ROUTE, 'vendor/pdfjs/cmaps'),
                              (PDF_FONT_ROUTE, 'vendor/pdfjs/standard_fonts')):

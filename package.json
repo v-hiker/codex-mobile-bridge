@@ -14,7 +14,10 @@
     "icons:desktop": "electron scripts/build-icons.cjs",
     "pack:desktop": "electron-builder --dir --publish never",
     "build:mac": "electron-builder --mac dmg zip --publish never",
-    "build:windows": "electron-builder --win nsis zip --x64 --publish never",
+    "build:windows": "node scripts/build-windows-tauri.cjs",
+    "build:windows:tauri": "node scripts/build-windows-tauri.cjs",
+    "build:windows:electron": "electron-builder --win zip --x64 --publish never && node scripts/build-windows-installer.cjs",
+    "build:windows:installer": "node scripts/build-windows-installer.cjs",
     "build:linux": "electron-builder --linux AppImage deb --publish never",
     "test:linux-app": "node scripts/smoke-linux.cjs",
     "test:pairing": "electron scripts/smoke-pairing.cjs",
@@ -42,7 +45,9 @@
     },
     "files": [
       "desktop/**",
+      "!desktop-installer/**",
       "web/shared/i18n.js",
+      "web/shared/i18n-en.js",
       "web/shared/brand-icons.js",
       "web/shared/quota-continuation.js",
       "web/shared/dialog-dismiss.js",
@@ -93,7 +98,6 @@
       ],
       "icon": "desktop/assets/icon.ico",
       "target": [
-        "nsis",
         "zip"
       ],
       "artifactName": "Codex-Mobile-Bridge-${version}-Windows-${arch}.${ext}"
@@ -125,17 +129,6 @@
         "libasound2",
         "iproute2"
       ]
-    },
-    "nsis": {
-      "artifactName": "Codex-Mobile-Bridge-${version}-Windows-${arch}-Setup.${ext}",
-      "oneClick": false,
-      "perMachine": false,
-      "allowElevation": true,
-      "allowToChangeInstallationDirectory": true,
-      "include": "desktop/installer.nsh",
-      "createDesktopShortcut": true,
-      "createStartMenuShortcut": true,
-      "deleteAppDataOnUninstall": false
     }
   },
   "dependencies": {

@@ -44,7 +44,7 @@ async function fixture({missing='',auth='anonymous',hash='',language='zh',pairPe
   require('./fixtures/codex-entry-predicates.cjs')(context);
   const run=file=>vm.runInContext(fs.readFileSync(path.join(root,file),'utf8'),context,{filename:file});
   if(missing!=='bootstrap')run('web/shared/bootstrap.js');
-  const dependencies=['web/hosts/environment.js','web/hosts/browser-navigation.js','web/shared/i18n.js','web/features/accounts/quota-display.js','web/features/chat/list-sync.js','web/features/accounts/account.js','web/features/accounts/api-editor.js','web/features/accounts/accounts.js','web/features/chat/modes.js','web/features/chat/attachments.js','web/features/chat/activity.js','web/features/chat/fast-mode.js','web/features/chat/message-actions.js','web/shared/composer-icons.js','web/features/chat/permissions.js','web/features/chat/composer-commands.js'];
+  const dependencies=['web/hosts/environment.js','web/hosts/browser-navigation.js','web/shared/i18n-en.js','web/shared/i18n.js','web/features/accounts/quota-display.js','web/features/chat/list-sync.js','web/features/accounts/account.js','web/features/accounts/api-editor.js','web/features/accounts/accounts.js','web/features/chat/modes.js','web/features/chat/attachments.js','web/features/chat/activity.js','web/features/chat/fast-mode.js','web/features/chat/message-actions.js','web/shared/composer-icons.js','web/features/chat/permissions.js','web/features/chat/composer-commands.js'];
   for(const file of dependencies){if(file.endsWith('/'+missing+'.js'))continue;run(file);}
   run('web/shared/quota-continuation.js');
   try{run('web/shell/app.js');}catch(e){error=e;dispatch('error',{target:window,filename:'https://gateway.test/app.js',error:e,message:e.message});}
@@ -58,7 +58,7 @@ test('HTML applies the CSP-safe bootstrap before styles and provides status with
   assert.doesNotMatch(html.match(/<section id="bootstrap-status"[^>]*>/)[0],/\bhidden\b/);
   assert.match(html,/<section id="login" class="login" hidden>/);
   assert.ok(html.indexOf('src="/bootstrap.js"')<html.indexOf('id="bridge-shell-style"'));
-  assert.ok(html.indexOf('src="/bootstrap.js"')<html.indexOf('src="/host.js"'));
+  assert.ok(html.indexOf('src="/bootstrap.js"')<html.indexOf('data-bridge-src="/core-runtime.js"'));
   assert.doesNotMatch(html,/<script[^>]*>\s*[^<\s]|\son(?:click|error|load)=/);
 });
 

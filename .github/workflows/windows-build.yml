@@ -6,6 +6,10 @@ on:
         description: Sign update manifest and publish GitHub Release on fork
         type: boolean
         default: true
+      release_notes:
+        description: Release notes markdown body
+        type: string
+        default: ''
   workflow_call:
     inputs:
       publish_release:
@@ -50,7 +54,8 @@ jobs:
         run: npm run test:updater
       - name: Build Windows gateway runtime
         run: python scripts/build-desktop.py
-      - name: Build Windows NSIS installer and portable ZIP
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build Windows native installer and portable ZIP
         run: npm run build:windows
       - name: Sign fork update manifest and checksums
         shell: bash
@@ -75,7 +80,9 @@ jobs:
             COMMIT_SHA=$(git rev-parse --short HEAD)
             cat > dist/release-notes.txt <<EOF
           Fork automated build v${VERSION} (${COMMIT_SHA})
-          - Includes fork Windows UAC custom-directory installer support, tunnel Job Object cleanup, Codex navigation/runtime fixes, and modernized desktop UI.
+          - Migrated Windows desktop shell to Tauri v2 (Rust + Edge WebView2) and native single-file Rust + WebView2 installer/uninstaller.
+          - Added HTTP 206 Range + Ed25519 signed incremental delta updates (.delta.json.gz).
+          - Polished desktop Apple-HIG UI, mobile iOS inset-grouped cards / floating capsule dock / 64px thumb FAB, Tailscale asset caching & bundling, and Antigravity/Codex Windows fixes.
           - Signed with fork Ed25519 key for in-app updates from v-hiker/codex-mobile-bridge.
           EOF
           fi
@@ -88,6 +95,7 @@ jobs:
           path: |
             dist/desktop/*.exe
             dist/desktop/*.zip
+            dist/desktop/*.delta.json.gz
             dist/desktop/bridge-update.json
             dist/desktop/SHA256SUMS.txt
       - name: Publish signed GitHub Release on fork
@@ -107,7 +115,7 @@ jobs:
           git push origin "refs/tags/${TAG}" --force
 
           shopt -s nullglob
-          ASSETS=(dist/desktop/*.exe dist/desktop/*.zip dist/desktop/bridge-update.json dist/desktop/SHA256SUMS.txt)
+          ASSETS=(dist/desktop/*.exe dist/desktop/*.zip dist/desktop/*.delta.json.gz dist/desktop/bridge-update.json dist/desktop/SHA256SUMS.txt)
           if [ ${#ASSETS[@]} -eq 0 ]; then
             echo "No release assets found in dist/desktop." >&2
             exit 1

@@ -1,9 +1,9 @@
-.workbench-tabs{display:flex;align-items:center;gap:6px;padding:4px 20px;border-bottom:1px solid var(--line);min-height:38px;flex:none;background:color-mix(in srgb,var(--surface) 45%,var(--page))}
+.workbench-tabs{display:flex;align-items:center;gap:6px;padding:5px 20px;border-bottom:1px solid var(--line);min-height:40px;flex:none;background:var(--surface)}
 .wb-tabs{display:flex;gap:5px;overflow-x:auto;min-width:0;flex:1;scrollbar-width:thin}
 .workbench-tabs button{border:0;background:transparent;color:var(--muted);min-height:30px;border-radius:8px;font-size:12.5px}
-.wb-tab{display:flex;align-items:center;border-radius:8px;flex:none;max-width:200px;border:1px solid transparent;transition:background-color .14s ease,border-color .14s ease,color .14s ease,box-shadow .14s ease}
-.wb-tab:hover:not(.selected){background:var(--surface)}
-.wb-tab.selected{background:var(--raised);border-color:var(--line);box-shadow:var(--shadow-xs);font-weight:550}
+.wb-tab{display:flex;align-items:center;border-radius:9px;flex:none;max-width:200px;border:1px solid transparent;transition:background-color .14s ease,border-color .14s ease,color .14s ease,box-shadow .14s ease}
+.wb-tab:hover:not(.selected){background:color-mix(in srgb,var(--text) 4.5%,transparent)}
+.wb-tab.selected{background:var(--raised);border-color:var(--line);box-shadow:var(--shadow-xs);font-weight:600}
 .wb-tab.selected button{color:var(--text)}
 .wb-tab button:first-child{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;min-width:0;text-align:left;padding:4px 10px}
 .wb-tab button+button{width:32px;padding:0;flex:none}.wb-add{font-size:22px!important;width:40px;flex:none}

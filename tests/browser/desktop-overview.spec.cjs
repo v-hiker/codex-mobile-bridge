@@ -325,7 +325,9 @@ test('reopening network access recreates a removed transfer entry with its curre
   const check = await openOverview(page, browserName, {populated: true});
   const transfer = page.locator('#local-data-transfer');
   const entries = page.locator('#local-transfer-entries');
-  const entry = entries.locator('details').filter({hasText: '192.168.1.24:8787'});
+  const select = entries.locator('#local-transfer-select');
+  const toggle = entries.locator('.local-transfer-toggle');
+  const entry = entries.locator(`.qr-entry[data-transfer-url="${lan}"]`);
   await page.locator('[data-tab="network"]').click();
   await expect(transfer).not.toHaveAttribute('open', '');
   await expect(entries).toBeHidden();
@@ -334,6 +336,7 @@ test('reopening network access recreates a removed transfer entry with its curre
   await transfer.locator(':scope > summary').focus();
   await page.keyboard.press('Space');
   await expect(entries).toBeVisible();
+  await expect(select).toHaveValue(lan);
   await expect(entry).toHaveCount(1);
   await entry.evaluate(node => { overviewFixture.previousTransferEntry = node; });
   await page.locator('[data-tab="overview"]').click();
@@ -350,10 +353,9 @@ test('reopening network access recreates a removed transfer entry with its curre
   expect(await entry.evaluate(node => node === overviewFixture.previousTransferEntry)).toBe(false);
   await expect(transfer).toHaveAttribute('open', '');
   await expect(transfer.locator(':scope > summary')).toBeVisible();
-  const trigger = entry.locator('summary');
-  await trigger.click();
+  await toggle.click();
   await expect(entry.locator('img')).toBeVisible();
-  await trigger.click();
+  await toggle.click();
   await expect.poll(() => page.evaluate(() => overviewFixture.calls.pairing)).toEqual([
     {action: 'create', url: lan, purpose: 'history-transfer'}, {action: 'revoke', id: 'live-qr'},
   ]);

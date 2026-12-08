@@ -49,16 +49,19 @@ class DesktopConnectionsPanel {
     this.root.querySelector('[data-claude-data]').hidden=!home;
     const container=this.root.querySelector('[data-client-config="deepseek"] .client-auto-setup');
     if(container){
-      let actions=container.querySelector('.deepseek-recovery-actions');if(!actions){actions=document.createElement('div');actions.className='actions deepseek-recovery-actions';container.append(actions);}
-      const client=this.clients?.find(row=>row.id==='deepseek');
-      const showReconnect=!!(client?.backgroundRunning||client?.installed&&client.setupStatus==='failed'),showQuit=!!client?.running;
-      const disabled=!!(this.busy||this.scanning||this.choosingClient||this.hasUncertain()),key=JSON.stringify([showReconnect,showQuit,BridgeI18n.language?.()||'zh']);
-      if(actions.dataset.renderKey!==key){
-        actions.dataset.renderKey=key;actions.replaceChildren();
-        if(showReconnect){const reconnect=document.createElement('button');reconnect.type='button';reconnect.textContent=BridgeI18n.t('恢复并重新接入');reconnect.onclick=()=>this.recoverDeepseek(true);actions.append(reconnect);}
-        if(showQuit){const quit=document.createElement('button');quit.type='button';quit.textContent=BridgeI18n.t('完整退出');quit.onclick=()=>this.recoverDeepseek(false);actions.append(quit);}
+      const actions=container.querySelector(':scope > .actions');
+      if(actions){
+        const client=this.clients?.find(row=>row.id==='deepseek');
+        const showReconnect=!!(client?.backgroundRunning||client?.installed&&client.setupStatus==='failed'),showQuit=!!client?.running;
+        const disabled=!!(this.busy||this.scanning||this.choosingClient||this.hasUncertain()),key=JSON.stringify([showReconnect,showQuit,BridgeI18n.language?.()||'zh']);
+        if(actions.dataset.recoveryKey!==key){
+          actions.dataset.recoveryKey=key;
+          actions.querySelectorAll('[data-deepseek-recovery]').forEach(node=>node.remove());
+          if(showReconnect){const reconnect=document.createElement('button');reconnect.type='button';reconnect.dataset.deepseekRecovery='reconnect';reconnect.textContent=BridgeI18n.t('恢复并重新接入');reconnect.onclick=()=>this.recoverDeepseek(true);actions.append(reconnect);}
+          if(showQuit){const quit=document.createElement('button');quit.type='button';quit.dataset.deepseekRecovery='quit';quit.textContent=BridgeI18n.t('完整退出');quit.onclick=()=>this.recoverDeepseek(false);actions.append(quit);}
+        }
+        for(const button of actions.querySelectorAll('[data-deepseek-recovery]'))button.disabled=disabled;
       }
-      for(const button of actions.children)button.disabled=disabled;
     }
   }
   async refresh(){
@@ -342,6 +345,7 @@ class DesktopConnectionsPanel {
         nameStrong.textContent=t(client.name);
         const description=client.description||(client.kind==='wsl-claude-cli'?'WSL Claude Code':client.kind==='wsl-cli'?'WSL Codex CLI':({codex:'Codex Desktop',claude:'Claude Desktop',deepseek:'DeepSeek Harness',antigravity:'Google Antigravity'})[client.id]);
         nameSmall.textContent=description!==undefined?t(description):'';
+        nameSmall.title=nameSmall.textContent;
         const toggleDisabled=(!client.enabled&&!(client.selectable??client.configured))||this.scanning||this.busy||!!this.choosingClient||this.hasUncertain();
         toggle.checked=!!client.enabled;toggle.disabled=!!toggleDisabled;
         toggle.setAttribute('aria-label',t('启用')+' '+client.name);
@@ -357,6 +361,7 @@ class DesktopConnectionsPanel {
         const reasonText=failure?ClientLifecycle.failureMessage(failure):state.reason;
         const nextReason=reasonText!==undefined?t(reasonText):'';
         if(reasonSmall.textContent!==nextReason)reasonSmall.textContent=nextReason;
+        if(reasonSmall.title!==nextReason)reasonSmall.title=nextReason;
         account.dataset.clientAccount=client.id;
         if(client.id!=='codex'&&!this.accountPanels[client.id]?.value){
           const accountTitle=client.configured?'已配置':'待配置',accountNotice=client.accountNotice||(client.kind==='codex-local'?'独立管理账号与 API':['wsl-cli','wsl-claude-cli'].includes(client.kind)?'在网关中管理 WSL 账号与 API':'在网关管理账号与API');
@@ -378,7 +383,7 @@ class DesktopConnectionsPanel {
           actionSpecs.push({key:'retry',text:t('重试连接'),className:'primary',disabled:this.busy||this.scanning||!!this.choosingClient||this.hasUncertain(),onClick:()=>this.toggleClient(client.id,true)});
         }
         if(!failure?.uncertain&&['codex','zcode'].includes(client.id)&&state.canInitialize&&this.gatewayRunning!==false){
-          actionSpecs.push({key:'initialize',text:t(state.initializeLabel),className:'',disabled:this.busy||this.scanning||!!this.choosingClient||this.hasUncertain(),onClick:()=>this.toggleClient(client.id,true,{initializeDesktop:true})});
+          actionSpecs.push({key:'initialize',text:t(state.initializeLabel),className:'primary',disabled:this.busy||this.scanning||!!this.choosingClient||this.hasUncertain(),onClick:()=>this.toggleClient(client.id,true,{initializeDesktop:true})});
         }
         if(!failure&&client.id==='deepseek'&&client.backgroundRunning&&(!client.mainRunning||['restart-required','failed'].includes(client.setupStatus))){
           actionSpecs.push({key:'deepseek-recover',text:t('恢复并重新接入'),className:'primary',disabled:this.busy||this.scanning||!!this.choosingClient||this.hasUncertain(),onClick:()=>this.recoverDeepseek(true)});
@@ -399,6 +404,7 @@ class DesktopConnectionsPanel {
         if(!client.enabled&&client.running&&client.canQuitDesktop!==false&&this.gatewayRunning!==false){
           actionSpecs.push({key:'quit-desktop',text:t('关闭电脑 App…'),className:'',disabled:this.busy||this.scanning||!!this.choosingClient||this.hasUncertain(),onClick:()=>this.toggleClient(client.id,false)});
         }
+        if(actionSpecs.length&&!manageClass)manageClass='connection-secondary';
         actionSpecs.push({key:'manage',text:t(manageLabel),className:manageClass,disabled:false,onClick:()=>this.manageClient(entry.client)});
         const sameActions=entry.actionEntries.length===actionSpecs.length&&entry.actionEntries.every((item,idx)=>item.key===actionSpecs[idx].key);
         if(sameActions){

@@ -1,0 +1,846 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Codex Mobile Bridge Installer</title>
+  <style>
+    :root {
+      --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei UI", "Segoe UI", "Inter", sans-serif;
+      --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+      --canvas: #F5F5F7;
+      --surface: #FFFFFF;
+      --inset: #F0F0F3;
+      --hover: #E7E7EC;
+      --hairline: #E5E5EA;
+      --ink-1: #141418;
+      --ink-2: rgba(0, 0, 0, 0.72);
+      --ink-3: rgba(0, 0, 0, 0.52);
+      --primary: #2563EB;
+      --primary-hover: #1D4ED8;
+      --primary-soft: #EBF1FF;
+      --on-primary: #FFFFFF;
+      --on-primary-soft: #1D4ED8;
+      --jade-bg: #E6F6EB;
+      --jade-fg: #208368;
+      --amber-bg: #FFF6DF;
+      --amber-fg: #8A5800;
+      --err-bg: #FDF3F1;
+      --err-fg: #C63222;
+      --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.04), 0 0 0 1px rgba(0, 0, 0, 0.04);
+      --ease: cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --canvas: #101012;
+        --surface: #202023;
+        --inset: #2B2B30;
+        --hover: #35353B;
+        --hairline: #323236;
+        --ink-1: #F2F2F5;
+        --ink-2: rgba(255, 255, 255, 0.80);
+        --ink-3: rgba(255, 255, 255, 0.54);
+        --primary: #3B82F6;
+        --primary-hover: #60A5FA;
+        --primary-soft: #1F3050;
+        --on-primary-soft: #7DB2FF;
+        --jade-bg: #132D21;
+        --jade-fg: #1FD8A4;
+        --amber-bg: #2E2511;
+        --amber-fg: #F5C76A;
+        --err-bg: #2E1311;
+        --err-fg: #FF8A80;
+        --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.28), 0 0 0 1px rgba(255, 255, 255, 0.06);
+      }
+    }
+    * { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background: var(--canvas);
+      color: var(--ink-1);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      line-height: 1.45;
+      overflow: hidden;
+      -webkit-font-smoothing: antialiased;
+    }
+    .shell {
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      padding: 20px 22px 18px;
+      gap: 14px;
+    }
+    .hero {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+    }
+    .hero-left {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      min-width: 0;
+    }
+    .app-icon {
+      width: 52px;
+      height: 52px;
+      border-radius: 13px;
+      flex-shrink: 0;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.10);
+      background: var(--surface);
+      object-fit: cover;
+    }
+    .hero-meta { min-width: 0; }
+    .hero-title {
+      font-size: 18px;
+      font-weight: 600;
+      letter-spacing: -0.015em;
+      margin: 0 0 4px 0;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .badges {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 11px;
+      font-weight: 500;
+      padding: 2px 8px;
+      border-radius: 9999px;
+      background: var(--inset);
+      color: var(--ink-2);
+    }
+    .pill-ver { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+    .pill-upgrade { background: var(--primary-soft); color: var(--on-primary-soft); }
+    .pill-fresh { background: var(--jade-bg); color: var(--jade-fg); }
+    .pill-uninstall { background: var(--err-bg); color: var(--err-fg); }
+    .lang-seg {
+      display: inline-flex;
+      background: var(--inset);
+      padding: 2px;
+      border-radius: 9px;
+      flex-shrink: 0;
+    }
+    .lang-btn {
+      border: 0;
+      background: transparent;
+      color: var(--ink-3);
+      font-family: var(--font-sans);
+      font-size: 11px;
+      font-weight: 500;
+      padding: 4px 9px;
+      border-radius: 7px;
+      cursor: pointer;
+      transition: background 150ms var(--ease), color 150ms var(--ease);
+    }
+    .lang-btn.active {
+      background: var(--surface);
+      color: var(--ink-1);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+    }
+    .content {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      min-height: 0;
+    }
+    .card {
+      background: var(--surface);
+      border-radius: 16px;
+      padding: 14px 16px;
+      box-shadow: var(--shadow-card);
+    }
+    .card-label {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--ink-3);
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      margin-bottom: 6px;
+    }
+    .path-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .path-box {
+      flex: 1;
+      min-width: 0;
+      background: var(--inset);
+      border: 1px solid var(--hairline);
+      border-radius: 10px;
+      padding: 7px 10px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--ink-1);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      user-select: text;
+      -webkit-user-select: text;
+    }
+    .btn {
+      border: 0;
+      border-radius: 10px;
+      font-family: var(--font-sans);
+      font-size: 12.5px;
+      font-weight: 500;
+      padding: 7px 14px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      transition: background 150ms var(--ease), transform 100ms var(--ease), opacity 150ms var(--ease);
+    }
+    .btn:active { transform: scale(0.985); }
+    .btn:disabled { opacity: 0.48; cursor: not-allowed; transform: none; }
+    .btn-secondary {
+      background: var(--inset);
+      color: var(--ink-1);
+    }
+    .btn-secondary:hover:not(:disabled) { background: var(--hover); }
+    .btn-primary {
+      background: var(--primary);
+      color: var(--on-primary);
+      font-weight: 600;
+      padding: 8px 18px;
+    }
+    .btn-primary:hover:not(:disabled) { background: var(--primary-hover); }
+    .btn-danger {
+      background: #E94634;
+      color: #FFFFFF;
+      font-weight: 600;
+      padding: 8px 18px;
+    }
+    .btn-danger:hover:not(:disabled) { background: #C63222; }
+    .meta-line {
+      margin-top: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 11.5px;
+      color: var(--ink-3);
+    }
+    .tabular { font-variant-numeric: tabular-nums; }
+    .uac-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: var(--amber-bg);
+      color: var(--amber-fg);
+      font-size: 11px;
+      font-weight: 500;
+    }
+    .toggle-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .toggle-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      cursor: pointer;
+    }
+    .toggle-text { min-width: 0; }
+    .toggle-title { font-size: 13px; font-weight: 500; color: var(--ink-1); }
+    .toggle-desc { font-size: 11.5px; color: var(--ink-3); margin-top: 2px; }
+    .switch {
+      position: relative;
+      width: 36px;
+      height: 20px;
+      flex-shrink: 0;
+      display: inline-block;
+    }
+    .switch input { opacity: 0; width: 0; height: 0; position: absolute; }
+    .slider {
+      position: absolute;
+      inset: 0;
+      border-radius: 9999px;
+      background: var(--hover);
+      transition: background 180ms var(--ease);
+    }
+    .slider::before {
+      content: "";
+      position: absolute;
+      width: 16px;
+      height: 16px;
+      left: 2px;
+      top: 2px;
+      border-radius: 50%;
+      background: #FFFFFF;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18);
+      transition: transform 180ms var(--ease);
+    }
+    .switch input:checked + .slider { background: var(--primary); }
+    .switch input:checked + .slider::before { transform: translateX(16px); }
+
+    /* Progress & outcome */
+    .progress-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .progress-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .progress-phase { font-size: 14px; font-weight: 600; color: var(--ink-1); }
+    .progress-pct { font-family: var(--font-mono); font-size: 13px; font-weight: 600; color: var(--primary); }
+    .bar-track {
+      height: 8px;
+      border-radius: 9999px;
+      background: var(--inset);
+      overflow: hidden;
+    }
+    .bar-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 9999px;
+      background: var(--primary);
+      transition: width 160ms var(--ease);
+    }
+    .bar-fill.indeterminate {
+      width: 38%;
+      animation: slide-indet 1.15s infinite ease-in-out;
+    }
+    @keyframes slide-indet {
+      0% { transform: translateX(-110%); }
+      100% { transform: translateX(280%); }
+    }
+    .progress-detail {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: var(--ink-3);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      min-height: 17px;
+    }
+    .banner {
+      border-radius: 14px;
+      padding: 13px 15px;
+      font-size: 12.5px;
+    }
+    .banner-warn { background: var(--amber-bg); color: var(--amber-fg); }
+    .banner-err { background: var(--err-bg); color: var(--err-fg); }
+    .banner-ok { background: var(--jade-bg); color: var(--jade-fg); }
+    .banner-title { font-weight: 600; margin-bottom: 4px; font-size: 13.5px; }
+    .done-hero {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 14px 16px;
+      border-radius: 16px;
+      background: var(--jade-bg);
+      color: var(--jade-fg);
+    }
+    .done-icon {
+      width: 32px;
+      height: 32px;
+      border-radius: 50%;
+      background: var(--jade-fg);
+      color: #FFFFFF;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 16px;
+      font-weight: 700;
+      flex-shrink: 0;
+    }
+    .footer {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 10px;
+      padding-top: 2px;
+    }
+    .footer-left {
+      margin-right: auto;
+      font-size: 11.5px;
+      color: var(--ink-3);
+    }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <div class="hero">
+      <div class="hero-left">
+        <img class="app-icon" src="data:image/png;base64,__ICON_PNG_B64__" alt="Codex Mobile Bridge" />
+        <div class="hero-meta">
+          <h1 class="hero-title" id="hero-title">Codex Mobile Bridge</h1>
+          <div class="badges">
+            <span class="pill pill-ver" id="badge-version">v0.0.0</span>
+            <span class="pill" id="badge-mode">-</span>
+          </div>
+        </div>
+      </div>
+      <div class="lang-seg" role="group" aria-label="Language">
+        <button type="button" class="lang-btn" id="btn-lang-zh">中文</button>
+        <button type="button" class="lang-btn" id="btn-lang-en">EN</button>
+      </div>
+    </div>
+
+    <div class="content">
+      <!-- READY: INSTALL -->
+      <div id="view-install-ready" class="content hidden">
+        <div class="card">
+          <div class="card-label" id="lbl-location">安装位置</div>
+          <div class="path-row">
+            <div class="path-box" id="install-dir-text" title="">-</div>
+            <button type="button" class="btn btn-secondary" id="btn-browse">更改位置…</button>
+          </div>
+          <div class="meta-line">
+            <span class="tabular" id="disk-meta">-</span>
+            <span class="uac-tag hidden" id="uac-badge">需要管理员权限</span>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="toggle-list">
+            <label class="toggle-row">
+              <div class="toggle-text">
+                <div class="toggle-title" id="lbl-desktop-shortcut">创建桌面快捷方式</div>
+              </div>
+              <span class="switch"><input type="checkbox" id="chk-desktop" checked /><span class="slider"></span></span>
+            </label>
+            <label class="toggle-row">
+              <div class="toggle-text">
+                <div class="toggle-title" id="lbl-startmenu-shortcut">添加到开始菜单</div>
+              </div>
+              <span class="switch"><input type="checkbox" id="chk-startmenu" checked /><span class="slider"></span></span>
+            </label>
+          </div>
+        </div>
+      </div>
+
+      <!-- READY: UNINSTALL -->
+      <div id="view-uninstall-ready" class="content hidden">
+        <div class="card">
+          <div class="card-label" id="lbl-uninstall-target">已安装位置</div>
+          <div class="path-row">
+            <div class="path-box" id="uninstall-dir-text">-</div>
+          </div>
+          <div class="meta-line">
+            <span class="tabular" id="uninstall-ver-meta">-</span>
+            <span class="uac-tag hidden" id="uninstall-uac-badge">需要管理员权限</span>
+          </div>
+        </div>
+
+        <div class="card">
+          <label class="toggle-row">
+            <div class="toggle-text">
+              <div class="toggle-title" id="lbl-clean-data">同时删除网关本地设置、配对设备记录与日志缓存</div>
+              <div class="toggle-desc" id="lbl-clean-data-note">注：Codex 和其他 Agent 的账号、会话及配置不会删除</div>
+            </div>
+            <span class="switch"><input type="checkbox" id="chk-clean-data" /><span class="slider"></span></span>
+          </label>
+        </div>
+      </div>
+
+      <!-- PROGRESS / CONFIRM HOLDERS / ERROR -->
+      <div id="view-progress" class="content hidden">
+        <div class="card progress-wrap">
+          <div class="progress-head">
+            <div class="progress-phase" id="progress-phase">-</div>
+            <div class="progress-pct tabular" id="progress-pct">0%</div>
+          </div>
+          <div class="bar-track">
+            <div class="bar-fill" id="progress-bar"></div>
+          </div>
+          <div class="progress-detail" id="progress-detail"></div>
+        </div>
+
+        <div class="banner banner-warn hidden" id="holder-card">
+          <div class="banner-title" id="holder-title">-</div>
+          <div id="holder-body">-</div>
+        </div>
+
+        <div class="banner banner-err hidden" id="error-card">
+          <div class="banner-title" id="error-title">-</div>
+          <div id="error-body">-</div>
+        </div>
+      </div>
+
+      <!-- DONE -->
+      <div id="view-done" class="content hidden">
+        <div class="done-hero">
+          <div class="done-icon">✓</div>
+          <div>
+            <div style="font-weight: 600; font-size: 14.5px;" id="done-title">-</div>
+            <div style="font-size: 12px; opacity: 0.9;" id="done-subtitle">-</div>
+          </div>
+        </div>
+        <div class="card" id="done-path-card">
+          <div class="card-label" id="lbl-done-dir">目录</div>
+          <div class="path-box" id="done-dir-text">-</div>
+        </div>
+        <div class="card" id="done-launch-card">
+          <label class="toggle-row">
+            <div class="toggle-text">
+              <div class="toggle-title" id="lbl-launch-now">立即启动 Codex Mobile Bridge</div>
+            </div>
+            <span class="switch"><input type="checkbox" id="chk-launch-now" checked /><span class="slider"></span></span>
+          </label>
+        </div>
+        <div class="banner banner-ok hidden" id="done-notice"></div>
+      </div>
+    </div>
+
+    <div class="footer">
+      <div class="footer-left" id="footer-hint"></div>
+      <button type="button" class="btn btn-secondary hidden" id="btn-cancel">-</button>
+      <button type="button" class="btn btn-primary hidden" id="btn-primary">-</button>
+      <button type="button" class="btn btn-danger hidden" id="btn-danger">-</button>
+    </div>
+  </div>
+
+  <script>
+    const I18N = {
+      zh: {
+        installTitle: '安装 Codex Mobile Bridge',
+        upgradeTitle: '升级 Codex Mobile Bridge',
+        uninstallTitle: '卸载 Codex Mobile Bridge',
+        modeFresh: '全新安装',
+        modeUpgrade: '覆盖升级',
+        modeUninstall: '卸载向导',
+        location: '安装位置',
+        browse: '更改位置…',
+        uacNeeded: '需要管理员权限',
+        spaceInfo: (reqMb, freeGb) => `所需约 ${reqMb} MB · 可用空间 ${freeGb}`,
+        desktopShortcut: '创建桌面快捷方式',
+        startMenuShortcut: '添加到开始菜单',
+        uninstallTarget: '已安装位置',
+        installedVersion: (v) => v ? `当前已安装版本 ${v}` : '将从当前目录卸载应用程序',
+        cleanData: '同时删除网关本地设置、配对设备记录与日志缓存',
+        cleanDataNote: '注：Codex 和其他 Agent 的账号、会话及配置不会删除',
+        cancel: '取消',
+        close: '关闭',
+        retry: '重试',
+        installNow: '立即安装',
+        upgradeNow: '立即升级',
+        uninstallNow: '确认卸载',
+        stopAndContinue: '安全停止并继续',
+        doneBtn: '完成',
+        doneDir: '安装目录',
+        launchNow: '立即启动 Codex Mobile Bridge',
+        doneInstallTitle: '安装已完成',
+        doneUpgradeTitle: '升级已完成',
+        doneInstallSub: '已配置快捷方式与系统卸载注册表，可随时使用。',
+        doneUninstallTitle: '卸载已完成',
+        doneUninstallSub: '已移除 Codex Mobile Bridge 应用程序文件与快捷方式。',
+        holderTitle: '检测到关联桌面应用正在占用网关',
+        holderCodex: 'Codex Desktop 正在通过网关运行。点击“安全停止并继续”将先退出关联客户端与网关，然后再继续操作（请确认没有正在执行的任务）。',
+        holderZCode: 'ZCode 正在通过网关运行。点击“安全停止并继续”将先退出关联客户端与网关，然后再继续操作（请确认没有正在执行的任务）。',
+        holderBoth: 'Codex Desktop 与 ZCode 正在通过网关运行。点击“安全停止并继续”将先退出关联客户端与网关，然后再继续操作（请确认没有正在执行的任务）。',
+        errorTitle: '操作未能完成',
+        uacHint: '安装到此位置前会弹出 Windows UAC 权限确认。',
+        phaseLabels: {
+          checking: '正在检查运行中实例…',
+          stopping: '正在安全停止网关与旧版实例…',
+          verifying: '正在校验安装包完整性…',
+          extracting: '正在写入程序文件…',
+          registering: '正在配置快捷方式与卸载信息…',
+          uninstalling: '正在移除应用程序文件…',
+          cleaningData: '正在安全清理本地网关数据…',
+        }
+      },
+      en: {
+        installTitle: 'Install Codex Mobile Bridge',
+        upgradeTitle: 'Upgrade Codex Mobile Bridge',
+        uninstallTitle: 'Uninstall Codex Mobile Bridge',
+        modeFresh: 'Clean Install',
+        modeUpgrade: 'In-Place Upgrade',
+        modeUninstall: 'Uninstaller',
+        location: 'Install Location',
+        browse: 'Change Folder…',
+        uacNeeded: 'Administrator required',
+        spaceInfo: (reqMb, freeGb) => `~${reqMb} MB required · ${freeGb} available`,
+        desktopShortcut: 'Create Desktop shortcut',
+        startMenuShortcut: 'Add Start Menu shortcut',
+        uninstallTarget: 'Installed Location',
+        installedVersion: (v) => v ? `Installed version ${v}` : 'Application files in this folder will be removed',
+        cleanData: 'Also remove local gateway settings, paired device records, and logs',
+        cleanDataNote: 'Note: Codex and other Agent accounts, chats, and configs will NOT be deleted.',
+        cancel: 'Cancel',
+        close: 'Close',
+        retry: 'Retry',
+        installNow: 'Install Now',
+        upgradeNow: 'Upgrade Now',
+        uninstallNow: 'Uninstall',
+        stopAndContinue: 'Stop Safely & Continue',
+        doneBtn: 'Finish',
+        doneDir: 'Install Folder',
+        launchNow: 'Launch Codex Mobile Bridge now',
+        doneInstallTitle: 'Installation Complete',
+        doneUpgradeTitle: 'Upgrade Complete',
+        doneInstallSub: 'Shortcuts and uninstall entry have been configured.',
+        doneUninstallTitle: 'Uninstall Complete',
+        doneUninstallSub: 'Application files and shortcuts have been removed.',
+        holderTitle: 'Connected desktop client is holding gateway files',
+        holderCodex: 'Codex Desktop is currently running with the gateway. Click "Stop Safely & Continue" to close it before proceeding.',
+        holderZCode: 'ZCode is currently running with the gateway. Click "Stop Safely & Continue" to close it before proceeding.',
+        holderBoth: 'Codex Desktop and ZCode are currently running with the gateway. Click "Stop Safely & Continue" to close them before proceeding.',
+        errorTitle: 'Operation Failed',
+        uacHint: 'Windows UAC permission prompt will appear before writing to this folder.',
+        phaseLabels: {
+          checking: 'Checking running instances…',
+          stopping: 'Stopping running instances safely…',
+          verifying: 'Verifying installer integrity…',
+          extracting: 'Extracting application files…',
+          registering: 'Creating shortcuts & registration…',
+          uninstalling: 'Removing application files…',
+          cleaningData: 'Cleaning local gateway data…',
+        }
+      }
+    };
+
+    let state = null;
+    let lang = 'zh';
+
+    function send(msg) {
+      if (window.ipc && typeof window.ipc.postMessage === 'function') {
+        window.ipc.postMessage(JSON.stringify(msg));
+      }
+    }
+
+    function fmtBytes(bytes) {
+      if (bytes == null) return '-';
+      const gb = bytes / (1024 * 1024 * 1024);
+      if (gb >= 1) return gb.toFixed(1) + ' GB';
+      return Math.max(1, Math.round(bytes / (1024 * 1024))) + ' MB';
+    }
+
+    function show(id, visible) {
+      document.getElementById(id).classList.toggle('hidden', !visible);
+    }
+
+    function render() {
+      if (!state) return;
+      const t = I18N[lang] || I18N.zh;
+      document.getElementById('btn-lang-zh').classList.toggle('active', lang === 'zh');
+      document.getElementById('btn-lang-en').classList.toggle('active', lang === 'en');
+
+      const badgeVer = document.getElementById('badge-version');
+      badgeVer.textContent = 'v' + state.version;
+
+      const badgeMode = document.getElementById('badge-mode');
+      badgeMode.className = 'pill';
+      if (state.mode === 'uninstall') {
+        document.getElementById('hero-title').textContent = t.uninstallTitle;
+        badgeMode.textContent = t.modeUninstall;
+        badgeMode.classList.add('pill-uninstall');
+      } else if (state.existingInstall) {
+        document.getElementById('hero-title').textContent = t.upgradeTitle;
+        badgeMode.textContent = t.modeUpgrade;
+        badgeMode.classList.add('pill-upgrade');
+      } else {
+        document.getElementById('hero-title').textContent = t.installTitle;
+        badgeMode.textContent = t.modeFresh;
+        badgeMode.classList.add('pill-fresh');
+      }
+
+      const stage = state.stage;
+      show('view-install-ready', stage === 'ready' && state.mode === 'install');
+      show('view-uninstall-ready', stage === 'ready' && state.mode === 'uninstall');
+      show('view-progress', stage === 'working' || stage === 'confirm_holders' || stage === 'error');
+      show('view-done', stage === 'done');
+
+      // Labels
+      document.getElementById('lbl-location').textContent = t.location;
+      document.getElementById('btn-browse').textContent = t.browse;
+      document.getElementById('uac-badge').textContent = t.uacNeeded;
+      document.getElementById('lbl-desktop-shortcut').textContent = t.desktopShortcut;
+      document.getElementById('lbl-startmenu-shortcut').textContent = t.startMenuShortcut;
+      document.getElementById('lbl-uninstall-target').textContent = t.uninstallTarget;
+      document.getElementById('uninstall-uac-badge').textContent = t.uacNeeded;
+      document.getElementById('lbl-clean-data').textContent = t.cleanData;
+      document.getElementById('lbl-clean-data-note').textContent = t.cleanDataNote;
+      document.getElementById('lbl-done-dir').textContent = t.doneDir;
+      document.getElementById('lbl-launch-now').textContent = t.launchNow;
+
+      // Ready install
+      document.getElementById('install-dir-text').textContent = state.installDir;
+      document.getElementById('install-dir-text').title = state.installDir;
+      const reqMb = Math.max(1, Math.round((state.requiredBytes || 0) / (1024 * 1024)));
+      document.getElementById('disk-meta').textContent = t.spaceInfo(reqMb, fmtBytes(state.freeBytes));
+      show('uac-badge', !!state.needsElevation);
+      if (stage === 'ready' && state.mode === 'install') {
+        document.getElementById('chk-desktop').checked = !!state.desktopShortcut;
+        document.getElementById('chk-startmenu').checked = !!state.startMenu;
+      }
+
+      // Ready uninstall
+      document.getElementById('uninstall-dir-text').textContent = state.installDir;
+      document.getElementById('uninstall-ver-meta').textContent = t.installedVersion(state.installedVersion);
+      show('uninstall-uac-badge', !!state.needsElevation);
+
+      // Progress
+      const pct = Math.max(0, Math.min(100, Math.round(state.progress || 0)));
+      const phaseLabel = t.phaseLabels[state.phase] || state.phaseMessage || '';
+      document.getElementById('progress-phase').textContent = phaseLabel;
+      document.getElementById('progress-pct').textContent = state.indeterminate ? '…' : `${pct}%`;
+      const bar = document.getElementById('progress-bar');
+      bar.classList.toggle('indeterminate', !!state.indeterminate);
+      bar.style.width = state.indeterminate ? '38%' : `${pct}%`;
+      document.getElementById('progress-detail').textContent = state.detail || '';
+
+      show('holder-card', stage === 'confirm_holders');
+      if (stage === 'confirm_holders') {
+        document.getElementById('holder-title').textContent = t.holderTitle;
+        document.getElementById('holder-body').textContent =
+          state.holderKind === 'both' ? t.holderBoth :
+          state.holderKind === 'zcode' ? t.holderZCode : t.holderCodex;
+      }
+
+      show('error-card', stage === 'error');
+      if (stage === 'error') {
+        document.getElementById('error-title').textContent = t.errorTitle;
+        document.getElementById('error-body').textContent = state.errorMessage || '';
+      }
+
+      // Done
+      if (stage === 'done') {
+        if (state.mode === 'uninstall') {
+          document.getElementById('done-title').textContent = t.doneUninstallTitle;
+          document.getElementById('done-subtitle').textContent = t.doneUninstallSub;
+          show('done-path-card', false);
+          show('done-launch-card', false);
+        } else {
+          document.getElementById('done-title').textContent =
+            state.existingInstall ? t.doneUpgradeTitle : t.doneInstallTitle;
+          document.getElementById('done-subtitle').textContent = t.doneInstallSub;
+          document.getElementById('done-dir-text').textContent = state.installDir;
+          show('done-path-card', true);
+          show('done-launch-card', true);
+        }
+        show('done-notice', !!state.doneNotice);
+        document.getElementById('done-notice').textContent = state.doneNotice || '';
+      }
+
+      // Footer buttons
+      const btnCancel = document.getElementById('btn-cancel');
+      const btnPrimary = document.getElementById('btn-primary');
+      const btnDanger = document.getElementById('btn-danger');
+      const footerHint = document.getElementById('footer-hint');
+      show('btn-cancel', false);
+      show('btn-primary', false);
+      show('btn-danger', false);
+      footerHint.textContent = (stage === 'ready' && state.needsElevation) ? t.uacHint : '';
+
+      if (stage === 'ready') {
+        show('btn-cancel', true);
+        btnCancel.disabled = false;
+        btnCancel.textContent = t.cancel;
+        if (state.mode === 'uninstall') {
+          show('btn-danger', true);
+          btnDanger.disabled = false;
+          btnDanger.textContent = t.uninstallNow;
+        } else {
+          show('btn-primary', true);
+          btnPrimary.disabled = false;
+          btnPrimary.textContent = state.existingInstall ? t.upgradeNow : t.installNow;
+        }
+      } else if (stage === 'confirm_holders') {
+        show('btn-cancel', true);
+        btnCancel.disabled = false;
+        btnCancel.textContent = t.cancel;
+        show('btn-danger', true);
+        btnDanger.disabled = false;
+        btnDanger.textContent = t.stopAndContinue;
+      } else if (stage === 'error') {
+        show('btn-cancel', true);
+        btnCancel.disabled = false;
+        btnCancel.textContent = t.close;
+        show('btn-primary', true);
+        btnPrimary.disabled = false;
+        btnPrimary.textContent = t.retry;
+      } else if (stage === 'done') {
+        show('btn-primary', true);
+        btnPrimary.disabled = false;
+        btnPrimary.textContent = t.doneBtn;
+      }
+    }
+
+    window.__installerUpdate = function (nextState) {
+      state = nextState;
+      if (nextState && nextState.lang) {
+        lang = nextState.lang;
+      }
+      render();
+    };
+
+    document.getElementById('btn-lang-zh').addEventListener('click', () => {
+      lang = 'zh';
+      render();
+      send({ cmd: 'set_lang', lang: 'zh' });
+    });
+    document.getElementById('btn-lang-en').addEventListener('click', () => {
+      lang = 'en';
+      render();
+      send({ cmd: 'set_lang', lang: 'en' });
+    });
+    document.getElementById('btn-browse').addEventListener('click', () => send({ cmd: 'browse_dir' }));
+    document.getElementById('chk-desktop').addEventListener('change', (e) => {
+      send({ cmd: 'set_options', desktopShortcut: e.target.checked, startMenu: document.getElementById('chk-startmenu').checked });
+    });
+    document.getElementById('chk-startmenu').addEventListener('change', (e) => {
+      send({ cmd: 'set_options', desktopShortcut: document.getElementById('chk-desktop').checked, startMenu: e.target.checked });
+    });
+    document.getElementById('btn-cancel').addEventListener('click', () => send({ cmd: 'cancel' }));
+    document.getElementById('btn-primary').addEventListener('click', () => {
+      if (!state) return;
+      if (state.stage === 'ready') {
+        send({
+          cmd: 'start_install',
+          desktopShortcut: document.getElementById('chk-desktop').checked,
+          startMenu: document.getElementById('chk-startmenu').checked,
+          lang,
+        });
+      } else if (state.stage === 'error') {
+        send({ cmd: 'retry' });
+      } else if (state.stage === 'done') {
+        send({
+          cmd: 'finish',
+          launch: document.getElementById('chk-launch-now').checked,
+        });
+      }
+    });
+    document.getElementById('btn-danger').addEventListener('click', () => {
+      if (!state) return;
+      if (state.stage === 'confirm_holders') {
+        send({ cmd: 'confirm_stop_holders' });
+      } else if (state.stage === 'ready' && state.mode === 'uninstall') {
+        send({
+          cmd: 'start_uninstall',
+          cleanData: document.getElementById('chk-clean-data').checked,
+          lang,
+        });
+      }
+    });
+
+    send({ cmd: 'ready' });
+  </script>
+</body>
+</html>

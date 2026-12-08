@@ -656,7 +656,7 @@ class RelayIntegrationTests(unittest.IsolatedAsyncioTestCase):
         a = await self.device('Alice'); p = await self.phone(a)
         response = await self.client.get('/',headers=p)
         html = await response.text()
-        self.assertIn('/relay/mode.js',html); self.assertIn('workbench.js',html)
+        self.assertIn('/relay/mode.js',html); self.assertIn('core-runtime.js',html)
         pair = await (await self.action(a,'pair')).json()
         self.assertTrue(pair['url'].startswith(self.url+'/d/'+a['deviceId']+'/#pair='))
         self.assertEqual((await self.client.get('/relay/')).status,200)

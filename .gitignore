@@ -30,3 +30,13 @@ dist/
 /.idea/
 /.venv/
 /native/bridge-vnt/target/
+/desktop-tauri/target/
+/desktop-tauri/dist-frontend/
+/desktop-installer/target/
+
+# Local signing keys and generated Tauri schemas
+*.p12
+*.jks
+*.keystore
+*.dpapi
+/desktop-tauri/gen/

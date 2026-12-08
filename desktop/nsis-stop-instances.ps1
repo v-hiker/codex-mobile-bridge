@@ -1,10 +1,11 @@
 param(
-  [ValidateSet('inspect', 'stop')]
+  [ValidateSet('inspect', 'stop', 'auto')]
   [string]$Mode = 'inspect',
   [string]$DirsJoined = '',
   [switch]$IncludeHolders,
   [int]$CallerPid = 0,
-  [string]$StatusFile = ''
+  [string]$StatusFile = '',
+  [string]$ExitCodeFile = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -68,8 +69,20 @@ foreach ($item in @(Resolve-TargetRoots -Raw $DirsJoined)) {
     $script:TargetRoots.Add($item)
   }
 }
+function Exit-WithCode {
+  param([int]$Code)
+  if (-not [string]::IsNullOrWhiteSpace($ExitCodeFile)) {
+    try {
+      $tmp = "$ExitCodeFile.tmp.$PID"
+      [System.IO.File]::WriteAllText($tmp, [string]$Code, [System.Text.Encoding]::ASCII)
+      Move-Item -LiteralPath $tmp -Destination $ExitCodeFile -Force
+    } catch { }
+  }
+  exit $Code
+}
+
 if ($script:TargetRoots.Count -eq 0) {
-  exit 0
+  Exit-WithCode 0
 }
 
 $script:SessionId = (Get-Process -Id $PID).SessionId
@@ -124,7 +137,7 @@ function Get-LockState {
       continue
     }
     $leaf = [System.IO.Path]::GetFileName($exe)
-    if ($leaf -like 'Uninstall *.exe' -and $protected.Contains([int]$proc.ParentProcessId)) {
+    if (($leaf -like 'Uninstall *.exe' -or $leaf -like 'unins*.exe') -and $protected.Contains([int]$proc.ParentProcessId)) {
       continue
     }
     $direct.Add($proc)
@@ -236,20 +249,20 @@ Write-Phase 'INSPECTING'
 try {
   $state = Get-LockState
 } catch {
-  exit 2
+  Exit-WithCode 2
 }
 
 if ($Mode -eq 'inspect') {
-  exit $state.Code
+  Exit-WithCode $state.Code
 }
 
 if ($state.Code -eq 0) {
   Write-Phase 'DONE'
-  exit 0
+  Exit-WithCode 0
 }
 
 if (($state.HasCodex -or $state.HasZCode) -and -not $IncludeHolders) {
-  exit $state.Code
+  Exit-WithCode $state.Code
 }
 
 # Stop external desktop holders (ChatGPT.exe / Codex.exe / ZCode.exe) BEFORE
@@ -319,7 +332,7 @@ Write-Phase 'STOPPING_GATEWAY'
 try {
   $state = Get-LockState
 } catch {
-  exit 2
+  Exit-WithCode 2
 }
 
 $servePids = New-Object 'System.Collections.Generic.List[int]'
@@ -361,7 +374,7 @@ Write-Phase 'STOPPING_BRIDGE'
 try {
   $state = Get-LockState
 } catch {
-  exit 2
+  Exit-WithCode 2
 }
 
 foreach ($proc in $state.Direct) {
@@ -380,7 +393,7 @@ if ($state.Direct.Count -gt 0) {
 try {
   $state = Get-LockState
 } catch {
-  exit 2
+  Exit-WithCode 2
 }
 
 foreach ($proc in $state.Direct) {
@@ -401,11 +414,11 @@ while ((Get-Date) -lt $verifyDeadline) {
   try {
     $state = Get-LockState
   } catch {
-    exit 2
+    Exit-WithCode 2
   }
   if ($state.Direct.Count -eq 0) {
     Write-Phase 'DONE'
-    exit 0
+    Exit-WithCode 0
   }
   Start-Sleep -Milliseconds 250
 }
@@ -413,13 +426,13 @@ while ((Get-Date) -lt $verifyDeadline) {
 try {
   $state = Get-LockState
 } catch {
-  exit 2
+  Exit-WithCode 2
 }
 if ($state.Direct.Count -eq 0) {
   Write-Phase 'DONE'
-  exit 0
+  Exit-WithCode 0
 }
 if ($state.Code -gt 0) {
-  exit $state.Code
+  Exit-WithCode $state.Code
 }
-exit 1
+Exit-WithCode 1

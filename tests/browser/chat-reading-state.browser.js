@@ -92,7 +92,7 @@ async function runChatReadingStateChecks(){
       check(getNode('turn-tool').classList.contains('chat-process-collapsed')&&!getNode('turn-answer').classList.contains('chat-process-collapsed'),provider+' only process collapses after native success');
       footer.click();
       check(!getNode('turn-tool').classList.contains('chat-process-collapsed')&&footer.getAttribute('aria-expanded')==='true',provider+' manual expansion reveals the same process node');
-      const language=BridgeI18n.language();BridgeI18n.setLanguage('en');timeline?.relabel();view?.relabel();
+      const language=BridgeI18n.language();await BridgeI18n.ensureEnglish?.();BridgeI18n.setLanguage('en');timeline?.relabel();view?.relabel();
       check(root.querySelector('.chat-turn-completion').textContent==='Completed in 2 min 5 sec ▴',provider+' completion translates without changing native clocks');
       BridgeI18n.setLanguage(language);timeline?.relabel();view?.relabel();
       apply(rows);await frame();

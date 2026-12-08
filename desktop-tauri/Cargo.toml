@@ -1,0 +1,46 @@
+[package]
+name = "codex-mobile-bridge"
+version = "2.2.3-preview.3"
+description = "Codex Mobile Bridge Desktop Controller (Tauri v2)"
+edition = "2021"
+
+[profile.release]
+lto = "thin"
+strip = "symbols"
+opt-level = "s"
+codegen-units = 1
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-ico", "image-png"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+reqwest = { version = "0.12", default-features = false, features = ["native-tls", "stream", "json"] }
+rfd = "0.15"
+arboard = "3"
+notify = "6"
+qrcode = "0.14"
+png = "0.17"
+ed25519-dalek = { version = "2", features = ["pkcs8"] }
+sha2 = "0.10"
+flate2 = "1"
+base64 = "0.22"
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+winreg = "0.52"
+windows-sys = { version = "0.59", features = [
+  "Win32_Foundation",
+  "Win32_Networking_WinSock",
+  "Win32_NetworkManagement_IpHelper",
+  "Win32_NetworkManagement_Ndis",
+  "Win32_Security",
+  "Win32_Storage_FileSystem",
+  "Win32_System_IO",
+  "Win32_System_Pipes",
+  "Win32_System_Threading",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+] }

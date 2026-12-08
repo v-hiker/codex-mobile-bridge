@@ -948,6 +948,41 @@ class DesktopRuntimeAccountsTests(unittest.TestCase):
         force_stop.assert_not_called()
         self.mocks['stop'].assert_not_called()
 
+    @unittest.skipUnless(os.name == 'nt', 'Windows launch registration verification')
+    @patch.object(desktop_runtime.sys, 'platform', 'win32')
+    def test_windows_completed_registration_repaired_before_unknown_task_audit(self):
+        self.mocks['platform'].platform = 'win32'
+        self.mocks['identity'].return_value = {
+            'pid': 41, 'image': os.path.normcase(str(self.app.executable)), 'created': 100, 'session': 1,
+        }
+        self.mocks['settings'].return_value = {
+            'version': 1,
+            'home': str(self.home.resolve()),
+            'application': os.path.normcase(str(Path(self.app.executable).resolve())),
+            'cli': str(Path(self.manager.runtime).resolve()),
+        }
+        desktop_runtime.private_directory(desktop_runtime.directory(self.home))
+        desktop_runtime.record_preparation(self.home, str(uuid.uuid4()), complete=True)
+        desktop_runtime._write(
+            desktop_runtime.directory(self.home) / 'settings.json',
+            json.dumps(self.mocks['settings'].return_value),
+        )
+        self.mocks['connect'].return_value = None
+        self.mocks['inspect'].side_effect = [self.running]
+        self.bridge.assert_desktop_idle.side_effect = TaskStateUnavailable('unknown')
+        with patch('bridge.platforms.windows.codex_daemon_env.read_process_environment',
+                   return_value=({'CODEX_HOME': str(self.home)}, None)), \
+             patch('bridge.platforms.windows.desktop.commands',
+                   return_value={41: str(self.app.executable)}):
+            self.assertTrue(self.manager.prepare_desktop_runtime(self.app))
+        self.mocks['ordinary_launch'].assert_called_once()
+        status = self.manager.desktop_runtime_status()
+        self.assertEqual(status['launchRegistration']['state'], 'ready')
+        self.assertEqual(status['preparation']['state'], 'waiting')
+        self.mocks['stop'].assert_not_called()
+        self.mocks['configure'].assert_not_called()
+        self.app.start.assert_not_called()
+
 
 if __name__ == '__main__':
     unittest.main()

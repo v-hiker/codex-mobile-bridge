@@ -27,8 +27,10 @@ const styles = [
   'desktop/shared/ui.css',
   'desktop/shell/shell.css',
   'desktop/features/overview/overview.css',
+  'desktop/shell/pages.css',
 ];
 const scripts = [
+  'web/shared/i18n-en.js',
   'web/shared/i18n.js',
   'web/shared/dialog-dismiss.js',
   'desktop/shell/layout.js',

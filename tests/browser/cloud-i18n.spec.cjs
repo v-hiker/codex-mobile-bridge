@@ -75,7 +75,7 @@ test.beforeEach(async({page,context,baseURL,request})=>{
     await page.route(url,route=>route.fulfill({contentType:'text/css',body:readFileSync(path.join(root,file),'utf8')+'\n#desktop-settings{width:100%;min-width:0;padding:20px}'}));
     await page.evaluate(url=>{const link=document.createElement('link');link.rel='stylesheet';link.href=url;document.head.append(link);},url);
   }
-  for(const [name,file]of [['i18n.js','web/shared/i18n.js'],['dialog-dismiss.js','web/shared/dialog-dismiss.js'],['overview.js','desktop/features/overview/overview.js'],['cloud.js','desktop/features/connections/cloud.js']]){
+  for(const [name,file]of [['i18n-en.js','web/shared/i18n-en.js'],['i18n.js','web/shared/i18n.js'],['dialog-dismiss.js','web/shared/dialog-dismiss.js'],['overview.js','desktop/features/overview/overview.js'],['cloud.js','desktop/features/connections/cloud.js']]){
     const url=baseURL+'/__cloud-i18n/'+name;
     await page.route(url,route=>route.fulfill({contentType:'application/javascript',body:readFileSync(path.join(root,file),'utf8')}));
     await page.addScriptTag({url});

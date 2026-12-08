@@ -60,6 +60,8 @@ test('phone selection retains choices through a space warning and resumes verifi
     await page.locator('#login-button').click();
     await expect(page.locator('#app')).toBeVisible();
     await page.locator('#sidebar [data-open-appearance]').click();
+    await page.locator('.list-more-menu button[data-menu-action="preferences"]').click();
+    await page.locator('#appearance-dialog [data-settings-tab="system"]').click();
     for(const id of ['cli-connections-button','history-transfer-open','transfer-usage','open-message-management']){
       expect(await page.locator('#'+id).evaluate(node=>node.parentElement.classList.contains('settings-action-row'))).toBe(true);
     }
