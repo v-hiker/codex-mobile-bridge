@@ -452,8 +452,9 @@ def extract_delta_staged(delta_manifest_path, delta_sha256, archive_sha256, stag
         raise ValueError('更新清单校验失败，已取消安装。')
     if _sha256_file(manifest_file) != delta_sha256:
         raise ValueError('更新清单校验失败，已取消安装。')
-    if not source_root.is_dir() or source_root.is_symlink() or source_root.resolve() != source_root.absolute():
+    if not source_root.is_dir() or source_root.is_symlink() or getattr(source_root, 'is_junction', lambda: False)():
         raise ValueError('增量更新暂存目录无效。')
+    source_root = source_root.resolve()
     try:
         manifest = json.loads(gzip.decompress(manifest_file.read_bytes()).decode('utf-8'))
     except Exception as exc:

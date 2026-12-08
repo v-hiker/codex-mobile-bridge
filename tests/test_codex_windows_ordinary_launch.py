@@ -233,6 +233,7 @@ class WindowsOrdinaryLaunchTests(unittest.TestCase):
             self.assertEqual(written['launcher'], str(new_bundle_exe.resolve()))
             self.assertEqual(written['command'], [str(new_bundle_exe.resolve())])
 
+    @unittest.skipUnless(os.name == 'nt', 'Windows local_service ACL and lock runtime required')
     def test_windows_repair_ordinary_launch_repairs_env_and_is_idempotent(self):
         import uuid
         priv_home = (self.home / 'priv-repair').resolve()
@@ -278,6 +279,7 @@ class WindowsOrdinaryLaunchTests(unittest.TestCase):
             self.assertIn('保留原配置', res_conflict['error'])
             self.assertEqual(env_state['value'], r'C:\other\custom-codex.exe')
 
+    @unittest.skipUnless(os.name == 'nt', 'Windows local_service ACL and lock runtime required')
     def test_windows_same_aumid_msix_and_cached_cli_connect_without_outdated(self):
         import uuid
         priv_home = (self.home / 'priv-aumid').resolve()

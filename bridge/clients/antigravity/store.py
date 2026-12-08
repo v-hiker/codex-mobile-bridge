@@ -263,7 +263,10 @@ def local_file_path(uri, *, windows=None):
         if re.fullmatch(r'/[A-Za-z]:', path):
             path += '/'
         netloc = '' if parsed.netloc.lower() == 'localhost' else parsed.netloc
-        return windows_path(('//' + netloc if netloc else '') + path)
+        decoded = windows_path(('//' + netloc if netloc else '') + path)
+        if len(decoded) >= 2 and decoded[1] == ':' and decoded[0].isascii() and decoded[0].isalpha():
+            return decoded[0].upper() + decoded[1:]
+        return decoded
     if parsed.netloc not in ('', 'localhost'):
         return ''
     return unquote(parsed.path)

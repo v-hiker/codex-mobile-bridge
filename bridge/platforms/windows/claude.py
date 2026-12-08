@@ -17,7 +17,7 @@ def main_pids(app):
               'Select-Object ProcessId,ExecutablePath,CommandLine | ConvertTo-Json -Compress')
     result = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', script],
                             capture_output=True, text=True, encoding='utf-8', timeout=15,
-                            creationflags=subprocess.CREATE_NO_WINDOW, check=True)
+                            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0), check=True)
     rows = json.loads(result.stdout or '[]')
     if isinstance(rows, dict): rows = [rows]
     expected = str(app.executable).casefold()
@@ -38,7 +38,7 @@ def close_main_window(pid):
     script = '$p=Get-Process -Id '+str(pid)+' -ErrorAction Stop; if (-not $p.CloseMainWindow()) {exit 2}'
     subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', script],
                    check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                   timeout=10, creationflags=subprocess.CREATE_NO_WINDOW)
+                   timeout=10, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
 
 
 def native_action(action, *, helper, pid=None, executable=None, script=None, cancel_path=None, cancelled=None):

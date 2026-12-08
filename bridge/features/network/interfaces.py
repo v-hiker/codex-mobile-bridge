@@ -125,7 +125,8 @@ def enumerate_interfaces():
 
 def default_route():
     module = _platform_module()
-    return module.default_route() if module else {}
+    getter = getattr(module, 'default_route', None)
+    return getter() if callable(getter) else {}
 
 
 def watch_changes(callback):

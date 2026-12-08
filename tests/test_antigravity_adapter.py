@@ -327,11 +327,11 @@ class AntigravitySafetyTests(unittest.TestCase):
             self.assertEqual(local_file_path(path.as_uri(), windows=True), str(path))
         self.assertEqual(
             local_file_path('file:///e%3A/My%20Project/%E4%B8%AD%E6%96%87', windows=True),
-            'e:\\My Project\\中文',
+            'E:\\My Project\\中文',
         )
         self.assertEqual(local_file_path('file:///E%3a/a%2520b', windows=True), 'E:\\a%20b')
-        self.assertEqual(local_file_path('file://localhost/e%3A/foo', windows=True), 'e:\\foo')
-        self.assertEqual(local_file_path('file:///e%3A', windows=True), 'e:\\')
+        self.assertEqual(local_file_path('file://localhost/e%3A/foo', windows=True), 'E:\\foo')
+        self.assertEqual(local_file_path('file:///e%3A', windows=True), 'E:\\')
         self.assertEqual(local_file_path('file:///tmp/a%2520b', windows=False), '/tmp/a%20b')
         self.assertEqual(local_file_path('file://elsewhere/tmp/data', windows=False), '')
 
@@ -353,7 +353,7 @@ class AntigravitySafetyTests(unittest.TestCase):
                 self.assertEqual(projects[0]['cwd'], str(workspace_path))
                 self.assertEqual(projects[0]['surface'], 'app')
             else:
-                self.assertEqual(local_file_path('file:///e%3A/repo', windows=True), 'e:\\repo')
+                self.assertEqual(local_file_path('file:///e%3A/repo', windows=True), 'E:\\repo')
 
     def test_construct_and_history_reads_do_not_start_hooks_or_send(self):
         with mock.patch('bridge.clients.antigravity.adapter.HookIPCServer') as hooks:
