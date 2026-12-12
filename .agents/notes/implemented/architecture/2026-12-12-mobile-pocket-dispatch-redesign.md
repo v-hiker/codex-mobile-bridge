@@ -25,7 +25,7 @@ Status: implemented
 
 3. **对称式对话视野、置顶审批浮岛与两段式工作台 Sheet（`web/layouts/mobile-experience.js`, `web/layouts/compact/mobile-redesign.css`, `web/features/workspace/workbench.js`, `web/features/workspace/terminal-panel.js`）**
    - `BridgeMobileExperience` 在视口/指针层运行（不引入宿主或 User-Agent 分支，保持布局边界纯净，见 [web-asset-bundling-and-display-prefs](./2026-12-08-web-asset-bundling-and-display-prefs.md)）：监听 `visualViewport` 输出 `--vvh`、`--kb-inset` 与 `html[data-keyboard-open]`，键盘弹起时收折 `.toolbar-top`；提供高危命令正则识别（`data-risk="high"`）与置顶 sticky 审批岛；提供左 28px 边缘右滑返回与代码水平滚动区自动让位；长按回底浮钮打开轮次大纲 `.turn-navigator-sheet`；代码块增加软折行切换。
-   - 窄屏关闭工作台时隐藏 `.workbench-tabs`（若在自定义界面中设为 `pinned` 固定显示标签栏则保留展示），并在顶栏挂载 `.wb-workspace-entry` 接入上游工作区/自定义界面弹出面板，同时在工具面板打开且非只读 `chat-review-sheet` 时继续以 `this.layout` 内同级节点 `.wb-sheet-scrim` + `.wb-sheet-chrome` 承接半屏/全屏（58dvh / 94dvh）拖拽与下拉关闭，维持 `panel.firstElementChild === activeTab.body` 既有结构不变；过程折叠 pill 与自定义排版对齐上游 `turn-presentation` / `chat-customization` 体系。
+   - 窄屏关闭工作台时隐藏 `.workbench-tabs`（若在自定义界面中设为 `pinned` 固定显示标签栏则保留展示），并在顶栏设置按钮前挂载 `.wb-workspace-entry`（带实时 `.mobile-wb-badge` 标签计数）接入上游工作区/自定义界面弹出面板，同时在工具面板打开且非只读 `chat-review-sheet` 时继续以 `this.layout` 内同级节点 `.wb-sheet-scrim` + `.wb-sheet-chrome` 承接半屏/全屏（58dvh / 94dvh）拖拽与下拉关闭，维持 `panel.firstElementChild === activeTab.body` 既有结构不变；过程折叠 pill 与自定义排版对齐上游 `turn-presentation` / `chat-customization` 体系。
    - `TerminalPanel` 补充适配触屏的 `.wb-term-quickbar`（含粘滞 `Ctrl`、`Esc`、`Tab`、方向键与高亮 `Ctrl+C`），按钮全部阻止抢焦。
 
 4. **原生壳触觉反馈桥与顶栏槽位对齐（`mobile/shared/web/mobile-ui.js`, `web/hosts/mobile-header.css`, `App.swift`, `MainActivity.java`）**
@@ -35,7 +35,7 @@ Status: implemented
    - `ClientNavigation.paint()` 仅在 `this.view?.container` 实际可见时才将 `.list-heading` 迁入 `.ds-list`，杜绝恢复非 Codex 客户端期间冷启动列表未展开导致的顶部搜索栏与 Android 原生右上角菜单按钮重叠；左右切应用拖拽预览同时处理底栏隐藏时的视口底边高度。
    - 基于既有 Lucide 0.468.0（ISC 许可）在 `ComposerIcons.lucide` 集中维护 `24×24` 矢量图元并供文件浏览器（柔色底块 `34×34px`）、顶栏、工作台、会话菜单、动态脉冲胶囊、回底按钮及运行胶囊共用，取代零散手画 SVG 与文字字形；移动端工作台 Sheet 预设标签移除冗余关闭叉。
    - `#sessions` 与 `.ds-list` 初始空列表接入 `4` 张 `.session-skeleton-card` 与顶部流光条（保留 Codex 首个文本节点 `正在读取…` 契约）；`.ds-list-status` 仅在 `.is-loading` 时旋转，错误态不误转；对话初载补上气泡骨架，桌面多客户端补齐 `.ds-jump-bottom` 与长按大纲。
-   - 运行中过程胶囊过滤隐藏步骤计数；移动端放宽左缘手势起点至 `40px` 避让系统返回边并增加入场位移过渡。
+   - 运行中过程胶囊过滤隐藏步骤计数；移动端放宽左缘手势起点至 `40px` 避让系统返回边，并采用纯透明度入场淡入过渡（避免 `transform` 引发窄屏水平溢出与 `fixed` 抽屉偏移）。
 
 ## Alternatives considered
 

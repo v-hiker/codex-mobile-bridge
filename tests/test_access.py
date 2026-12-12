@@ -241,7 +241,7 @@ class AccessTests(unittest.TestCase):
         expanded = 'https://[2001:0DB8:0000:0000:0000:0000:0000:0042]'
         config_path.write_text(json.dumps({'auth': {'mode': 'password'}, 'origins': [expanded]}))
         listener, monitor = MagicMock(), MagicMock()
-        listener.auth.cookie_name = 'cmb-test'
+        listener.auth.cookie_name = 'cmb-test'; listener.auth.gateway_id = 'a' * 32
         monitor.scan.side_effect = RuntimeError('stop after listener configuration')
         argv = ['run.py', '--config', str(config_path), '--origin', expanded,
                 '--origin', 'https://192.0.2.42:443']

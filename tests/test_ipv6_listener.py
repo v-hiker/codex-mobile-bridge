@@ -72,7 +72,7 @@ class IPv6StartupTests(unittest.TestCase):
             stack.enter_context(patch.object(run, 'RuntimeNetworkMonitor', return_value=monitor))
             stack.enter_context(patch.object(run, 'adaptation_settings', return_value={'enabled': False}))
             factory = stack.enter_context(patch.object(run, 'GatewayServer'))
-            factory.return_value.auth.cookie_name = 'cmb-test'
+            factory.return_value.auth.cookie_name = 'cmb-test'; factory.return_value.auth.gateway_id = 'a' * 32
             try:
                 run.main(connections=[])
             except RuntimeError as error:

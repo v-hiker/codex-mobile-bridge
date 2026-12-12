@@ -172,15 +172,21 @@ class WindowsLocalRpcTests(unittest.TestCase):
                 return foreign_peer
             raise ProcessLookupError(pid)
 
+        def allow_gateway_family(peer):
+            if Path(peer['image']).name.lower() != 'codex-mobile-gateway.exe':
+                raise PermissionError('unexpected peer image')
+
         with patch.object(native, 'peer_pid', return_value=202), \
-                patch.object(native, 'identity', side_effect=fake_identity):
-            self.assertEqual(native.require_peer(None, server=True), peer_install)
-            with self.assertRaises(PermissionError):
-                native.require_peer(None, server=False, expected=own_bundle)
-        with patch.object(native, 'peer_pid', return_value=303), \
                 patch.object(native, 'identity', side_effect=fake_identity):
             with self.assertRaises(PermissionError):
                 native.require_peer(None, server=True)
+            self.assertEqual(native.require_peer(None, server=True, verify_image=allow_gateway_family), peer_install)
+            with self.assertRaises(PermissionError):
+                native.require_peer(None, server=False, expected=own_bundle, verify_image=allow_gateway_family)
+        with patch.object(native, 'peer_pid', return_value=303), \
+                patch.object(native, 'identity', side_effect=fake_identity):
+            with self.assertRaises(PermissionError):
+                native.require_peer(None, server=True, verify_image=allow_gateway_family)
 
 
 if __name__ == '__main__':unittest.main()

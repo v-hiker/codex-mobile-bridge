@@ -87,9 +87,16 @@ class Workbench {
     this.layout.append(this.mainPane,this.divider,this.sheetScrim,this.sheetChrome,this.panel,this.dropZone);
     const chatHead = chat.querySelector('.chat-head');
     chatHead.after(this.strip,this.layout);
-    this.workspaceEntry=this.button('',()=>this.newTab(),'工作区');this.workspaceEntry.className='wb-workspace-entry';
+    this.workspaceEntry=this.button('',()=>{window.BridgeHaptics?.trigger?.('light');this.newTab();},'工作区');
+    this.workspaceEntry.className='wb-workspace-entry';
+    this.workspaceEntry.setAttribute('aria-expanded','false');
     if(window.BridgeUIIcons?.create)this.workspaceEntry.append(window.BridgeUIIcons.create('workspace'));
-    chatHead.append(this.workspaceEntry);
+    this.headerBadge=this.node('span','mobile-wb-badge');this.headerBadge.hidden=true;
+    this.workspaceEntry.append(this.headerBadge);
+    const appearanceBtn=chatHead.querySelector?.('.appearance-button');
+    if(appearanceBtn&&typeof appearanceBtn.before==='function')appearanceBtn.before(this.workspaceEntry);
+    else if(appearanceBtn&&typeof chatHead.insertBefore==='function')chatHead.insertBefore(this.workspaceEntry,appearanceBtn);
+    else chatHead.append(this.workspaceEntry);
     window.BridgeChatCustomization?.register(chat);
     this.splitButton=this.button('',()=>this.toggleSplit(),'在右侧分屏');
     this.splitButton.className='wb-split-button';this.toolStrip.append(this.splitButton);
@@ -116,33 +123,6 @@ class Workbench {
     this.resizeObserver.observe(chat);
     this.mobileObserver=new MutationObserver(()=>this.paint());this.mobileObserver.observe(document.documentElement,{attributes:true,attributeFilter:['class']});
 
-  }
-  mountHeaderTrigger(chatHead) {
-    if (!chatHead || typeof document.createElementNS !== 'function') return;
-    const btn = this.button('', () => {
-      if (!this.current) return;
-      window.BridgeHaptics?.trigger?.('light');
-      if (this.isFileVisible) { this.select('chat'); return; }
-      const target = this.current.lastToolTab && this.current.files.some(t => t.id === this.current.lastToolTab)
-        ? this.current.lastToolTab
-        : this.current.files.find(t => !t.chatId)?.id;
-      if (target) this.select(target);
-      else this.files(false);
-    }, '工作台');
-    btn.className = 'mobile-wb-trigger';
-    btn.setAttribute('aria-expanded', 'false');
-    btn.hidden = true;
-    const svg = this.svgIcon('layers');
-    const badge = this.node('span', 'mobile-wb-badge');
-    badge.hidden = true;
-    if (svg) btn.append(svg);
-    btn.append(badge);
-    this.headerTrigger = btn;
-    this.headerBadge = badge;
-    const appearanceBtn = chatHead.querySelector?.('.appearance-button');
-    if (appearanceBtn && typeof appearanceBtn.before === 'function') appearanceBtn.before(btn);
-    else if (appearanceBtn && typeof chatHead.insertBefore === 'function') chatHead.insertBefore(btn, appearanceBtn);
-    else chatHead.append(btn);
   }
   buildSheetChrome() {
     const grabber = this.node('div', 'wb-sheet-grabber');
@@ -202,10 +182,8 @@ class Workbench {
     grabber.addEventListener('pointercancel', endDrag);
   }
   paintSheetChrome(session, compactSheetActive) {
-    if (this.headerTrigger) {
-      const compactViewport = typeof BridgeLayout !== 'undefined' && typeof matchMedia === 'function' ? BridgeLayout.isCompactViewport() : false;
-      this.headerTrigger.hidden = !compactViewport || !session;
-      this.headerTrigger.setAttribute('aria-expanded', String(compactSheetActive));
+    if (this.workspaceEntry) {
+      this.workspaceEntry.setAttribute('aria-expanded', String(compactSheetActive));
       const toolCount = session ? session.files.filter(t => !t.chatId).length : 0;
       if (this.headerBadge) {
         this.headerBadge.hidden = toolCount === 0;
@@ -427,7 +405,7 @@ class Workbench {
     const visible=!provider||this.current?.provider===provider;
     if(visible){this.stopThumbnails();this.uploadController?.abort();}
     for(const [key,session] of this.sessions)if(!provider||session.provider===provider){for(const tab of session.files){tab.controller?.abort();tab.pdf?.dispose();tab.html?.dispose();tab.markdown?.dispose();tab.fileFont?.dispose();tab.git?.dispose();tab.terminal?.dispose();tab.agents?.dispose();tab.sideChat?.dispose();tab.review?.dispose();}this.sessions.delete(key);}
-    if(visible){this.current=null;this.mainPane.inert=false;this.chat.classList.remove('workbench-active','wb-split','wb-mobile-sheet','chat-review-overlay');delete this.chat.dataset.wbDetent;this.panel.classList.remove('chat-review-sheet');if(this.sheetScrim)this.sheetScrim.hidden=true;if(this.sheetChrome)this.sheetChrome.hidden=true;if(this.headerTrigger)this.headerTrigger.hidden=true;this.endDrag();this.panel.replaceChildren();this.panel.hidden=true;this.tabs.replaceChildren();}
+    if(visible){this.current=null;this.mainPane.inert=false;this.chat.classList.remove('workbench-active','wb-split','wb-mobile-sheet','chat-review-overlay');delete this.chat.dataset.wbDetent;this.panel.classList.remove('chat-review-sheet');if(this.sheetScrim)this.sheetScrim.hidden=true;if(this.sheetChrome)this.sheetChrome.hidden=true;if(this.workspaceEntry)this.workspaceEntry.setAttribute('aria-expanded','false');if(this.headerBadge)this.headerBadge.hidden=true;this.endDrag();this.panel.replaceChildren();this.panel.hidden=true;this.tabs.replaceChildren();}
   }
   get isFileVisible() { return !!this.current && !this.splitMode && this.current.active !== 'chat' && !this.current.active.startsWith('child:'); }
   endpoint(session, action) {

@@ -1,6 +1,8 @@
 /* Pocket Dispatch — Compact Mobile Redesign Layer (<= 720px & coarse-pointer ergonomics)
    Purely viewport and pointer driven. */
 
+.wb-workspace-entry .mobile-wb-badge{display:none}
+
 @media(max-width:720px){
   /* 1. Home & Cross-Agent Now Strip */
   .mobile-now-strip{
@@ -60,7 +62,7 @@
     border-color:color-mix(in srgb,var(--signal-info) 24%,transparent);
     color:var(--signal-info);
   }
-  .mobile-now-chip:active,.mobile-now-toggle:active,.mobile-now-card:active,.mobile-wb-trigger:active{
+  .mobile-now-chip:active,.mobile-now-toggle:active,.mobile-now-card:active,.wb-workspace-entry:active{
     transform:scale(var(--motion-press,.96));
   }
   .mobile-now-toggle{
@@ -156,13 +158,14 @@
   @media(prefers-reduced-transparency:reduce){
     .chat-head,.ds-conversation .ds-head{background:var(--page);backdrop-filter:none;-webkit-backdrop-filter:none}
   }
-  .mobile-wb-trigger{
+  .wb-workspace-entry{
     display:inline-flex;
     align-items:center;
     justify-content:center;
     gap:5px;
-    min-width:44px;
-    height:40px;
+    width:auto;
+    min-width:40px;
+    height:38px;
     padding:0 10px;
     border:1px solid var(--line);
     border-radius:999px;
@@ -173,13 +176,13 @@
     flex:none;
     font-variant-numeric:tabular-nums;
   }
-  .mobile-wb-trigger svg{width:16px;height:16px;flex:none}
-  .mobile-wb-trigger[aria-expanded="true"]{
+  .wb-workspace-entry svg{width:17px;height:17px;flex:none}
+  .wb-workspace-entry[aria-expanded="true"]{
     background:var(--action-bg,var(--accent));
     color:var(--action-ink,var(--accent-ink));
     border-color:transparent;
   }
-  .mobile-wb-badge{
+  .wb-workspace-entry .mobile-wb-badge{
     display:inline-flex;
     align-items:center;
     justify-content:center;
@@ -192,7 +195,8 @@
     font-size:11px;
     font-weight:700;
   }
-  .mobile-wb-trigger[aria-expanded="true"] .mobile-wb-badge{
+  .wb-workspace-entry .mobile-wb-badge[hidden]{display:none}
+  .wb-workspace-entry[aria-expanded="true"] .mobile-wb-badge{
     background:color-mix(in srgb,var(--action-ink,#fff) 20%,transparent);
     color:var(--action-ink,#fff);
   }
@@ -323,6 +327,36 @@
   }
 
   /* 5. Readable AI Process & Code Ergonomics */
+  [data-chat-layout] .message.user>.message-body{
+    border-radius:18px 18px 6px 18px;
+    box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 14%,var(--line)),var(--shadow-xs);
+  }
+  .chat-turn-completion:not(.chat-turn-locator):not(:disabled){
+    display:inline-flex;
+    align-items:center;
+    gap:6px;
+    width:fit-content;
+    max-width:100%;
+    min-height:34px;
+    padding:5px 12px;
+    border:1px solid var(--line);
+    border-radius:999px;
+    background:var(--surface);
+    color:var(--muted);
+    font-size:12.5px;
+    font-weight:500;
+    box-shadow:var(--shadow-xs);
+  }
+  .chat-turn-completion:not(.chat-turn-locator):not(:disabled).is-open{
+    border-color:color-mix(in srgb,var(--accent) 26%,var(--line));
+    color:var(--text);
+  }
+  .chat-process-group:not(.is-wide) .chat-process-group-toggle{
+    min-height:34px;
+    padding:4px 10px;
+    border-radius:10px;
+    background:color-mix(in srgb,var(--surface) 78%,transparent);
+  }
   .edited-files-card{
     border-radius:14px;
     padding:10px 14px;
@@ -719,8 +753,8 @@
     animation:bridge-chat-enter 170ms var(--ease-out,ease);
   }
   @keyframes bridge-chat-enter{
-    from{opacity:.88;transform:translate3d(12px,0,0)}
-    to{opacity:1;transform:none}
+    from{opacity:.84}
+    to{opacity:1}
   }
 }
 
@@ -772,7 +806,7 @@
   .wb-term-quickbar{display:none}
 }
 @media(prefers-reduced-motion:reduce){
-  .mobile-now-chip,.mobile-now-toggle,.mobile-now-card,.mobile-wb-trigger,.wb-term-key,
+  .mobile-now-chip,.mobile-now-toggle,.mobile-now-card,.wb-workspace-entry,.wb-term-key,
   #chat.workbench-active.wb-mobile-sheet>.wb-layout>.wb-sheet-chrome,
   #chat.workbench-active.wb-mobile-sheet>.wb-layout>.workbench-panel,
   .ds-conversation.workbench-active.wb-mobile-sheet>.wb-layout>.wb-sheet-chrome,

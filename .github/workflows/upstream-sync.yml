@@ -247,7 +247,7 @@ jobs:
           fi
 
           grep -q "v-hiker/codex-mobile-bridge" desktop/features/updates/updater.cjs
-          grep -q "v-hiker/codex-mobile-bridge" bridge/features/updates/mobile.py
+          grep -q "v-hiker/codex-mobile-bridge" bridge/features/updates/release_catalog.py
 
           git push origin HEAD:main
           VERSION=$(node -p "require('./package.json').version")

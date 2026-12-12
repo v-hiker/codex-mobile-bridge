@@ -141,13 +141,13 @@
     "shared/presentation-content.css",
     "features/chat/turn-presentation.css",
     "layouts/compact/presentation.css",
-    "layouts/compact/mobile-redesign.css",
     "shared/presentation-controls.css",
     "hosts/mobile-footer.css",
     "hosts/mobile-controls.css",
     "features/chat/composer-toolbar.css",
     "features/chat/history-transfer.css",
-    "features/settings/chat-customization.css"
+    "features/settings/chat-customization.css",
+    "layouts/compact/mobile-redesign.css"
   ],
   "/host.js": [
     "hosts/environment.js",

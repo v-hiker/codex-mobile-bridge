@@ -16,7 +16,7 @@
     '.bridge-mobile .list-heading { min-height: 56px; padding-right: 48px; }',
     '.bridge-mobile .list-heading button { height: 48px; display: inline-flex; align-items: center; justify-content: center; margin: 0; }',
     '.bridge-mobile .chat-head { min-height: 56px; padding: 4px 56px 4px 8px; gap: 6px; }',
-    '.bridge-mobile .chat-head .mobile-wb-trigger { height: 36px; min-height: 36px; padding: 0 10px; margin-right: 2px; border-radius: 999px; }',
+    '.bridge-mobile .chat-head .wb-workspace-entry { height: 36px; min-height: 36px; width: auto; min-width: 36px; padding: 0 10px; margin-right: 2px; border-radius: 999px; }',
     '.bridge-mobile .chat-head .appearance-button, .bridge-mobile .list-actions .appearance-button, .bridge-mobile .list-more { display: none !important; }',
     '.bridge-mobile #back { width: 40px; height: 48px; padding: 8px; margin-left: 0; flex: none; }',
     '.bridge-mobile .sidebar-foot:not(.client-functions) { order: 99; flex: none; min-height: 44px; padding: 2px 16px max(4px, env(safe-area-inset-bottom)); background: var(--page); }',
