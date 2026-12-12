@@ -71,6 +71,7 @@
   };
   const dayOf=stamp=>{if(!stamp)return '日期未知';const d=new Date(stamp);return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');};
   const pageKey=(mode,p)=>JSON.stringify([mode,...Object.entries(p||{}).filter(([key])=>!['version','ifVersion','known','omitTurn'].includes(key)).sort()]);
+  const processGroupKey=cursor=>typeof cursor==='string'&&cursor.includes('.')?cursor.slice(cursor.indexOf('.')+1):cursor||'';
   const native=()=>window.CodexBridgeNativeOffline;
   const isPhone=()=>!!(native()||typeof BridgeHost!=='undefined'&&BridgeHost.isNativeApp());
   class SessionCache {
@@ -223,6 +224,61 @@
         await new Promise(resolve=>setTimeout(resolve,150));
       }
       return null;
+    }
+    async localPreviewProcess(scope,processKey){
+      const targetKey=processGroupKey(processKey);
+      if(!targetKey||!this.active(scope))return null;
+      const owner=this.owner,gen=this.generation,epoch=this.epoch;
+      const current=()=>owner===this.owner&&gen===this.generation&&epoch===this.epoch&&this.active(scope);
+      const memory=this.resident.get(scope);
+      if(memory?.pages?.size){
+        const byKey=new Map();
+        for(const [k,saved] of memory.pages){
+          let name,pairs;try{[name,...pairs]=JSON.parse(k);}catch{continue;}
+          if(name!=='process'||processGroupKey(Object.fromEntries(pairs).key)!==targetKey)continue;
+          if(!saved?.index?.length||saved.index.some(item=>memory.rows.get(item.key)?.version!==item.version))continue;
+          for(const item of saved.index){
+            const row={...memory.rows.get(item.key),...item};
+            if(!memory.bans.has(row.turnId))byKey.set(row.key,row);
+          }
+        }
+        if(byKey.size){
+          const rows=[...byKey.values()].sort((a,b)=>(a.order??0)-(b.order??0));
+          return {rows,previous:null,next:null,cached:true};
+        }
+      }
+      if(!native()){
+        if(!this.permitted(scope))return null;
+        const state=await this.state(scope);
+        if(!current())return null;
+        const [removed,pages]=await Promise.all([this.disk.get(scope,'local',['removed']),this.disk.list('page',scope)]);
+        if(!current())return null;
+        const bans=new Set([...(removed?.[0]||[]),...(state?.tombstones?.[this.scopes.get(scope)?.sessionId]||[])]);
+        const entries=[];
+        for(const p of pages){
+          let name,pairs;try{[name,...pairs]=JSON.parse(p.key);}catch{continue;}
+          if(name!=='process'||processGroupKey(Object.fromEntries(pairs).key)!==targetKey)continue;
+          for(const item of p.value?.index||[])entries.push(item);
+        }
+        if(!entries.length)return null;
+        const stored=await this.disk.get(scope,'row',entries.map(item=>item.key));
+        if(!current())return null;
+        const byKey=new Map();
+        entries.forEach((item,i)=>{
+          const row=stored[i];
+          if(row?.version===item.version&&!bans.has(item.turnId))byKey.set(item.key,{...row,...item});
+        });
+        if(!byKey.size)return null;
+        const rows=[...byKey.values()].sort((a,b)=>(a.order??0)-(b.order??0));
+        return {rows,previous:null,next:null,cached:true};
+      }
+      const state=await this.nativeReady;
+      if(state?.recordPages!==1||!current())return null;
+      const payload=await this.event('read',{page:true,mode:'process',key:targetKey,sessionId:this.scopes.get(scope)?.sessionId});
+      if(!current()||payload?.page?.recordPage!==1||!payload.page.rows?.length)return null;
+      const projected=window.OfflineChatReader?.projectPage?.(payload.page);
+      const rows=projected?.rows?.length?projected.rows:payload.page.rows.map(row=>({...row,id:row.id||row.key,editable:false,forkable:false}));
+      return rows.length?{rows,previous:null,next:null,cached:true}:null;
     }
 
     async state(scope){

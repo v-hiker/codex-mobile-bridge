@@ -77,13 +77,14 @@
     "hosts/mobile-navigation.css",
     "layouts/medium/client-navigation.css",
     "layouts/compact/client-navigation.css",
+    "layouts/compact/mobile-redesign.css",
     "hosts/mobile-navigation-compact.css",
     "features/clients/client-navigation-actions.css",
     "hosts/mobile-navigation-menu.css",
     "features/clients/client-management.css"
   ],
   "/client-lifecycle.js": "features/clients/client-lifecycle.js",
-  "/client-navigation.js": "features/clients/client-navigation.js",
+  "/client-navigation.js": ["features/clients/client-navigation.js", "features/clients/mobile-dispatch.js"],
   "/desktop-sessions.css": [
     "features/clients/desktop-sessions.css",
     "layouts/wide/desktop-sessions.css",
@@ -136,6 +137,7 @@
     "hosts/mobile-header.css",
     "shared/presentation-content.css",
     "layouts/compact/presentation.css",
+    "layouts/compact/mobile-redesign.css",
     "shared/presentation-controls.css",
     "hosts/mobile-footer.css",
     "hosts/mobile-controls.css",
@@ -146,7 +148,7 @@
     "hosts/environment.js",
     "hosts/browser-navigation.js"
   ],
-  "/layout.js": "layouts/viewport.js",
+  "/layout.js": ["layouts/viewport.js", "layouts/mobile-experience.js"],
   "/file-actions.js": "features/workspace/file-actions.js",
   "/pdf-preview.js": "features/workspace/pdf-preview.js",
   "/html-preview.js": "features/workspace/html-preview.js",
@@ -183,6 +185,7 @@
     "hosts/mobile-navigation.css",
     "layouts/medium/client-navigation.css",
     "layouts/compact/client-navigation.css",
+    "layouts/compact/mobile-redesign.css",
     "hosts/mobile-navigation-compact.css",
     "features/clients/client-navigation-actions.css",
     "hosts/mobile-navigation-menu.css",
@@ -193,6 +196,7 @@
     "hosts/environment.js",
     "hosts/browser-navigation.js",
     "layouts/viewport.js",
+    "layouts/mobile-experience.js",
     "features/workspace/downloads.js",
     "shared/image-viewer.js",
     "features/accounts/quota-display.js",
@@ -232,6 +236,7 @@
     "shared/creation-model-picker.js",
     "shared/project-picker.js",
     "features/clients/desktop-sessions.js",
-    "features/clients/client-navigation.js"
+    "features/clients/client-navigation.js",
+    "features/clients/mobile-dispatch.js"
   ]
 }

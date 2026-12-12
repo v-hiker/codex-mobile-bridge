@@ -1907,7 +1907,7 @@ test('desktop direct browser hides computer pill by default and uses quick menu 
   await dialog.locator('[data-close="appearance-dialog"]').first().click();
 });
 
-test('mobile clean header, inset cards, thumb FAB and toggleable floating pill dock', async ({page}) => {
+test('mobile clean header, inset cards, dual-island dock and toggleable floating pill dock', async ({page}) => {
   test.skip(page.viewportSize().width > 720, 'Mobile compact layout only');
   const clients=[{id:'codex',name:'Codex'},{id:'claude',name:'Claude'},{id:'deepseek',name:'DSH'}].map(r=>({...r,enabled:true,configured:true,connected:true,capabilities:{accounts:true,create:true,notifications:true}}));
   await page.route('**/api/clients',route=>route.fulfill({json:{clients}}));
@@ -1929,10 +1929,11 @@ test('mobile clean header, inset cards, thumb FAB and toggleable floating pill d
   }));
   expect(Math.abs(toolbarRects.search.top-toolbarRects.filter.top)).toBeLessThanOrEqual(6);
   expect(Math.abs(toolbarRects.add.top-toolbarRects.filter.top)).toBeLessThanOrEqual(6);
-  expect(toolbarRects.fab.width).toBeGreaterThanOrEqual(62);
+  expect(toolbarRects.fab.width).toBeGreaterThanOrEqual(50);
   expect(Math.abs(toolbarRects.fab.width-toolbarRects.fab.height)).toBeLessThanOrEqual(1);
-  expect(390-toolbarRects.fab.right).toBeGreaterThanOrEqual(28);
-  expect(toolbarRects.fab.bottom).toBeLessThanOrEqual(toolbarRects.dock.top+2);
+  expect(390-toolbarRects.fab.right).toBeGreaterThanOrEqual(12);
+  expect(toolbarRects.dock.right).toBeLessThanOrEqual(toolbarRects.fab.left+1);
+  expect(Math.abs(toolbarRects.fab.bottom-toolbarRects.dock.bottom)).toBeLessThanOrEqual(6);
 
   // 3. Native .bridge-mobile header has zero overlap between h2, connected-computer, and refresh
   await page.evaluate(()=>{
@@ -1949,14 +1950,15 @@ test('mobile clean header, inset cards, thumb FAB and toggleable floating pill d
   expect(headerRects.h2.right).toBeLessThanOrEqual(headerRects.comp.left+1);
   expect(headerRects.comp.right).toBeLessThanOrEqual(headerRects.refresh.left+1);
 
-  // 4. Turning off floating pill dock lowers FAB and keeps switch bar hidden cleanly
+  // 4. Turning off floating pill dock keeps #new-chat anchored bottom-right cleanly
   await page.evaluate(()=>document.documentElement.classList.remove('bridge-mobile','bridge-authenticated'));
   await page.locator('.list-heading .list-more:visible').first().click();
   await page.locator('.list-more-menu [data-menu-action="toggle-switch-dock"]').click();
   await expect(page.locator('.client-switch-dock')).toBeHidden();
   await page.waitForTimeout(250);
-  const droppedBottom=await page.locator('#new-chat').evaluate(el=>el.getBoundingClientRect().bottom);
-  expect(droppedBottom).toBeGreaterThan(toolbarRects.fab.bottom+30);
+  const afterToggleRect=await page.locator('#new-chat').evaluate(el=>el.getBoundingClientRect());
+  expect(Math.abs(afterToggleRect.bottom-toolbarRects.fab.bottom)).toBeLessThanOrEqual(6);
+  expect(afterToggleRect.right).toBeLessThanOrEqual(390);
 
   // 5. Re-enable from Settings -> Connections & Data
   await page.evaluate(()=>BridgeSettingsDialog.open('system'));

@@ -6,6 +6,7 @@ class ListSync {
     status.onclick=()=>this.update(true);
     root.addEventListener('touchstart',event=>{
       if(this.start)this.endPull(true);
+      this.thresholdReached=false;
       this.start=!this.busy&&!document.hidden&&visible()&&ready()&&root.scrollTop<=0&&event.touches.length===1?{x:event.touches[0].clientX,y:event.touches[0].clientY}:null;this.distance=0;
     },{passive:true});
     root.addEventListener('touchmove',event=>{
@@ -17,9 +18,12 @@ class ListSync {
       if(dy>10)event.preventDefault();
       if(!this.frame)this.frame=requestAnimationFrame(()=>{
         this.frame=0;
-        if(this.distance<=10){this.setPull(0);this.hide();return;}
+        if(this.distance<=10){this.thresholdReached=false;this.setPull(0);this.hide();return;}
         const pull=Math.min(64,this.distance*.5);
-        this.setPull(pull,true);this.show(this.distance>=72?'松开刷新聊天列表':'下拉刷新聊天列表',pull);
+        const readyToRefresh=this.distance>=72;
+        if(readyToRefresh&&!this.thresholdReached){this.thresholdReached=true;window.BridgeHaptics?.trigger?.('light');}
+        else if(!readyToRefresh)this.thresholdReached=false;
+        this.setPull(pull,true);this.show(readyToRefresh?'松开刷新聊天列表':'下拉刷新聊天列表',pull);
       });
     },{passive:false});
     root.addEventListener('touchend',()=>this.endPull());

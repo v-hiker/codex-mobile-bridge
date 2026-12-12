@@ -36,8 +36,16 @@ class Source:
         failures = 0
         try:
             while not self.stop.is_set():
+                cleanup = None
+                failed = False
                 try:
-                    probe, wait, interval = self.factory()
+                    created = self.factory()
+                    if len(created) == 4:
+                        probe, wait, interval, cleanup = created
+                    else:
+                        probe, wait, interval = created
+                    if self.stop.is_set():
+                        break
                     previous = probe()
                     self.publish()
                     failures = 0
@@ -53,6 +61,14 @@ class Source:
                             previous = value
                             self.publish()
                 except Exception:
+                    failed = True
+                finally:
+                    if cleanup is not None:
+                        try:
+                            cleanup()
+                        except Exception:
+                            pass
+                if failed:
                     if not self.state[1]:
                         self.publish(failed=True)
                     self.stop.wait(min(30, 2 ** min(failures, 5)))

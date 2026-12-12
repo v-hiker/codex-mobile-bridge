@@ -320,3 +320,95 @@ test('WebSocket 1008 for one rejected topic isolates it and keeps healthy topics
   assert.equal(counts.clients>=2&&counts.list>=2,true);
   f.updates.suspend();await tick();assert.equal(f.timers.size,0);
 });
+
+test('pagehide recovers via visibilitychange, foreground event, or focus without pageshow',async()=>{
+  for(const resume of [
+    f=>{f.document.hidden=false;f.document.dispatchEvent(new Event('visibilitychange'));},
+    f=>{f.document.hidden=false;f.window.dispatchEvent(Object.assign(new Event('bridge-chat-foreground'),{detail:{foreground:true}}));},
+    f=>{f.document.hidden=false;f.window.dispatchEvent(new Event('focus'));},
+  ]){
+    const sockets=[];
+    class WebSocket {
+      constructor(url,protocols){sockets.push(this);this.url=url;this.protocols=protocols;}
+      send(data){this.data=JSON.parse(data);}
+      close(){this.closed=true;}
+    }
+    const f=fixture({WebSocket,fetch(){assert.fail('direct socket should be used');}});
+    let count=0;
+    f.updates.listen({kind:'clients'},()=>count++);
+    f.updates.bind('fixture',()=>{});await f.open();
+    assert.equal(sockets.length,1);
+    f.document.hidden=true;f.window.dispatchEvent(new Event('pagehide'));
+    assert.equal(sockets[0].closed,true);
+    // Foreground=false must not resume.
+    f.window.dispatchEvent(Object.assign(new Event('bridge-chat-foreground'),{detail:{foreground:false}}));
+    assert.equal(f.timers.size,0);
+    resume(f);
+    await f.open();
+    assert.equal(sockets.length,2);
+    sockets[1].onopen();sockets[1].onmessage({data:JSON.stringify({changed:[0],unavailable:[]})});await tick();
+    assert.equal(count,1);
+    f.updates.suspend();await tick();
+  }
+});
+
+test('bridge-channel-changed closes old WebSocket for alternate SSE and restores WebSocket on direct return',async()=>{
+  const sockets=[],streams=[];
+  class WebSocket {
+    constructor(url,protocols){sockets.push(this);this.url=url;this.protocols=protocols;}
+    send(data){this.data=JSON.parse(data);}
+    close(){this.closed=true;}
+  }
+  const f=fixture({WebSocket,async fetch(_path,options){
+    const body=new ReadableStream({start(controller){
+      streams.push({options,push:value=>controller.enqueue(new TextEncoder().encode('data: '+JSON.stringify(value)+'\n\n'))});
+      options.signal.addEventListener('abort',()=>{try{controller.close();}catch{}},{once:true});
+    }});
+    return new Response(body,{headers:{'Content-Type':'text/event-stream'}});
+  }});
+  let reads=0;
+  f.updates.listen({kind:'clients'},()=>reads++);
+  f.updates.bind('fixture',()=>{});await f.open();
+  assert.equal(sockets.length,1);assert.equal(streams.length,0);
+  f.window.BridgeChannelLink={alternate:true};
+  f.window.dispatchEvent(new Event('bridge-channel-changed'));
+  assert.equal(sockets[0].closed,true);
+  await f.open();
+  assert.equal(streams.length,1);
+  streams[0].push({changed:[0],unavailable:[]});await tick();
+  assert.equal(reads,1);
+  f.window.BridgeChannelLink={alternate:false};
+  f.window.dispatchEvent(new Event('bridge-channel-changed'));
+  assert.equal(streams[0].options.signal.aborted,true);
+  await f.open();
+  assert.equal(sockets.length,2);
+  f.updates.suspend();await tick();
+});
+
+test('wake events cancel an idle reconnect backoff timer and reopen immediately',async()=>{
+  const sockets=[];
+  class WebSocket {
+    constructor(url){sockets.push(this);this.url=url;}
+    send(){}
+    close(){this.closed=true;}
+  }
+  const f=fixture({WebSocket,async fetch(){throw Error('network down');}});
+  f.updates.listen({kind:'clients'},()=>{});
+  f.updates.bind('fixture',()=>{});
+  for(let attempt=0;attempt<4;attempt++){
+    await f.open();
+    if(attempt===0){sockets.at(-1).onerror();await tick();}
+    await tick();
+    const backoffEntry=[...f.timers.entries()].find(([,entry])=>entry.ms>=1000);
+    assert.ok(backoffEntry,'expected reconnect backoff timer');
+    if(attempt<3){f.timers.delete(backoffEntry[0]);backoffEntry[1].fn();}
+  }
+  const pendingBackoff=[...f.timers.values()].find(entry=>entry.ms>=1000);
+  assert.ok(pendingBackoff && pendingBackoff.ms>=8000);
+  const beforeWake=sockets.length;
+  f.window.dispatchEvent(new Event('online'));
+  assert.equal([...f.timers.values()].some(entry=>entry.ms>=1000),false);
+  await f.open();
+  assert.equal(sockets.length,beforeWake+1);
+  f.updates.suspend();await tick();
+});

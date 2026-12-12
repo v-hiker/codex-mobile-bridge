@@ -338,6 +338,7 @@ impl AppContext {
             write_uninstall_registry(&target_dir, APP_VERSION, scope, estimated_kb, desktop_shortcut)
                 .map_err(RunFail::Error)?;
             cleanup_legacy_install_artifacts(&target_dir, scope);
+            win::repair_gateway_data_ownership();
         }
 
         self.set_progress(false, 100, "registering", "", "", proxy);

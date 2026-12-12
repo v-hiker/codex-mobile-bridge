@@ -4996,8 +4996,23 @@ class Bridge:
 
     def sync_watch_source(self, thread_id):
         session = self.session(thread_id, background=True, attach=False)
+        with session.condition:
+            session.viewers += 1
+            session.touched = time.monotonic()
+        released = False
+
+        def cleanup():
+            nonlocal released
+            with session.condition:
+                if released:
+                    return
+                released = True
+                session.viewers = max(0, session.viewers - 1)
+                session.touched = time.monotonic()
 
         def probe():
+            with session.condition:
+                session.touched = time.monotonic()
             try:
                 revision = self.store.history_revision(thread_id)
             except (OSError, RemoteUnavailable, StoreUnavailable):
@@ -5008,7 +5023,7 @@ class Bridge:
             with session.condition:
                 session.condition.wait_for(lambda: session.sequence != previous[0], timeout=delay)
 
-        return probe, wait, .2 if self.local else 2
+        return probe, wait, .2 if self.local else 2, cleanup
 
     def _recent_revision(self, session):
         with session.condition:

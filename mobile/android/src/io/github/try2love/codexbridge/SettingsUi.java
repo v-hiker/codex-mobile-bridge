@@ -38,16 +38,17 @@ final class SettingsUi {
  LinearLayout column(){LinearLayout view=new LinearLayout(context);view.setOrientation(LinearLayout.VERTICAL);return view;}
  TextView text(String value,int size,int color){TextView view=new TextView(context);view.setText(L(value));view.setTextSize(size);view.setTextColor(color);view.setIncludeFontPadding(false);return view;}
  GradientDrawable face(int color,int radius){GradientDrawable shape=new GradientDrawable();shape.setColor(color);shape.setCornerRadius(dp(radius));return shape;}
+ GradientDrawable outlinedFace(int color,int radius){GradientDrawable shape=face(color,radius);shape.setStroke(Math.max(1,dp(1)),line);return shape;}
  void clickable(View view,Runnable action){view.setBackground(new RippleDrawable(android.content.res.ColorStateList.valueOf(pressed),face(Color.TRANSPARENT,0),null));view.setFocusable(true);view.setOnClickListener(v->action.run());}
  LinearLayout section(LinearLayout parent,String name){
-  LinearLayout group=column();LinearLayout.LayoutParams layout=new LinearLayout.LayoutParams(-1,-2);layout.topMargin=dp(parent.getChildCount()==0?8:24);parent.addView(group,layout);
-  TextView title=text(name,12,muted);title.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
+  LinearLayout group=column();LinearLayout.LayoutParams layout=new LinearLayout.LayoutParams(-1,-2);layout.topMargin=dp(parent.getChildCount()==0?8:20);parent.addView(group,layout);
+  TextView title=text(name,13,muted);title.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
   LinearLayout.LayoutParams heading=new LinearLayout.LayoutParams(-1,-2);heading.setMargins(dp(16),0,dp(16),dp(8));group.addView(title,heading);
-  LinearLayout list=column();list.setBackground(face(surface,12));list.setClipToOutline(true);group.addView(list);return list;
+  LinearLayout list=column();list.setBackground(outlinedFace(surface,16));list.setClipToOutline(true);group.addView(list);return list;
  }
  void append(LinearLayout list,View row){
-  if(list.getChildCount()>0){View divider=new View(context){private final Paint paint=new Paint();@Override protected void onDraw(Canvas canvas){paint.setColor(line);canvas.drawRect(0,0,getWidth(),getResources().getDisplayMetrics().density*.5f,paint);}};
-   LinearLayout.LayoutParams layout=new LinearLayout.LayoutParams(-1,Math.max(1,dp(.5f)));layout.setMargins(dp(16),0,dp(16),0);list.addView(divider,layout);}
+  if(list.getChildCount()>0){View divider=new View(context){private final Paint paint=new Paint();@Override protected void onDraw(Canvas canvas){paint.setColor(line);canvas.drawRect(0,0,getWidth(),getHeight(),paint);}};
+   LinearLayout.LayoutParams layout=new LinearLayout.LayoutParams(-1,Math.max(1,dp(.75f)));layout.setMargins(dp(16),0,dp(16),0);list.addView(divider,layout);}
   list.addView(row,new LinearLayout.LayoutParams(-1,-2));
  }
  LinearLayout row(String title,String detail){
@@ -56,7 +57,7 @@ final class SettingsUi {
   if(!detail.isEmpty()){TextView description=text(detail,12,muted);LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.topMargin=dp(4);labels.addView(description,p);}
   row.addView(labels,new LinearLayout.LayoutParams(0,-2,1));return row;
  }
- TextView value(LinearLayout row,String value){TextView view=text(value,12,muted);view.setGravity(Gravity.END);view.setMaxWidth(Math.round((context.getResources().getDisplayMetrics().widthPixels-dp(72))*.42f));LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-2,-2);p.setMarginStart(dp(12));row.addView(view,p);return view;}
+ TextView value(LinearLayout row,String value){TextView view=text(value,13,muted);view.setGravity(Gravity.END);view.setMaxWidth(Math.round((context.getResources().getDisplayMetrics().widthPixels-dp(72))*.42f));LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-2,-2);p.setMarginStart(dp(12));row.addView(view,p);return view;}
  LinearLayout action(LinearLayout list,String title,String value,Runnable action){LinearLayout row=row(title,"");if(!value.isEmpty())value(row,value);row.addView(icon("chevron",muted),new LinearLayout.LayoutParams(dp(24),dp(24)));clickable(row,action);append(list,row);return row;}
  void hint(LinearLayout row,String description,Runnable action){
   LinearLayout labels=(LinearLayout)row.getChildAt(0);TextView title=(TextView)labels.getChildAt(0);labels.removeView(title);
@@ -93,12 +94,13 @@ final class SettingsUi {
   }
   @Override protected void onDraw(Canvas canvas){
    float center=getHeight()/2f;paint.setColor((Integer)colors.evaluate(position,track,accent));canvas.drawRoundRect(0,center-dp(14),getWidth(),center+dp(14),dp(14),dp(14),paint);
-   paint.setColor(Color.WHITE);canvas.drawCircle(dp(14)+(getWidth()-dp(28))*position,center,dp(10),paint);
+   int thumbColor=dark?(Integer)colors.evaluate(position,0xFFE5E9F2,0xFF0E1014):Color.WHITE;
+   paint.setColor(thumbColor);canvas.drawCircle(dp(14)+(getWidth()-dp(28))*position,center,dp(10),paint);
   }
   @Override protected void onDetachedFromWindow(){if(animator!=null){animator.cancel();animator=null;}position=isChecked()?1:0;super.onDetachedFromWindow();}
  }
  View icon(String kind,int color){return new View(context){private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);@Override protected void onDraw(Canvas canvas){
-  canvas.save();canvas.translate(getWidth()/2f,getHeight()/2f);canvas.scale(dp(1),dp(1));paint.setColor(color);paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(1.5f);paint.setStrokeCap(Paint.Cap.ROUND);paint.setStrokeJoin(Paint.Join.ROUND);
+  canvas.save();canvas.translate(getWidth()/2f,getHeight()/2f);canvas.scale(dp(1),dp(1));paint.setColor(color);paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(1.75f);paint.setStrokeCap(Paint.Cap.ROUND);paint.setStrokeJoin(Paint.Join.ROUND);
   Path path=new Path();
   if("back".equals(kind)){path.moveTo(3,-6);path.lineTo(-3,0);path.lineTo(3,6);path.moveTo(-3,0);path.lineTo(8,0);canvas.drawPath(path,paint);}
   else if("info".equals(kind)){canvas.drawCircle(0,0,7,paint);canvas.drawLine(0,-3,0,1,paint);paint.setStyle(Paint.Style.FILL);canvas.drawCircle(0,4,0.8f,paint);}

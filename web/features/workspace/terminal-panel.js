@@ -1,8 +1,17 @@
 'use strict';
 
 class TerminalPanel {
+  static applyCtrlModifier(ch) {
+    if (typeof ch !== 'string' || ch.length !== 1) return null;
+    const code = ch.toUpperCase().charCodeAt(0);
+    if (code >= 65 && code <= 90) return String.fromCharCode(code - 64);
+    if (ch === '[') return '\x1b';
+    if (ch === '\\') return '\x1c';
+    if (ch === ']') return '\x1d';
+    return null;
+  }
   constructor(workbench, session, tab) {
-    Object.assign(this, {workbench, session, tab});this.disposed=false;this.cursor=0;this.running=false;this.operations=[];this.composing=false;this.completionVersion=0;this.inputMode='direct';
+    Object.assign(this, {workbench, session, tab});this.disposed=false;this.cursor=0;this.running=false;this.operations=[];this.composing=false;this.completionVersion=0;this.inputMode='direct';this.ctrlLatched=false;
     this.visibility=()=>{if(document.hidden)this.readController?.abort();};
     document.addEventListener('visibilitychange',this.visibility);
     this.key='pty:'+session.key;
@@ -54,6 +63,39 @@ class TerminalPanel {
     const footer=n('div','wb-terminal-footer');footer.append(this.status,this.location,this.reopen);
     const keys=n('div','wb-terminal-keys');
     for(const [label,value] of [['Ctrl+C','\x03'],['Tab','\t'],['Enter','\r'],['Esc','\x1b'],['↑','\x1b[A'],['↓','\x1b[B'],['←','\x1b[D'],['→','\x1b[C']])keys.append(b(label,()=>this.shortcut(label,value)));
+    const quickbar=n('div','wb-term-quickbar');
+    quickbar.setAttribute('role','toolbar');
+    quickbar.setAttribute('aria-label',BridgeI18n.t('终端快捷按键'));
+    const preventFocus=el=>{el.onpointerdown=e=>e.preventDefault();};
+    this.ctrlLatchButton=b('Ctrl',()=>{
+      this.ctrlLatched=!this.ctrlLatched;
+      this.ctrlLatchButton.setAttribute('aria-pressed',String(this.ctrlLatched));
+      window.BridgeHaptics?.trigger?.('selection');
+    });
+    this.ctrlLatchButton.className='wb-term-key';
+    this.ctrlLatchButton.setAttribute('aria-pressed','false');
+    preventFocus(this.ctrlLatchButton);
+    quickbar.append(this.ctrlLatchButton);
+    for(const [label,value,cls] of [['Esc','\x1b'],['Tab','\t'],['↑','\x1b[A'],['↓','\x1b[B'],['←','\x1b[D'],['→','\x1b[C'],['Ctrl+C','\x03','is-danger'],['|','|'],['/','/'],['-','-'],['~','~']]){
+      const btn=b(label,()=>{
+        window.BridgeHaptics?.trigger?.(cls?'medium':'light');
+        if(this.inputMode==='draft'&&['|','/','-','~'].includes(value)&&this.input){
+          const start=this.input.selectionStart??this.input.value.length,end=this.input.selectionEnd??start;
+          this.input.setRangeText(value,start,end,'end');
+          this.clearCompletion();
+          this.input.focus();
+          return;
+        }
+        this.shortcut(label,value);
+      });
+      btn.className='wb-term-key'+(cls?' '+cls:'');
+      preventFocus(btn);
+      quickbar.append(btn);
+    }
+    const clearKey=b(BridgeI18n.t('清屏'),()=>{window.BridgeHaptics?.trigger?.('light');this.clearScreen();});
+    clearKey.className='wb-term-key';
+    preventFocus(clearKey);
+    quickbar.append(clearKey);
     this.form=n('form','wb-terminal-input');this.input=n('textarea');this.input.rows=2;this.input.setAttribute("data-i18n-placeholder",'输入命令或回复，换行键可换行');this.input.placeholder=BridgeI18n.t('输入命令或回复，换行键可换行');this.input.setAttribute("data-i18n-aria-label",'终端输入');this.input.setAttribute('aria-label',BridgeI18n.t('终端输入'));this.input.setAttribute('autocapitalize','off');this.input.setAttribute('autocorrect','off');this.input.spellcheck=false;
     this.send=n('button','',BridgeI18n.t('发送到终端'));this.send.type='submit';this.send.disabled=true;
     this.form.append(this.input,this.send);this.form.onsubmit=e=>{e.preventDefault();this.submit();};
@@ -66,7 +108,7 @@ class TerminalPanel {
     this.completions=n('div','wb-terminal-completions');this.completions.hidden=true;
     // Enter in the mobile composer ALWAYS inserts a newline. Submit is explicit.
     this.retry=b(BridgeI18n.t('重试未确认输入'),()=>{this.inputError=false;this.retry.hidden=true;this.flush();});this.retry.hidden=true;
-    this.tab.body.append(head,this.shellHint,this.screen,keys,this.form,this.completions,footer,this.retry);
+    this.tab.body.append(head,this.shellHint,this.screen,keys,this.form,this.completions,footer,this.retry,quickbar);
     this.term=new Terminal({fontSize:TerminalFont.size(),fontFamily:'Menlo, Consolas, monospace',cursorBlink:false,scrollback:2000,
       theme:{background:'#11151b',foreground:'#e2e8f0',cursor:'#ffffff',cursorAccent:'#11151b'},cursorStyle:'block',cursorInactiveStyle:'block',allowProposedApi:false,
       linkHandler:{activate:()=>{}},disableStdin:true});
@@ -90,7 +132,14 @@ class TerminalPanel {
   }
   mobile(){return BridgeHost.hasNativeLayout()||!!(navigator.userAgentData?.mobile||/\b(?:iPhone|iPad|iPod|Android|Mobile)\b/i.test(navigator.userAgent||'')||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1));}
   terminalData(data){
-    if(this.submitting||this.inputMode==='direct'||(this.wheelInput&&this.term.modes.mouseTrackingMode!=='none'))this.enqueue(data);
+    let payload=data;
+    if(this.ctrlLatched&&this.inputMode==='direct'){
+      const mapped=TerminalPanel.applyCtrlModifier(payload);
+      this.ctrlLatched=false;
+      this.ctrlLatchButton?.setAttribute('aria-pressed','false');
+      if(mapped)payload=mapped;
+    }
+    if(this.submitting||this.inputMode==='direct'||(this.wheelInput&&this.term.modes.mouseTrackingMode!=='none'))this.enqueue(payload);
   }
   beginWheelInput(e){
     if(this.inputMode!=='draft'||!this.running||this.inputError||this.term.modes.mouseTrackingMode==='none')return;
@@ -415,3 +464,4 @@ class TerminalPanel {
     try{sessionStorage.removeItem(this.key);}catch{}
   }
 }
+if(typeof module!=='undefined')module.exports={TerminalPanel};

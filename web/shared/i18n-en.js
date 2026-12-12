@@ -4895,7 +4895,30 @@ const en={
 "底部应用切换栏":"Bottom app switcher",
 "底部快捷入口":"Bottom shortcut bar",
 "隐藏底部切换栏":"Hide bottom switcher",
-"显示底部切换栏":"Show bottom switcher"
+"显示底部切换栏":"Show bottom switcher",
+"正在同步最新进度…":"Syncing latest progress…",
+"运行中，当前暂不支持排队 · 输入 / 查看指令":"Running · queueing unavailable · / commands",
+"石墨墨":"Graphite Ink",
+"钴蓝":"Cobalt",
+"翠绿":"Emerald",
+"琥珀":"Amber",
+"此刻任务调度":"Now dispatching",
+"刚完成":"Done",
+"收起调度列表":"Collapse dispatch list",
+"展开调度列表":"Expand dispatch list",
+"高危操作":"High-risk action",
+"会话大纲":"Turn outline",
+"暂无可跳转的对话轮次":"No conversation turns yet",
+"展开全屏":"Expand full screen",
+"切换半屏":"Switch to half sheet",
+"折行":"Wrap",
+"已折行":"Wrapped",
+"终端快捷按键":"Terminal quick keys",
+"改":"Edit",
+"空消息":"Empty message",
+"筛选与搜索":"Search and filter",
+"步":"steps",
+"编辑路径":"Edit path"
 };
 globalThis.__BRIDGE_I18N_EN__=en;
 if(globalThis.BridgeI18n&&globalThis.BridgeI18n.registerEnglish)globalThis.BridgeI18n.registerEnglish(en);

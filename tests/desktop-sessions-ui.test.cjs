@@ -2579,3 +2579,58 @@ test('desktop chat open skips eager notification policy and pauses cross-provide
  view.prefetchLists();
  assert.equal(ui.calls.length,before);
 });
+
+test('project list renders empty server-discovered native projects without remove controls and deduplicates added entries',async()=>{
+ const ui=fixture(),view=ui.view;
+ const navSrc=fs.readFileSync(path.join(__dirname,'../web/features/clients/client-navigation.js'),'utf8');
+ ui.run(navSrc.slice(navSrc.indexOf('const BridgeAddedProjects='),navSrc.indexOf('function isCodexEntry(')));
+ const added=ui.run('window.BridgeAddedProjects');
+ added.add('antigravity',{projectKey:'app:E:\\proj\\Active',host:'local',cwd:'E:\\proj\\Active',projectName:'Active'});
+ added.add('antigravity',{projectKey:'app:E:\\proj\\ZeroServer',host:'local',cwd:'e:/proj/zeroserver/',projectName:'ZeroServerDup',surface:'app'});
+ added.add('antigravity',{projectKey:'app:E:\\proj\\ManualOnly',host:'local',cwd:'E:\\proj\\ManualOnly',projectName:'ManualOnly',surface:'app',addedAt:5});
+ view.listMode.value='project';
+ ui.setHandler(async url=>{
+  if(url.includes('/projects'))return {projects:[
+   {key:'app:E:\\proj\\Active',name:'Active',cwd:'E:\\proj\\Active',surface:'app',host:'local'},
+   {key:'app:E:\\proj\\ZeroServer',name:'ZeroServer',cwd:'E:\\proj\\ZeroServer',surface:'app',host:'local',updatedAt:200},
+   {key:'app:E:\\proj\\ZeroOlder',name:'ZeroOlder',cwd:'E:\\proj\\ZeroOlder',surface:'app',host:'local',updatedAt:100},
+  ],environments:[{key:'app|local|env',surface:'app',host:'local',hostLabel:'此电脑',name:'Antigravity'}]};
+  if(url.includes('/create-models'))return {models:[]};
+  return {
+   connected:true,complete:true,
+   sessions:[{id:'s-active',title:'Existing Chat',backend:'app',surfaceDirKey:'app',cwd:'E:\\proj\\Active',projectId:'E:\\proj\\Active',projectName:'Active',updatedAt:150}],
+   projects:[
+    {key:'app:E:\\proj\\Active',name:'Active',cwd:'E:\\proj\\Active',surface:'app',host:'local',updatedAt:120},
+    {key:'app:E:\\proj\\ZeroServer',name:'ZeroServer',cwd:'E:\\proj\\ZeroServer',surface:'app',host:'local',updatedAt:200},
+    {key:'app:E:\\proj\\ZeroOlder',name:'ZeroOlder',cwd:'E:\\proj\\ZeroOlder',surface:'app',host:'local',updatedAt:100},
+   ],
+  };
+ });
+ await view.choose('antigravity');
+ const groups=[...view.rowsRoot.querySelectorAll('.project-group')];
+ assert.deepEqual(groups.map(g=>g.querySelector('.project-group-name').textContent),['ZeroServer','Active','ZeroOlder','ManualOnly']);
+ assert.equal(groups[0].dataset.emptyProject,'true');
+ assert.equal(groups[0].querySelector('.project-group-remove'),null);
+ assert.ok(groups[0].querySelector('.project-group-add'));
+ assert.ok(groups[0].querySelector('.project-empty-action'));
+ assert.ok(groups[3].querySelector('.project-group-remove'));
+
+ // Respects search query, surface filter, and archived toggle
+ view.search.value='zeroserver';view.renderList();
+ assert.deepEqual([...view.rowsRoot.querySelectorAll('.project-group')].map(g=>g.querySelector('.project-group-name').textContent),['ZeroServer']);
+ view.search.value='';
+ view.archived.checked=true;view.renderList();
+ assert.deepEqual([...view.rowsRoot.querySelectorAll('.project-group')].map(g=>g.querySelector('.project-group-name').textContent),['Active']);
+ view.archived.checked=false;view.renderList();
+
+ // Clicking "+ 在此项目新建聊天" preselects the native project
+ const emptyGroup=[...view.rowsRoot.querySelectorAll('.project-group')].find(g=>g.querySelector('.project-group-name').textContent==='ZeroServer');
+ await emptyGroup.querySelector('.project-empty-action').onclick();
+ const dialog=ui.document.body.querySelector('dialog');
+ assert.ok(dialog);
+ const selects=dialog.querySelectorAll('select');
+ const projectSelect=selects.find(s=>[...s.options].some(o=>o.value==='app:E:\\proj\\ZeroServer'));
+ assert.ok(projectSelect);
+ assert.equal(projectSelect.value,'app:E:\\proj\\ZeroServer');
+ dialog.close();
+});

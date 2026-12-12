@@ -6,7 +6,7 @@ import socket
 import struct
 import sys
 
-CONNECT_TIMEOUT = 0.05
+CONNECT_TIMEOUT = 0.25
 MAX_FRAME_BYTES = 4 * 1024 * 1024
 
 

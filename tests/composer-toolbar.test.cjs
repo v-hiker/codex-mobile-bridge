@@ -260,3 +260,55 @@ test('legacy layouts keep their order while quota follows model until explicitly
  const moved=moveComposerTool({layout:migrated,display:{}},'quota','bottomRight',0);assert.deepEqual(normalizeComposerLayout(moved.layout).bottomRight,['quota']);
  const hidden=normalizeComposerPreferences({...moved,display:{quota:'hidden'}});assert.ok(hidden.layout.more.includes('quota'));assert.equal(hidden.display.quota,'hidden');
 });
+
+test('syncPlaceholder reflects live queue/steer support vs unsupported running state', () => {
+  const vm = require('node:vm');
+  const fs = require('node:fs');
+  const context = vm.createContext({
+    BridgeI18n: { t: (s) => s, language: () => 'zh' },
+    BridgeFeatures: null,
+    OfflineChatReader: null,
+    composerTools: [],
+    composerToolIds: [],
+    composerPresets: [],
+    composerZones: [],
+    composerPreset: () => ({}),
+    ComposerPreferences: { shared: () => ({ value: { layout: {}, display: {}, followUpMode: 'queue' } }) },
+    ComposerUI: { t: (s) => s },
+    ComposerSubmitControl: {},
+    ComposerCommands: {},
+    window: { addEventListener() {} },
+    document: {},
+    ResizeObserver: class {},
+  });
+  vm.runInContext(fs.readFileSync('web/features/chat/composer-toolbar.js', 'utf8'), context);
+  const ComposerToolbar = vm.runInContext('ComposerToolbar', context);
+
+  let currentAction = { running: true, followUpMode: undefined };
+  const fakeToolbar = Object.create(ComposerToolbar.prototype);
+  fakeToolbar.form = { hasAttribute: () => false };
+  fakeToolbar.input = { placeholder: '', value: '', disabled: false, hasAttribute: () => false };
+  fakeToolbar.followUpMode = 'queue';
+  fakeToolbar.requestInputResize = () => {};
+  assert.equal(fakeToolbar.getState, undefined);
+  fakeToolbar.submitControl = {
+    getState: () => currentAction,
+    action: () => currentAction,
+  };
+  fakeToolbar.preferences = { value: { followUpMode: 'queue' } };
+
+  fakeToolbar.syncPlaceholder();
+  assert.equal(fakeToolbar.input.placeholder, '运行中，当前暂不支持排队 · 输入 / 查看指令');
+
+  currentAction = { running: true, followUpMode: 'queue' };
+  fakeToolbar.syncPlaceholder();
+  assert.equal(fakeToolbar.input.placeholder, '完成后发送 · 输入 / 查看指令');
+
+  currentAction = { running: true, followUpMode: 'steer' };
+  fakeToolbar.syncPlaceholder();
+  assert.equal(fakeToolbar.input.placeholder, '继续这条聊天 · 输入 / 查看指令');
+
+  currentAction = { running: false, followUpMode: undefined };
+  fakeToolbar.syncPlaceholder();
+  assert.equal(fakeToolbar.input.placeholder, '继续这条聊天 · 输入 / 查看指令');
+});

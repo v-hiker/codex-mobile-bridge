@@ -114,12 +114,27 @@ class QuotaDetailsDialog {
     const make=(tag,cls,text)=>{const node=document.createElement(tag);node.className=cls;if(text!==undefined)node.textContent=text;return node;};
     this.root=make('dialog','picker quota-details-dialog');this.root.setAttribute('aria-label',QuotaDisplay.t('剩余额度'));
     const head=make('div','picker-head');this.title=make('h2','',QuotaDisplay.t('剩余额度'));const close=make('button','icon-button','×');close.type='button';close.setAttribute('aria-label',QuotaDisplay.t('关闭'));close.onclick=()=>this.close();head.append(this.title,close);
-    this.content=make('div','quota-summary');this.error=make('p','error');this.error.setAttribute('role','status');this.refresh=make('button','tool-button',QuotaDisplay.t('刷新额度'));this.refresh.type='button';this.refresh.onclick=refresh;this.root.append(head,this.content,this.error,this.refresh);this.root.addEventListener('close',onClose);document.body.append(this.root);
+    this.progressBar=make('div','quota-progress-bar');this.progressBar.setAttribute('aria-hidden','true');this.progressBar.hidden=true;
+    this.content=make('div','quota-summary');this.error=make('p','error');this.error.setAttribute('role','status');this.refresh=make('button','tool-button',QuotaDisplay.t('刷新额度'));this.refresh.type='button';this.refresh.onclick=refresh;this.root.append(head,this.progressBar,this.content,this.error,this.refresh);this.root.addEventListener('close',onClose);document.body.append(this.root);
   }
   render(value,{loading=false,error='',models=[]}={}){
     this.title.textContent=QuotaDisplay.t('剩余额度');this.root.setAttribute('aria-label',this.title.textContent);QuotaDisplay.summary(this.content,value,{models});
-    if(!this.content.children.length){const text=document.createElement('p');text.className='account-muted';text.textContent=QuotaDisplay.t(loading?'正在读取额度…':'暂未提供额度信息');this.content.append(text);}
-    this.error.textContent=error;this.error.hidden=!error;this.refresh.textContent=QuotaDisplay.t('刷新额度');this.refresh.disabled=loading;
+    this.root.classList?.toggle('is-loading',!!loading);
+    if(this.progressBar)this.progressBar.hidden=!loading;
+    if(!this.content.children.length){
+      if(loading){
+        const wrap=document.createElement('div');wrap.className='quota-loading-state';wrap.setAttribute('role','status');
+        const row=document.createElement('div');row.className='quota-loading-head';
+        const spin=document.createElement('span');spin.className='quota-loading-spinner';spin.setAttribute('aria-hidden','true');
+        const label=document.createElement('span');label.textContent=QuotaDisplay.t('正在读取额度…');
+        row.append(spin,label);wrap.append(row);
+        for(let i=0;i<2;i++){const skel=document.createElement('div');skel.className='quota-skeleton-card';skel.setAttribute('aria-hidden','true');wrap.append(skel);}
+        this.content.append(wrap);
+      }else{
+        const text=document.createElement('p');text.className='account-muted';text.textContent=QuotaDisplay.t('暂未提供额度信息');this.content.append(text);
+      }
+    }
+    this.error.textContent=error;this.error.hidden=!error;this.refresh.textContent=QuotaDisplay.t(loading?'正在读取额度…':'刷新额度');this.refresh.disabled=loading;
   }
   show(){this.root.showModal();}
   close(){if(this.root.open)this.root.close();}

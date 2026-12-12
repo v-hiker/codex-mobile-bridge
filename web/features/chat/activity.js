@@ -134,14 +134,17 @@ function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=t
     let label=running&&process.length?((live||locate)&&duration||runningLabel):duration;
     if(!label)continue;
     const key='turn-completion:'+turn.id;
-    const foldable=process.length>0&&(turn.status==='completed'&&!!turn.answerKey||stopped&&!turn.answerKey);
+    const processNodes=process.map(({key})=>nodeByKey.get(key)).filter(Boolean);
+    const activityNodes=processNodes.filter(node=>node.classList?.contains('activity'));
+    const runningFoldable=running&&!locate&&activityNodes.length>0;
+    const foldable=process.length>0&&(runningFoldable||turn.status==='completed'&&!!turn.answerKey||stopped&&!turn.answerKey);
     const control=existing.get(key)||document.createElement('button');
     const finished=control.__chatTurn?.status==='inProgress'&&turn.status==='completed';
     control.type='button';control.className='chat-turn-completion';control.dataset.key=key;control.__chatTurn=turn;
     control.classList.toggle('chat-turn-locator',locate);
-    if(control.__chatAnswer!==turn.answerKey||running)control.__chatProcessOpen=undefined;
+    if(control.__chatAnswer!==turn.answerKey)control.__chatProcessOpen=undefined;
+    if(finished)control.__chatProcessOpen=undefined;
     control.__chatAnswer=turn.answerKey;
-    const processNodes=process.map(({key})=>nodeByKey.get(key)).filter(Boolean);
     for(const node of processNodes)managed.add(node);
     let outcome;
     if(stopped&&!turn.answerKey&&process.length){
@@ -168,17 +171,55 @@ function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=t
     });
     if(selecting||reading)control.__chatProcessOpen=true;
     if(finished&&(reading||selecting))control.__chatRetained=true;
+    const stepUnit=typeof BridgeI18n==='undefined'?'步':BridgeI18n.t('步');
+    const visibleActivities=activityNodes.filter(node=>!node.hidden);
+    const lastActivity=visibleActivities.length?visibleActivities[visibleActivities.length-1]:null;
+    const latestPreview=lastActivity?.querySelector?.('.chat-activity-text, summary')?.textContent?.replace(/\s+/g,' ').trim()||'';
     const update=()=>{
       const open=!foldable||(control.__chatProcessOpen??stopped);
-      for(const node of processNodes)node.classList.toggle('chat-process-collapsed',!open);
-      outcome?.classList.toggle('chat-process-collapsed',!open);
+      if(runningFoldable){
+        for(const node of processNodes)node.classList.toggle('chat-process-collapsed',!open&&activityNodes.includes(node));
+      }else{
+        for(const node of processNodes)node.classList.toggle('chat-process-collapsed',!open);
+      }
       control.disabled=!foldable&&!locate;
+      outcome?.classList.toggle('chat-process-collapsed',!open);
+      control.classList?.toggle('is-running',running);
+      control.classList?.toggle('is-open',open);
       if(foldable)control.setAttribute('aria-expanded',String(open));else control.removeAttribute('aria-expanded');
-      const text=label+(foldable?(open?' ▴':' ▾'):locate?' ▾':'');
-      if(control.textContent!==text)control.textContent=text;
+      const stepCount=visibleActivities.length;
+      const preview=(runningFoldable&&!open&&latestPreview)?latestPreview.slice(0,36)+(latestPreview.length>36?'…':''):'';
+      const hasChevron=foldable||locate;
+      const chevronFallback=foldable?(open?'▴':'▾'):locate?'▾':'';
+      const renderKey=JSON.stringify([label,running,stepCount,preview,hasChevron,open]);
+      if(control.__pillRenderKey!==renderKey){
+        control.__pillRenderKey=renderKey;
+        if(typeof control.replaceChildren==='function'&&typeof document?.createElement==='function'){
+          const dot=document.createElement('span');dot.className='turn-pill-dot';dot.setAttribute('aria-hidden','true');
+          const lbl=document.createElement('span');lbl.className='turn-pill-label';lbl.textContent=label;
+          const parts=[dot,lbl];
+          if(stepCount>0&&foldable){
+            const cnt=document.createElement('span');cnt.className='turn-pill-count';cnt.textContent=stepCount+' '+stepUnit;parts.push(cnt);
+          }
+          if(preview){
+            const pre=document.createElement('span');pre.className='turn-pill-preview';pre.textContent=preview;parts.push(pre);
+          }
+          if(hasChevron){
+            const chv=document.createElement('span');chv.className='turn-pill-chevron';chv.setAttribute('aria-hidden','true');
+            const chvSvg=typeof ComposerIcons!=='undefined'?ComposerIcons.createLucide('chevron-down',{strokeWidth:'2',size:14}):null;
+            if(chvSvg)chv.append(chvSvg);else chv.textContent=chevronFallback;
+            parts.push(chv);
+          }
+          control.replaceChildren(...parts);
+        }else{
+          const fallbackText=label+(chevronFallback?' '+chevronFallback:'');
+          if(control.textContent!==fallbackText)control.textContent=fallbackText;
+        }
+      }
       if(control.getAttribute('aria-label')!==label)control.setAttribute('aria-label',label);
     };
     const toggle=open=>{
+      window.BridgeHaptics?.trigger?.('selection');
       control.__chatProcessOpen=open;control.__chatRetained=false;update();onDisclosure?.(turn.id,open);
     };
     control.__chatCollapse=()=>toggle(false);
@@ -350,12 +391,12 @@ function syncChatMessageNodes(container,nodes){
   for(const [node,state] of reading)restoreChatActivityState(node,state);
 }
 // All chat surfaces render native task evidence through this shared indicator.
-function renderChatProgress(node,{agentName='',active=false,waiting=false,blocked=false,connected=true,fresh=true}={}){
-  const state=!connected||!fresh?'unknown':waiting?'waiting':active?'working':blocked?'blocked':'idle';
-  const text={unknown:'运行状态暂不可用',waiting:'等待你的确认',blocked:'任务受阻，请查看提示',working:'正在工作…',idle:''}[state];
+function renderChatProgress(node,{agentName='',active=false,waiting=false,blocked=false,connected=true,fresh=true,connecting=false}={}){
+  const state=!connected||!fresh?(connecting?'connecting':'unknown'):waiting?'waiting':active?'working':blocked?'blocked':'idle';
+  const text={unknown:'运行状态暂不可用',connecting:'正在同步最新进度…',waiting:'等待你的确认',blocked:'任务受阻，请查看提示',working:'正在工作…',idle:''}[state];
   node.hidden=state==='idle';node.dataset.state=state;node.setAttribute('role','status');node.setAttribute('aria-live','polite');
   const key=JSON.stringify([state,agentName,BridgeI18n.language()]);if(node.dataset.progress===key)return state;node.dataset.progress=key;
-  node.replaceChildren();if(state==='working'){const dot=document.createElement('i');dot.setAttribute('aria-hidden','true');node.append(dot);}
+  node.replaceChildren();if(state==='working'||state==='connecting'){const dot=document.createElement('i');dot.setAttribute('aria-hidden','true');node.append(dot);}
   const label=document.createElement('span');label.textContent=[agentName,BridgeI18n.t(text)].filter(Boolean).join(' ');node.append(label);
   return state;
 }

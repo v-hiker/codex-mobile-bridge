@@ -1,7 +1,7 @@
 'use strict';
 // Appearance is local to this browser; no desktop or account settings are changed.
 const ChatAppearance=(()=>{
-  const defaults={theme:'system',accent:'#4664ed',fontSize:16,codeSize:13,density:'standard',listFontSize:null,listDensity:'standard',listSessionGap:null,listHeaderGap:0,showReasoning:true,showProcess:true,showToolImages:true,showActivity:true,showComputer:true,showPushplus:true,showAccounts:true,showFileThumbnails:true};
+  const defaults={theme:'system',accent:'#14161a',fontSize:16,codeSize:13,density:'standard',listFontSize:null,listDensity:'standard',listSessionGap:null,listHeaderGap:0,showReasoning:true,showProcess:true,showToolImages:true,showActivity:true,showComputer:true,showPushplus:true,showAccounts:true,showFileThumbnails:true};
   function normalize(value={}){
     if(!value||typeof value!=='object')value={};
     return {theme:['system','light','dark'].includes(value.theme)?value.theme:defaults.theme,
@@ -28,13 +28,20 @@ const ChatAppearance=(()=>{
   }
   function contrast(a,b){const x=luminance(a),y=luminance(b);return (Math.max(x,y)+.05)/(Math.min(x,y)+.05);}
   function colors(accent,dark){
-    const background=dark?'#17181c':'#ffffff';
+    const lower=String(accent||'').toLowerCase();
+    if(lower==='#14161a'||lower==='#111318'){
+      return dark
+        ?{accent:'#f2f4f8',text:'#93c5fd',ink:'#0e1014',actionBg:'#f2f4f8',actionInk:'#0e1014',soft:'rgba(242,244,248,0.11)'}
+        :{accent:'#14161a',text:'#1d4ed8',ink:'#ffffff',actionBg:'#14161a',actionInk:'#ffffff',soft:'rgba(20,22,26,0.08)'};
+    }
+    const background=dark?'#0e1014':'#ffffff',elevated=dark?'#171a21':'#ffffff';
     let text=accent;
     const rgb=accent.match(/[0-9a-f]{2}/gi).map(v=>parseInt(v,16));
-    for(let step=1;contrast(text,background)<4.5&&step<=20;step++){
-      text='#'+rgb.map(v=>Math.round(v+((dark?255:0)-v)*step/20).toString(16).padStart(2,'0')).join('');
+    for(let step=1;(contrast(text,background)<4.5||contrast(text,elevated)<4.5)&&step<=24;step++){
+      text='#'+rgb.map(v=>Math.round(v+((dark?255:0)-v)*step/24).toString(16).padStart(2,'0')).join('');
     }
-    return {text,ink:contrast(accent,'#ffffff')>=contrast(accent,'#000000')?'#ffffff':'#000000'};
+    const ink=contrast(accent,'#ffffff')>=contrast(accent,'#000000')?'#ffffff':'#000000';
+    return {accent,text,ink,actionBg:accent,actionInk:ink,soft:accent+(dark?'24':'14')};
   }
   return {defaults,normalize,colors};
 })();
@@ -79,6 +86,8 @@ if(typeof document!=='undefined')(()=>{
   function save(notify=true){try{localStorage.setItem(key,JSON.stringify(settings));}catch{}if(notify)document.dispatchEvent(new CustomEvent('bridge-appearance-change',{detail:{...settings}}));}
   function apply(){
     const dark=settings.theme==='dark'||settings.theme==='system'&&(window.BridgeNativeTheme?.dark??system.matches);
+    const themeChanged=root.dataset.theme&&root.dataset.theme!==(dark?'dark':'light');
+    if(themeChanged)root.classList.add('theme-switching');
     const colors=ChatAppearance.colors(settings.accent,dark);
     const effectiveComputer=computerDefaultHidden()?false:settings.showComputer;
     root.dataset.theme=dark?'dark':'light';root.dataset.density=settings.density;root.dataset.listDensity=settings.listDensity;
@@ -93,22 +102,25 @@ if(typeof document!=='undefined')(()=>{
     root.dataset.showToolImages=String(settings.showToolImages);
     get('appearance-tool-images').checked=settings.showToolImages;
     if(typeof chatTimeline!=='undefined')chatTimeline?.setVisibility(settings);
-    root.style.setProperty('--accent',settings.accent);
+    root.style.setProperty('--accent',colors.accent);
     root.style.setProperty('--accent-ink',colors.ink);
     root.style.setProperty('--green',colors.text);
-    root.style.setProperty('--soft',settings.accent+(dark?'29':'12'));
+    root.style.setProperty('--action-bg',colors.actionBg);
+    root.style.setProperty('--action-ink',colors.actionInk);
+    root.style.setProperty('--soft',colors.soft);
     root.style.setProperty('--message-size',settings.fontSize+'px');
     root.style.setProperty('--code-size',settings.codeSize+'px');
-    for(const [name,value] of [['--session-font-size',settings.listFontSize],['--session-meta-size',settings.listFontSize===null?null:Math.max(10,settings.listFontSize-3)],['--session-source-size',settings.listFontSize===null?null:Math.max(10,settings.listFontSize-4)],['--session-gap',settings.listSessionGap]]){
+    for(const [name,value] of [['--session-font-size',settings.listFontSize],['--session-meta-size',settings.listFontSize===null?null:Math.max(11,settings.listFontSize-3)],['--session-source-size',settings.listFontSize===null?null:Math.max(11,settings.listFontSize-4)],['--session-gap',settings.listSessionGap]]){
       if(value===null)root.style.removeProperty(name);else root.style.setProperty(name,value+'px');
     }
     root.style.setProperty('--session-header-gap',settings.listHeaderGap+'px');
-    document.querySelector('meta[name="theme-color"]').content=dark?'#17181c':'#ffffff';
+    document.querySelector('meta[name="theme-color"]').content=dark?'#0e1014':'#ffffff';
     for(const [id,value] of Object.entries({theme:settings.theme,accent:settings.accent,font:settings.fontSize,code:settings.codeSize,density:settings.density}))get('appearance-'+id).value=value;
     get('appearance-font-value').textContent=settings.fontSize+' px';get('appearance-code-value').textContent=settings.codeSize+' px';
     listControls();
     get('appearance-activity').checked=settings.showActivity;get('appearance-reasoning').checked=settings.showReasoning;get('appearance-process').checked=settings.showProcess;
     document.querySelectorAll('[data-accent]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.accent===settings.accent.toLowerCase())));
+    if(themeChanged){void root.offsetWidth;requestAnimationFrame(()=>root.classList.remove('theme-switching'));}
   }
   function listControls(){
     const font=settings.listFontSize??(BridgeLayout.isCompactViewport()?14:13),gap=settings.listSessionGap??{compact:0,standard:2,relaxed:4}[settings.listDensity];
@@ -187,14 +199,40 @@ if(typeof document!=='undefined')(()=>{
     jumpButton.id='jump-bottom';jumpButton.className='jump-bottom';jumpButton.type='button';jumpButton.hidden=true;
     const updateJumpLabel=()=>{const label=jumpLabel();jumpButton.setAttribute('aria-label',label);jumpButton.title=label;};
     updateJumpLabel();
-    const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
-    svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('fill','none');svg.setAttribute('stroke','currentColor');
-    svg.setAttribute('stroke-width','2');svg.setAttribute('stroke-linecap','round');svg.setAttribute('stroke-linejoin','round');
-    svg.setAttribute('aria-hidden','true');
-    const path=document.createElementNS('http://www.w3.org/2000/svg','path');path.setAttribute('d','m6 9 6 6 6-6');
-    svg.append(path);jumpButton.append(svg);
+    const svg=(typeof ComposerIcons!=='undefined'&&ComposerIcons.createLucide('arrow-down',{strokeWidth:'2'}))||(()=>{
+      const s=document.createElementNS('http://www.w3.org/2000/svg','svg');
+      s.setAttribute('viewBox','0 0 24 24');s.setAttribute('fill','none');s.setAttribute('stroke','currentColor');
+      s.setAttribute('stroke-width','2');s.setAttribute('stroke-linecap','round');s.setAttribute('stroke-linejoin','round');s.setAttribute('aria-hidden','true');
+      const p=document.createElementNS('http://www.w3.org/2000/svg','path');p.setAttribute('d','M12 5v14m7-7-7 7-7-7');
+      s.append(p);return s;
+    })();
+    jumpButton.append(svg);
     composer.before(jumpButton);
+    let jumpLongPress=0,jumpHandledLongPress=false,jumpStart=null;
+    jumpButton.addEventListener('pointerdown',event=>{
+      jumpHandledLongPress=false;
+      if(event.button&&event.button!==0)return;
+      jumpStart={x:event.clientX,y:event.clientY};
+      clearTimeout(jumpLongPress);
+      jumpLongPress=setTimeout(()=>{
+        jumpLongPress=0;
+        if(typeof window.BridgeMobileExperience?.openTurnNavigator==='function'){
+          jumpHandledLongPress=true;
+          window.BridgeHaptics?.trigger?.('medium');
+          window.BridgeMobileExperience.openTurnNavigator();
+        }
+      },420);
+    });
+    const cancelJumpPress=()=>{clearTimeout(jumpLongPress);jumpLongPress=0;jumpStart=null;};
+    jumpButton.addEventListener('pointermove',event=>{
+      if(!jumpStart)return;
+      if(Math.hypot(event.clientX-jumpStart.x,event.clientY-jumpStart.y)>10)cancelJumpPress();
+    },{passive:true});
+    jumpButton.addEventListener('pointerup',cancelJumpPress);
+    jumpButton.addEventListener('pointercancel',cancelJumpPress);
     jumpButton.onclick=()=>{
+      if(jumpHandledLongPress){jumpHandledLongPress=false;return;}
+      window.BridgeHaptics?.trigger?.('light');
       if(typeof timeline.scrollTo==='function')timeline.scrollTo({top:timeline.scrollHeight,behavior:reduceMotion()?'auto':'smooth'});
       else timeline.scrollTop=timeline.scrollHeight;
     };

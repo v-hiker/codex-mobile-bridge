@@ -8,7 +8,7 @@ public class ChannelMoveTests extends Context {
  final Prefs prefs=new Prefs();final WebView web=new WebView();final Handler homeHandler=new Handler();final OfflineBridge offlineBridge=new OfflineBridge();
  int channelTicket=1;String origin,pageOrigin,arrivingVia="";boolean pageReady=true;
  final Map<String,String> channelCookieOwners=new HashMap<>();
- Peer pendingPeer;final List<String> connected=new ArrayList<>();
+ Peer pendingPeer;final List<String> connected=new ArrayList<>();final List<String> openingFailed=new ArrayList<>();
  static class Prefs implements SharedPreferences,SharedPreferences.Editor {
   final Map<String,Object> data=new HashMap<>();public String getString(String k,String d){return data.get(k) instanceof String?(String)data.get(k):d;}
   @SuppressWarnings("unchecked") public Set<String> getStringSet(String k,Set<String>d){return data.get(k) instanceof Set?new HashSet<>((Set<String>)data.get(k)):d;}
@@ -23,6 +23,7 @@ public class ChannelMoveTests extends Context {
  static class OfflineBridge{void linkRoute(String from,String to){}}
  static String L(String value){return value;}
  void connect(String address){connected.add(address);}void changedChannel(String address){}
+ void openingChannelFailed(String address,String requested){if(addresses(address).contains(address))connect(requested);else openingFailed.add(address);}
  void endPeerWindow(){}
  Set<String> saved(){return prefs.getStringSet("origins",Collections.emptySet());}
  List<String> addresses(String address){try{return GatewayChannels.endpoints(GatewayChannels.record(prefs,address));}catch(Exception e){throw new AssertionError(e);}}
@@ -77,6 +78,15 @@ public class ChannelMoveTests extends Context {
   CookieManager.afterSet=old.rollback;identical.begin(SAME,false);int count=CookieManager.writes;old.rollback.run();check(CookieManager.writes==count&&identical.finish()&&identical.channelCookieOwners.isEmpty(),"new same-token owner survives old rollback");cases++;
   ChannelMoveTests queued=new ChannelMoveTests(SOURCE,SAME,false);queued.begin(SAME,false);Peer previous=queued.pendingPeer;queued.pendingPeer=null;queued.channelTicket++;previous.rollback.run();
   check(queued.channelCookieOwners.isEmpty(),"rollback releases only its own claims after enqueue");queued.channelTicket++;queued.begin(SAME,false);check(queued.finish()&&queued.channelCookieOwners.isEmpty(),"new operation before rollback callback survives");cases++;
+  ChannelMoveTests mismatchedName=new ChannelMoveTests(SOURCE,SAME,false);
+  EventClient.setName(SOURCE,"codex_mobile_session_"+"2".repeat(24));
+  mismatchedName.begin(SAME,true);
+  check(CookieManager.writes==0&&mismatchedName.connected.equals(List.of(SOURCE+"/#draft")),"opening channel mismatch falls back to primary origin");cases++;
+  ChannelMoveTests disabledOrigin=new ChannelMoveTests(SOURCE,SAME,false);
+  disabledOrigin.prefs.putString("channels:"+SOURCE,new JSONObject().put("deviceId",ID).put("anchor",SOURCE).put("endpoints",new JSONArray().put(SAME)).toString());
+  CookieManager.seed(SAME,NAME+"="+NEW+"; Path=/; Secure; HttpOnly");
+  disabledOrigin.begin(SAME,true);
+  check(CookieManager.writes==0&&disabledOrigin.connected.isEmpty()&&disabledOrigin.openingFailed.equals(List.of(SOURCE)),"opening failure with disabled origin reports unreachable");cases++;
   System.out.println("PASS exact Android moveChannel: "+cases+" cases; JDK CookieManager, not Android WebView acceptance");
  }
  // PRODUCTION_MOVE_CHANNEL

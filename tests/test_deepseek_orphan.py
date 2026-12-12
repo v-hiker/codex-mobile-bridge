@@ -138,3 +138,18 @@ class MissingConnector(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'配置已变化'):self.confirm(preview)
         self.assertEqual(self.patch.read_bytes(),self.raw)
         self.assertEqual(json.loads(config.read_text())['token'],'a-new-owner-token')
+
+    def test_markerless_missing_connector_still_requires_confirmation_and_restores_marker(self):
+        stripped = (self.prefix+self.old._line()+'\r\n'+self.suffix).encode()
+        self.patch.write_bytes(stripped)
+        with self.assertRaisesRegex(ValueError, '无法验证'):
+            self.adapter.discover_existing()
+        preview = self.preview()
+        self.assertTrue(preview['canRecover'])
+        self.assertTrue(preview['configurationRepair'])
+        self.assertTrue(self.confirm(preview))
+        expected = (self.prefix+MARKER+'\r\n'+self.adapter._line()+'\r\n'+self.suffix).encode()
+        self.assertEqual(self.patch.read_bytes(), expected)
+        backups = list(self.adapter.directory.glob('cordis.patch.before-repair-*.yml'))
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(backups[0].read_bytes(), stripped)

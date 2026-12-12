@@ -6,6 +6,8 @@ import shlex
 import subprocess
 import sys
 
+from bridge.features.auth.auth import replace_session_file
+
 PLUGIN_DIR_NAME = 'codex-mobile-bridge'
 HOOK_NAME = 'codex-mobile-bridge'
 PRE_TOOL_MATCHER = (
@@ -96,9 +98,7 @@ def inspect_plugin(state_dir, home=None):
 
 def _atomic_write_json(path, payload):
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix('.tmp')
-    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
-    tmp.replace(path)
+    replace_session_file(path, (json.dumps(payload, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
 
 
 def ensure_plugin(state_dir, home=None, *, enabled=True):

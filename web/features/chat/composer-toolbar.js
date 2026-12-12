@@ -639,9 +639,20 @@ class ComposerToolbar {
     ComposerUI.hidden(this.bottomPin, !pinned);
   }
   syncPlaceholder() {
-    const placeholder = ComposerUI.t(this.localCompose ? this.offlineRecord()?.canSend === true ? '离线撰写，联网后发送' : '离线撰写草稿' : this.actionMode() === 'queue'
-      ? '完成后发送 · 输入 / 查看指令'
-      : '继续这条聊天 · 输入 / 查看指令');
+    const running = !!this.submitControl?.getState?.()?.running;
+    const action = running ? this.submitControl?.action?.() : null;
+    const key = this.localCompose
+      ? this.offlineRecord()?.canSend === true
+        ? '离线撰写，联网后发送'
+        : '离线撰写草稿'
+      : running
+        ? action?.followUpMode === 'queue'
+          ? '完成后发送 · 输入 / 查看指令'
+          : action?.followUpMode === 'steer'
+            ? '继续这条聊天 · 输入 / 查看指令'
+            : '运行中，当前暂不支持排队 · 输入 / 查看指令'
+        : '继续这条聊天 · 输入 / 查看指令';
+    const placeholder = ComposerUI.t(key);
     if (this.input.placeholder !== placeholder) {
       this.input.placeholder = placeholder;
       if (!this.input.value) this.requestInputResize();

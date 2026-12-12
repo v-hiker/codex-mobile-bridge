@@ -188,6 +188,25 @@ class AntigravityPerfStoreTests(unittest.TestCase):
             self.assertEqual(p5, [])
             self.assertEqual(list_spy.call_count, 4)
 
+            # Adding/modifying a .gemini/config/projects/*.json file invalidates cache immediately within TTL
+            store.home = self.home
+            p6 = store.discover_projects()
+            self.assertEqual(len(p6), 2)
+            extra_proj = Path(self.tmp.name) / 'workspace-three'
+            extra_proj.mkdir()
+            cfg_dir = self.home / '.gemini' / 'config' / 'projects'
+            cfg_dir.mkdir(parents=True, exist_ok=True)
+            extra_pid = str(uuid.uuid4())
+            (cfg_dir / f'{extra_pid}.json').write_text(json.dumps({
+                'id': extra_pid,
+                'name': 'Workspace Three',
+                'isWorkspaceOnly': False,
+                'projectResources': {'resources': [{'folderUri': extra_proj.resolve().as_uri()}]},
+            }), encoding='utf-8')
+            p7 = store.discover_projects()
+            self.assertEqual(len(p7), 3)
+            self.assertTrue(any(item['name'] == 'Workspace Three' for item in p7))
+
     def test_adapter_request_deduplicates_available_and_user_status_while_preserving_write_guards(self):
         _create_surface_db(self.root, [self._row()])
         _write_transcript(self.root, CID, [
@@ -325,6 +344,72 @@ class AntigravityPerfStoreTests(unittest.TestCase):
                 cursor = older['history']['before'] if older['history']['hasMore'] else None
             self.assertIn('step-0-user', seen_ids)
             self.assertEqual(len(seen_ids), sum(2 if s['type'] == 'PLANNER_RESPONSE' else 1 for s in steps))
+
+    def test_detail_history_before_skips_account_scope_and_transcript_cache_hits_when_unchanged(self):
+        _create_surface_db(self.root, [self._row()])
+        steps = []
+        step_i = 0
+        for turn in range(10):
+            steps.append({'step_index': step_i, 'type': 'USER_INPUT', 'content': f'user {turn}'})
+            step_i += 1
+            for sub in range(37):
+                steps.append({'step_index': step_i, 'type': 'PLANNER_RESPONSE', 'thinking': f't {turn}-{sub}', 'content': f'r {turn}-{sub}'})
+                step_i += 1
+        compact = _write_transcript(self.root, CID, steps) / 'transcript.jsonl'
+
+        adapter = Antigravity(self.bridge_dir, home=self.home)
+        self.addCleanup(adapter.close)
+        sid = gateway_id('app', CID)
+        app_store = adapter.store
+
+        orig_open = Path.open
+        open_calls = []
+
+        def tracked_open(p, *args, **kwargs):
+            if p == compact:
+                open_calls.append(p)
+            return orig_open(p, *args, **kwargs)
+
+        with mock.patch.object(Path, 'open', autospec=True, side_effect=tracked_open):
+            first_steps = app_store._load_reconciled_steps(compact)
+            second_steps = app_store._load_reconciled_steps(compact)
+            uncached_steps = app_store._load_reconciled_steps(compact, use_cache=False)
+            self.assertEqual(first_steps, second_steps)
+            self.assertEqual(first_steps, uncached_steps)
+            self.assertEqual(len(open_calls), 2)
+
+            st = compact.stat()
+            os.utime(compact, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+            refreshed_steps = app_store._load_reconciled_steps(compact)
+            self.assertEqual(refreshed_steps, first_steps)
+            self.assertEqual(len(open_calls), 3)
+
+        rpc_calls = []
+
+        def fake_rpc(method, payload=None, *, surface='app', expected_identity=None, return_identity=False):
+            rpc_calls.append(method)
+            if method == 'GetAllCascadeTrajectories':
+                return {'trajectorySummaries': {CID: {'status': 'CASCADE_RUN_STATUS_IDLE'}}}
+            if method == 'GetUserStatus':
+                return {'userStatus': {'email': 'ks@example.test', 'cascadeModelConfigData': {'clientModelConfigs': []}}}
+            return {}
+
+        with mock.patch.object(adapter.cli, 'available', side_effect=lambda surface='app': surface == 'app'), \
+                mock.patch.object(adapter.cli, 'source_identity', return_value='pid-1'), \
+                mock.patch.object(adapter.cli, 'call_ls_rpc', side_effect=fake_rpc), \
+                mock.patch.object(adapter, '_waiting_state', wraps=adapter._waiting_state) as wait_spy, \
+                mock.patch.object(adapter, 'account_scope', wraps=adapter.account_scope) as acct_spy:
+            initial = adapter.call('detail', sid, {'historyLimit': 4})
+            self.assertTrue(initial['history']['hasMore'])
+            self.assertGreaterEqual(acct_spy.call_count, 1)
+            self.assertGreaterEqual(wait_spy.call_count, 1)
+
+            acct_spy.reset_mock()
+            wait_spy.reset_mock()
+            older = adapter.call('detail', sid, {'historyLimit': 4, 'historyBefore': initial['history']['before']})
+            self.assertIsNotNone(older.get('messages'))
+            self.assertEqual(acct_spy.call_count, 0)
+            self.assertEqual(wait_spy.call_count, 0)
 
 
 if __name__ == '__main__':

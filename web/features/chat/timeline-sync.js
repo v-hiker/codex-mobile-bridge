@@ -103,17 +103,18 @@ class ChatTimelineSync {
       if(!page||!this.active())return;
       if(!Array.isArray(page.index))throw Object.assign(Error('Session sync is unavailable'),{status:404});
       wire=page.index.length>0||!(page.meta||page.session)?.loadingHistory;this.enabled=true;
-      await this.mergeRecent(page,source);
+      await this.mergeRecent(page,source);this.degraded=false;
     })().finally(()=>{this.starting=null;window.BridgeSyncPrefetch?.settled(scope,this.target.focusToken);});
     return this.starting;
   }
   async mergeRecent(page,source){
     const index=page.index||[],recent=this.recent||[];
     const overlaps=(left,right)=>left.some(row=>right.some(other=>other.key===row.key));
-    let joined=false,openProcesses;
+    let joined=false,openProcesses,cachedProcessRows;
     if(this.host.cached&&index.length){
       // Keep a disclosure made on the cached first screen, never its cursors or rows.
       openProcesses=new Map([...this.processes].filter(([,group])=>group.open).map(([key,group])=>[key,group.turnId]));
+      cachedProcessRows=new Map([...this.processes].filter(([,group])=>group.rows.length).map(([key,group])=>[key,{turnId:group.turnId,rows:group.rows}]));
       this.clearWindow();this.recent=[];this.recentRange=null;
     }
     else if(recent.length&&index.length&&!overlaps(recent,index)&&page.before){
@@ -125,7 +126,7 @@ class ChatTimelineSync {
       else{this.deferred=page;this.host.syncNotice?.();return;}
     }
     if(this.recentRange&&recent.some(row=>!index.some(other=>other.key===row.key)))this.keepRange(this.recentRange);
-    this.accept(page,{joined,openProcesses});this.recent=index;this.recentRange=page.range;
+    this.accept(page,{joined,openProcesses,cachedProcessRows});this.recent=index;this.recentRange=page.range;
   }
   clearWindow(){this.rows=[];this.turns.clear();this.processes.clear();this.files.clear();this.ranges.clear();this.recentRange=null;this.before=null;this.hasMore=false;}
   keepRange(range){if(range?.start&&range?.end)this.ranges.set(range.start,range);}
@@ -142,7 +143,7 @@ class ChatTimelineSync {
       if(page.reset)this.ranges.delete(key);
     }
   }
-  accept(page,{cached=false,history=false,range=false,joined=false,openProcesses}={}){
+  accept(page,{cached=false,history=false,range=false,joined=false,openProcesses,cachedProcessRows}={}){
     if(cached&&!history){
       const current=this.value?.session||this.value?.meta;
       if(!current||current.loadingHistory&&!current.contextUsage&&current.contextUsageStatus!=='unsupported'){
@@ -188,7 +189,9 @@ class ChatTimelineSync {
       }
       for(const descriptor of turn.processes||[]){
         if(!activeKeys.has(descriptor.key))continue;
-        const group=this.processes.get(descriptor.key)||{rows:[],turnId:turn.id};
+        const retainedPreview=cachedProcessRows?.get(descriptor.key);
+        const keepPreview=!!(retainedPreview?.turnId===turn.id&&retainedPreview.rows?.length);
+        const group=this.processes.get(descriptor.key)||{rows:keepPreview?retainedPreview.rows:[],turnId:turn.id,...(keepPreview?{cachedPreview:true}:{})};
         if(openProcesses?.get(descriptor.key)===turn.id)group.open=true;
         // Range refresh does not supersede a process on the current recent page.
         if(!history||!group.cursor||!this.recent?.some(row=>row.key===descriptor.key)){
@@ -210,7 +213,28 @@ class ChatTimelineSync {
     if(!cached){
       this.refreshRunning();
       for(const [key,group] of this.processes)if(group.open)void this.fillProcess(key);
+    }else if(!history&&!this.target.offline){
+      for(const [key,group] of this.processes){
+        const turn=this.turns.get(group.turnId),status=turn?.completionKnown===false&&turn.status==='completed'?undefined:turn?.status;
+        if(status==='inProgress'||group.open||!this.rows.some(row=>row.turnId===group.turnId&&typeof chatFinalAnswer==='function'&&chatFinalAnswer(row))){
+          void this.hydrateCachedProcess(key);
+        }
+      }
     }
+  }
+  async hydrateCachedProcess(key){
+    const group=this.processes.get(key);
+    const cache=typeof window!=='undefined'?window.BridgeChatSyncCache:null;
+    if(!group||group.rows.length||group.cachedLoading||!this.host.cached||this.target.offline||!this.target.scope||!cache?.localPreviewProcess||!this.active())return;
+    const revision=this.clearRevision;group.cachedLoading=true;
+    try{
+      const page=await cache.localPreviewProcess(this.target.scope,key);
+      if(!this.host.cached||!this.active()||this.clearRevision!==revision||this.processes.get(key)!==group||group.rows.length||!page?.rows?.length)return;
+      group.rows=page.rows;group.cachedPreview=true;
+      const turn=this.turns.get(group.turnId);
+      if(turn?.status==='inProgress')group.open=true;
+      this.paint({cached:true,process:true});
+    }catch{}finally{group.cachedLoading=false;}
   }
   project(){
     const rows=[];
@@ -267,7 +291,9 @@ class ChatTimelineSync {
           return current&&current.version!==row.version?current:row;
         });
       }
-      group.rows=mergeChatSyncRows(group.rows.filter(row=>!deleted.has(row.key)),incoming,{older:direction==='earlier'});
+      const baseRows=group.cachedPreview&&!this.target.offline?[]:group.rows.filter(row=>!deleted.has(row.key));
+      group.cachedPreview=false;
+      group.rows=mergeChatSyncRows(baseRows,incoming,{older:direction==='earlier'});
       if(direction==='recent'||direction==='earlier')group.previous=page.previous;
       if(direction==='recent'||direction==='later')group.next=page.next;
       for(const file of page.files||[])this.files.set(file.id,file);
@@ -315,7 +341,10 @@ class ChatTimelineSync {
         group.rows=[];group.previous=null;group.next=null;group.runningWindow=false;group.loadedVersion=null;group.loading=null;
         reset=true;
       }
-      if(open)void this.fillProcess(key);
+      if(open){
+        if(this.host.cached&&!this.target.offline)void this.hydrateCachedProcess(key);
+        else void this.fillProcess(key);
+      }
     }
     if(reset)queueMicrotask(()=>{if(!this.abort.signal.aborted)this.paint({process:true});});
   }
@@ -341,7 +370,7 @@ class ChatTimelineSync {
   updates(){
     if(this.loop||!this.target?.updates||this.abort.signal.aborted)return;
     this.unlisten=window.BridgeUpdates?.listen(this.target.updates,()=>this.readChange(),{
-      active:()=>this.watching(),failed:()=>{if(this.watching())this.host.status(timelineText('重新连接中'));},
+      active:()=>this.watching(),failed:()=>{if(this.watching()){this.degraded=true;this.host.status(timelineText('重新连接中'));}},
     });
     this.loop=!!this.unlisten;
   }
@@ -358,15 +387,19 @@ class ChatTimelineSync {
           this.refreshRunning();
           if(!this.enabled||this.needsRefresh){
             this.needsRefresh=false;await this.start(this.enabled?'live':'manual');
+            this.degraded=false;
           }else{
             const page=await this.read('recent',{},'live');
-            if(page&&this.watching()&&(!page.sourceVersion||page.sourceVersion!==this.version))await this.mergeRecent(page,'live');
+            if(page&&this.watching()){
+              if(this.degraded||!page.sourceVersion||page.sourceVersion!==this.version)await this.mergeRecent(page,'live');
+              this.degraded=false;
+            }
           }
           if(this.watching())await this.reconcile();
         }catch(error){
           if(!this.watching())return;
           if(this.unavailable(error)){this.host.syncUnavailable?.();return;}
-          this.host.status(timelineText('重新连接中'));
+          if(error?.name!=='AbortError'){this.degraded=true;this.host.status(timelineText('重新连接中'));}
           return false;
         }
       }

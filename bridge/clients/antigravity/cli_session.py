@@ -1891,7 +1891,7 @@ class AntigravityCli:
             cls._single_workspace_matches(uris, expected_path, expected_uri) for uris in declarations
         )
 
-    def _summary_db_workspace(self, surface_root, cascade_id, path, uri):
+    def _summary_db_workspace(self, surface_root, cascade_id, path, uri, *, expected_project_id=None):
         """Return True for a match, False for a contradiction, None without DB evidence."""
         db_path = surface_root / 'conversation_summaries.db'
         try:
@@ -1900,10 +1900,19 @@ class AntigravityCli:
                 return None
             connection = sqlite3.connect(db_path.as_uri() + '?mode=ro', uri=True, timeout=1.5)
             try:
-                rows = connection.execute(
-                    'SELECT workspace_uris FROM conversation_summaries WHERE conversation_id = ?',
-                    (cascade_id,),
-                ).fetchmany(2)
+                if expected_project_id:
+                    cols = {r[1] for r in connection.execute('PRAGMA table_info(conversation_summaries)')}
+                    if 'project_id' not in cols:
+                        return False
+                    rows = connection.execute(
+                        'SELECT workspace_uris, project_id FROM conversation_summaries WHERE conversation_id = ?',
+                        (cascade_id,),
+                    ).fetchmany(2)
+                else:
+                    rows = connection.execute(
+                        'SELECT workspace_uris FROM conversation_summaries WHERE conversation_id = ?',
+                        (cascade_id,),
+                    ).fetchmany(2)
             finally:
                 connection.close()
         except (OSError, RuntimeError, sqlite3.Error, ValueError):
@@ -1912,22 +1921,32 @@ class AntigravityCli:
             return None
         if len(rows) != 1 or not isinstance(rows[0][0], str):
             return False
+        if expected_project_id and str(rows[0][1] or '').strip() != expected_project_id:
+            return False
         try:
             return self._single_workspace_matches(json.loads(rows[0][0]), path, uri)
         except (ValueError, RecursionError):
             return False
 
-    def _verify_cascade_workspace(self, result, cascade_id, path, uri, surface, expected_identity):
+    def _verify_cascade_workspace(self, result, cascade_id, path, uri, surface, expected_identity,
+                                  *, expected_project_id=None):
         # Explicit native project data is authoritative, including malformed or empty values.
         environment_keys = [key for key in ('projectEnvInfo', 'project_env_info') if key in result]
         if environment_keys:
+            if expected_project_id:
+                for container in (result, *(result[k] for k in environment_keys if isinstance(result[k], dict))):
+                    for pkey in ('projectId', 'project_id'):
+                        if pkey in container and container[pkey] != expected_project_id:
+                            return False
             return all(self._workspace_declarations_match(result[key], path, uri)
                        for key in environment_keys)
 
         relative = dict(SURFACE_DIRS).get(surface)
         if relative is None:
             return False
-        db_match = self._summary_db_workspace(self.home / relative, cascade_id, path, uri)
+        db_match = self._summary_db_workspace(
+            self.home / relative, cascade_id, path, uri, expected_project_id=expected_project_id,
+        )
         if db_match is not None:
             return db_match
 
@@ -1940,6 +1959,12 @@ class AntigravityCli:
                 envelope[key] != cascade_id for key in ('cascadeId', 'cascade_id', 'conversationId', 'conversation_id')
                 if key in envelope
             ):
+                return False
+        if expected_project_id:
+            if not isinstance(metadata, dict):
+                return False
+            pid_keys = [key for key in ('projectId', 'project_id') if key in metadata]
+            if not pid_keys or any(metadata[key] != expected_project_id for key in pid_keys):
                 return False
         return self._workspace_declarations_match(metadata, path, uri, include_workspaces=True)
 
@@ -1976,12 +2001,26 @@ class AntigravityCli:
         self._invalidate_trajectories_cache(surface)
         return result
 
-    def start_cascade(self, *, surface='app', model=None, effort=None, cwd=None):
+    def start_cascade(self, *, surface='app', model=None, effort=None, cwd=None, project_id=None):
         path = Path(cwd or '').resolve()
         if not cwd or not path.is_dir():
             raise ValueError('请选择有效的本机项目目录')
+        normalized_project_id = None
+        if project_id is not None:
+            if not isinstance(project_id, str) or not re.fullmatch(r'[0-9a-fA-F-]{36}', project_id.strip()):
+                raise ValueError('Antigravity 原生项目标识无效')
+            normalized_project_id = project_id.strip()
         uri = path.as_uri()
-        body = {'source': 'CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT', 'workspace_uris': [uri]}
+        if normalized_project_id:
+            body = {
+                'source': 'CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT',
+                'project_env_config': {
+                    'project_id': normalized_project_id,
+                    'default_project_environment': {},
+                },
+            }
+        else:
+            body = {'source': 'CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT', 'workspace_uris': [uri]}
         selected = self._model(model, surface, effort=effort) if effort else self._model(model, surface)
         if selected:
             body['requested_model'] = selected
@@ -1990,7 +2029,9 @@ class AntigravityCli:
         if (not isinstance(cid, str) or not cid.strip()
                 or any(result[key] != cid for key in ('cascadeId', 'cascade_id') if key in result)):
             raise BridgeUnavailable('Antigravity 原客户端未确认新会话标识')
-        if not self._verify_cascade_workspace(result, cid, path, uri, surface, expected_identity):
+        if not self._verify_cascade_workspace(
+            result, cid, path, uri, surface, expected_identity, expected_project_id=normalized_project_id,
+        ):
             raise BridgeUnavailable('原客户端尚未确认新会话项目绑定，首条消息未发送；请在电脑检查已创建的会话')
         self._invalidate_trajectories_cache(surface)
         return cid, expected_identity

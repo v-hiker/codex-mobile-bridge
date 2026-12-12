@@ -7,10 +7,15 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
-use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, HWND, MAX_PATH, PROPERTYKEY};
+use windows::Win32::Foundation::{CloseHandle, LocalFree, ERROR_CANCELLED, HLOCAL, HWND, MAX_PATH, PROPERTYKEY};
 use windows::Win32::Globalization::GetUserDefaultUILanguage;
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
-use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
+use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
+use windows::Win32::Security::{
+    DuplicateTokenEx, GetTokenInformation, SecurityImpersonation, TokenElevation, TokenPrimary,
+    TokenUser, TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_SESSIONID, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE,
+    TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER,
+};
 use windows::Win32::Storage::FileSystem::{
     GetDiskFreeSpaceExW, GetFileAttributesW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
     INVALID_FILE_ATTRIBUTES,
@@ -22,16 +27,22 @@ use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemAlloc, CoTaskMemFree, CoUninitialize, IPersistFile,
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
 };
-use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows::Win32::System::Threading::{
+    CreateProcessWithTokenW, GetCurrentProcess, OpenProcess, OpenProcessToken,
+    LOGON_WITH_PROFILE, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION,
+    PROCESS_QUERY_LIMITED_INFORMATION, STARTUPINFOW,
+};
 use windows::Win32::System::Variant::VT_LPWSTR;
 use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
 use windows::Win32::UI::Shell::{
     FOLDERID_CommonPrograms, FOLDERID_Desktop, FOLDERID_Programs, FOLDERID_PublicDesktop,
-    IShellLinkW, SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHGetKnownFolderPath,
-    SetCurrentProcessExplicitAppUserModelID, ShellExecuteW, ShellLink, KF_FLAG_DEFAULT,
+    FOLDERID_RoamingAppData, IShellLinkW, SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_IDLIST,
+    SHGetKnownFolderPath, SetCurrentProcessExplicitAppUserModelID, ShellExecuteW, ShellLink,
+    KF_FLAG_DEFAULT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    MessageBoxW, MB_ICONERROR, MB_ICONINFORMATION, MB_OK, SW_SHOWNORMAL,
+    GetShellWindow, GetWindowThreadProcessId, MessageBoxW, MB_ICONERROR, MB_ICONINFORMATION,
+    MB_OK, SW_SHOWNORMAL,
 };
 use windows_core::{Interface, GUID, PCWSTR, PWSTR};
 use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE};
@@ -1135,10 +1146,275 @@ fn collect_files_recursive(dir: &Path, files: &mut Vec<PathBuf>, dirs: &mut BTre
     }
 }
 
+struct OwnedHandle(windows::Win32::Foundation::HANDLE);
+impl Drop for OwnedHandle {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+fn open_non_elevated_shell_token() -> Option<OwnedHandle> {
+    unsafe {
+        let shell_hwnd = GetShellWindow();
+        if shell_hwnd.0.is_null() {
+            return None;
+        }
+        let mut shell_pid = 0u32;
+        GetWindowThreadProcessId(shell_hwnd, Some(&mut shell_pid));
+        if shell_pid == 0 {
+            return None;
+        }
+        let shell_proc = OwnedHandle(
+            OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, shell_pid).ok()?,
+        );
+        let mut shell_token_raw = windows::Win32::Foundation::HANDLE::default();
+        OpenProcessToken(
+            shell_proc.0,
+            TOKEN_DUPLICATE | TOKEN_QUERY,
+            &mut shell_token_raw,
+        )
+        .ok()?;
+        let shell_token = OwnedHandle(shell_token_raw);
+
+        let mut elevation = TOKEN_ELEVATION::default();
+        let mut ret_len = 0u32;
+        GetTokenInformation(
+            shell_token.0,
+            TokenElevation,
+            Some((&mut elevation as *mut TOKEN_ELEVATION).cast()),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut ret_len,
+        )
+        .ok()?;
+        if elevation.TokenIsElevated != 0 {
+            return None;
+        }
+        Some(shell_token)
+    }
+}
+
+fn token_user_sid_string(token: windows::Win32::Foundation::HANDLE) -> Option<String> {
+    unsafe {
+        let mut needed = 0u32;
+        let _ = GetTokenInformation(token, TokenUser, None, 0, &mut needed);
+        if needed == 0 {
+            return None;
+        }
+        let mut buf = vec![0u8; needed as usize];
+        GetTokenInformation(
+            token,
+            TokenUser,
+            Some(buf.as_mut_ptr().cast()),
+            needed,
+            &mut needed,
+        )
+        .ok()?;
+        let user = &*(buf.as_ptr().cast::<TOKEN_USER>());
+        let mut pwstr = PWSTR::null();
+        ConvertSidToStringSidW(user.User.Sid, &mut pwstr).ok()?;
+        let mut len = 0usize;
+        while *pwstr.0.add(len) != 0 {
+            len += 1;
+        }
+        let sid = String::from_utf16_lossy(std::slice::from_raw_parts(pwstr.0, len));
+        let _ = LocalFree(Some(HLOCAL(pwstr.0.cast())));
+        if sid.starts_with("S-1-") {
+            Some(sid)
+        } else {
+            None
+        }
+    }
+}
+
+fn is_reparse_point(path: &Path) -> bool {
+    let wide = path_to_wide_null(path);
+    let attrs = unsafe { GetFileAttributesW(PCWSTR(wide.as_ptr())) };
+    attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_REPARSE_POINT.0) != 0
+}
+
+fn has_no_reparse_points(root: &Path) -> bool {
+    if !root.exists() || is_reparse_point(root) {
+        return false;
+    }
+    if root.is_file() {
+        return true;
+    }
+    let Ok(entries) = fs::read_dir(root) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if is_reparse_point(&p) {
+            return false;
+        }
+        if p.is_dir() && !has_no_reparse_points(&p) {
+            return false;
+        }
+    }
+    true
+}
+
+fn apply_icacls_grant_and_owner(target: &Path, user_sid: &str, recursive: bool, is_dir: bool) {
+    let sid_ref = format!("*{user_sid}");
+    let grant_spec = if is_dir {
+        format!("*{user_sid}:(OI)(CI)F")
+    } else {
+        format!("*{user_sid}:F")
+    };
+    for args in [
+        if recursive {
+            vec!["/setowner", &sid_ref, "/T", "/C", "/Q"]
+        } else {
+            vec!["/setowner", &sid_ref, "/C", "/Q"]
+        },
+        if recursive {
+            vec!["/grant", &grant_spec, "/T", "/C", "/Q"]
+        } else {
+            vec!["/grant", &grant_spec, "/C", "/Q"]
+        },
+    ] {
+        let mut cmd = Command::new("icacls.exe");
+        cmd.creation_flags(CREATE_NO_WINDOW).arg(target);
+        for a in args {
+            cmd.arg(a);
+        }
+        let _ = cmd.status();
+    }
+}
+
+fn repair_tree_permissions_with_sid(root: &Path, user_sid: &str) {
+    if !root.is_dir() || is_reparse_point(root) || !user_sid.starts_with("S-1-") {
+        return;
+    }
+    if has_no_reparse_points(root) {
+        apply_icacls_grant_and_owner(root, user_sid, true, true);
+        return;
+    }
+    apply_icacls_grant_and_owner(root, user_sid, false, true);
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if is_reparse_point(&p) {
+                continue;
+            }
+            let is_dir = p.is_dir();
+            apply_icacls_grant_and_owner(&p, user_sid, false, is_dir);
+            if is_dir {
+                stack.push(p);
+            }
+        }
+    }
+}
+
+pub fn repair_gateway_data_ownership() {
+    if !is_process_elevated() {
+        return;
+    }
+    let Some(shell_token) = open_non_elevated_shell_token() else {
+        return;
+    };
+    let Some(user_sid) = token_user_sid_string(shell_token.0) else {
+        return;
+    };
+    let data_dir = unsafe {
+        SHGetKnownFolderPath(&FOLDERID_RoamingAppData, KF_FLAG_DEFAULT, Some(shell_token.0))
+            .ok()
+            .and_then(|pwstr| {
+                let mut len = 0usize;
+                while *pwstr.0.add(len) != 0 {
+                    len += 1;
+                }
+                let s = String::from_utf16_lossy(std::slice::from_raw_parts(pwstr.0, len));
+                CoTaskMemFree(Some(pwstr.0.cast()));
+                normalize_dir_str(&PathBuf::from(s).join("codex-mobile-bridge-desktop").to_string_lossy())
+            })
+    }
+    .or_else(gateway_user_data_dir);
+
+    let Some(base) = data_dir else {
+        return;
+    };
+    if !base.is_dir() || is_reparse_point(&base) {
+        return;
+    }
+    apply_icacls_grant_and_owner(&base, &user_sid, false, true);
+    for sub in ["gateway", "webview2"] {
+        let target = base.join(sub);
+        if target.is_dir() {
+            repair_tree_permissions_with_sid(&target, &user_sid);
+        }
+    }
+}
+
+fn try_launch_via_shell_token(exe: &Path, install_dir: &Path) -> bool {
+    unsafe {
+        let Some(shell_token) = open_non_elevated_shell_token() else {
+            return false;
+        };
+
+        let mut primary_token_raw = windows::Win32::Foundation::HANDLE::default();
+        if DuplicateTokenEx(
+            shell_token.0,
+            TOKEN_ASSIGN_PRIMARY
+                | TOKEN_DUPLICATE
+                | TOKEN_QUERY
+                | TOKEN_ADJUST_DEFAULT
+                | TOKEN_ADJUST_SESSIONID,
+            None,
+            SecurityImpersonation,
+            TokenPrimary,
+            &mut primary_token_raw,
+        )
+        .is_err()
+        {
+            return false;
+        }
+        let primary_token = OwnedHandle(primary_token_raw);
+
+        let wexe = path_to_wide_null(exe);
+        let wdir = path_to_wide_null(install_dir);
+        let mut cmdline = to_wide_null(&format!("\"{}\"", exe.display()));
+        let si = STARTUPINFOW {
+            cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+            ..Default::default()
+        };
+        let mut pi = PROCESS_INFORMATION::default();
+        if CreateProcessWithTokenW(
+            primary_token.0,
+            LOGON_WITH_PROFILE,
+            PCWSTR(wexe.as_ptr()),
+            Some(PWSTR(cmdline.as_mut_ptr())),
+            PROCESS_CREATION_FLAGS(0),
+            None,
+            PCWSTR(wdir.as_ptr()),
+            &si,
+            &mut pi,
+        )
+        .is_err()
+        {
+            return false;
+        }
+        let _hproc = OwnedHandle(pi.hProcess);
+        let _hthread = OwnedHandle(pi.hThread);
+        true
+    }
+}
+
 pub fn launch_installed_app(install_dir: &Path) -> Result<(), String> {
     let exe = install_dir.join(APP_EXE_NAME);
     if !exe.is_file() {
         return Err(format!("找不到主程序 {}", exe.display()));
+    }
+    if is_process_elevated() && try_launch_via_shell_token(&exe, install_dir) {
+        return Ok(());
     }
     let wop = to_wide_null("open");
     let wexe = path_to_wide_null(&exe);
@@ -1311,5 +1587,29 @@ mod tests {
             assert!(!ex.dir.as_os_str().is_empty());
             println!("Detected existing install in test env: {:?}", ex);
         }
+    }
+
+    #[test]
+    fn resolves_current_user_sid_and_repairs_temp_tree_without_reparse_points() {
+        let mut token = windows::Win32::Foundation::HANDLE::default();
+        unsafe {
+            OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).unwrap();
+        }
+        let _guard = OwnedHandle(token);
+        let sid = token_user_sid_string(token).expect("expected current process user SID");
+        assert!(sid.starts_with("S-1-"));
+
+        let tmp = std::env::temp_dir().join(format!("cmb-acl-repair-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let sub = tmp.join("gateway").join("desktop-sessions").join("antigravity");
+        fs::create_dir_all(&sub).unwrap();
+        let endpoint = sub.join("hook-endpoint.json");
+        fs::write(&endpoint, b"{}").unwrap();
+
+        assert!(has_no_reparse_points(&tmp));
+        repair_tree_permissions_with_sid(&tmp, &sid);
+        assert!(endpoint.is_file());
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

@@ -702,6 +702,173 @@ class AntigravitySafetyTests(unittest.TestCase):
                         adapter.call('create', body=request)
                 self._assert_creation_requests(requests, methods[:restart_after], uri)
 
+    def test_native_project_config_resolution_discovery_and_binding(self):
+        proj_a = Path(self.temp.name) / 'Proj A'
+        proj_b = Path(self.temp.name) / 'Proj B'
+        proj_multi = Path(self.temp.name) / 'Proj Multi'
+        proj_arch = Path(self.temp.name) / 'Proj Arch'
+        proj_ws = Path(self.temp.name) / 'Proj WsOnly'
+        proj_sidecar = Path(self.temp.name) / 'Proj Sidecar'
+        proj_remote = Path(self.temp.name) / 'Proj Remote'
+        for d in (proj_a, proj_b, proj_multi, proj_arch, proj_ws, proj_sidecar, proj_remote):
+            d.mkdir()
+
+        def pct_uri(p):
+            u = p.resolve().as_uri()
+            return re.sub(r'^(file:///)[A-Za-z]:', lambda m: f'file:///{m.group(1)[-1]}'.lower() if False else m.group(1) + u[len(m.group(1))].lower() + '%3A', u)
+
+        cfg_dir = self.home / '.gemini' / 'config' / 'projects'
+        cfg_dir.mkdir(parents=True, exist_ok=True)
+        pid_a = str(uuid.uuid4())
+        pid_b = str(uuid.uuid4())
+        (cfg_dir / f'{pid_a}.json').write_text(json.dumps({
+            'id': pid_a, 'name': 'Project A', 'isWorkspaceOnly': False,
+            'projectResources': {'resources': [{'folderUri': pct_uri(proj_a)}]},
+        }), encoding='utf-8')
+        (cfg_dir / f'{pid_b}.json').write_text(json.dumps({
+            'id': pid_b, 'name': 'Project B', 'isWorkspaceOnly': False,
+            'projectResources': {'resources': [{'gitFolder': {'folderUri': pct_uri(proj_b), 'defaultBranch': 'main'}}]},
+        }), encoding='utf-8')
+        (cfg_dir / 'outside-of-project.json').write_text(json.dumps({'id': 'outside-of-project', 'name': 'Playground'}), encoding='utf-8')
+        (cfg_dir / 'default-123.json').write_text(json.dumps({'id': 'default-123'}), encoding='utf-8')
+        (cfg_dir / f'{uuid.uuid4()}.json').write_text(json.dumps({
+            'id': str(uuid.uuid4()), 'archived': True,
+            'projectResources': {'resources': [{'folderUri': proj_arch.as_uri()}]},
+        }), encoding='utf-8')
+        (cfg_dir / f'{uuid.uuid4()}.json').write_text(json.dumps({
+            'id': str(uuid.uuid4()), 'isWorkspaceOnly': True,
+            'projectResources': {'resources': [{'folderUri': proj_ws.as_uri()}]},
+        }), encoding='utf-8')
+        (cfg_dir / f'{uuid.uuid4()}.json').write_text(json.dumps({
+            'id': str(uuid.uuid4()), 'sidecar': {'sidecarId': 'sc-1'},
+            'projectResources': {'resources': [{'folderUri': proj_sidecar.as_uri()}]},
+        }), encoding='utf-8')
+        (cfg_dir / f'{uuid.uuid4()}.json').write_text(json.dumps({
+            'id': str(uuid.uuid4()), 'backendType': 'BACKEND_TYPE_REMOTE_CONTROL',
+            'projectResources': {'resources': [{'folderUri': proj_remote.as_uri()}]},
+        }), encoding='utf-8')
+        (cfg_dir / f'{uuid.uuid4()}.json').write_text(json.dumps({
+            'id': str(uuid.uuid4()),
+            'projectResources': {'resources': [{'folderUri': proj_multi.as_uri()}, {'folderUri': proj_a.as_uri()}]},
+        }), encoding='utf-8')
+        (cfg_dir / f'{uuid.uuid4()}.json').write_text(json.dumps({
+            'id': str(uuid.uuid4()),
+            'projectResources': {'resources': [{'google3': {'forkType': 'FORK_TYPE_PIPER'}}]},
+        }), encoding='utf-8')
+        (cfg_dir / 'broken.json').write_text('{not-json', encoding='utf-8')
+        large_id = str(uuid.uuid4())
+        (cfg_dir / f'{large_id}.json').write_text(' ' * 262200, encoding='utf-8')
+
+        _create_surface_db(self.root, [(*self.row[:5], json.dumps([pct_uri(proj_a)]), *self.row[6:])])
+        adapter = Antigravity(self.directory, home=self.home)
+        self.addCleanup(adapter.close)
+
+        self.assertEqual(adapter.store.resolve_native_project_id('app', str(proj_a)), pid_a)
+        self.assertEqual(adapter.store.resolve_native_project_id('app', str(proj_b)), pid_b)
+        self.assertIsNone(adapter.store.resolve_native_project_id('ide', str(proj_a)))
+        self.assertIsNone(adapter.store.resolve_native_project_id('cli', str(proj_a)))
+        for excluded in (proj_multi, proj_arch, proj_ws, proj_sidecar, proj_remote):
+            self.assertIsNone(adapter.store.resolve_native_project_id('app', str(excluded)))
+
+        # Zero-conversation Project B appears once in discover_projects() and call('list')['projects']; Project A is not duplicated
+        discovered = adapter.store.discover_projects()
+        by_norm = {}
+        for item in discovered:
+            norm = os.path.normcase(str(Path(item['cwd']).resolve()))
+            by_norm.setdefault(norm, []).append(item)
+        self.assertEqual(len(by_norm.get(os.path.normcase(str(proj_a.resolve())), [])), 1)
+        self.assertEqual(len(by_norm.get(os.path.normcase(str(proj_b.resolve())), [])), 1)
+        self.assertEqual(by_norm[os.path.normcase(str(proj_b.resolve()))][0]['name'], 'Project B')
+        self.assertGreater(by_norm[os.path.normcase(str(proj_b.resolve()))][0].get('updatedAt', 0), 0)
+        with mock.patch.object(adapter.cli, 'available', return_value=False):
+            listed = adapter.call('list')
+        listed_by_norm = {}
+        for item in listed.get('projects', []):
+            norm = os.path.normcase(str(Path(item['cwd']).resolve()))
+            listed_by_norm.setdefault(norm, []).append(item)
+        self.assertEqual(len(listed_by_norm.get(os.path.normcase(str(proj_a.resolve())), [])), 1)
+        self.assertEqual(len(listed_by_norm.get(os.path.normcase(str(proj_b.resolve())), [])), 1)
+        self.assertGreater(listed_by_norm[os.path.normcase(str(proj_b.resolve()))][0].get('updatedAt', 0), 0)
+
+        # Tie-break duplicate configs using recent conversation_summaries.project_id; None when truly ambiguous
+        pid_b2 = str(uuid.uuid4())
+        (cfg_dir / f'{pid_b2}.json').write_text(json.dumps({
+            'id': pid_b2, 'name': 'Project B Dup', 'isWorkspaceOnly': False,
+            'projectResources': {'resources': [{'folderUri': pct_uri(proj_b)}]},
+        }), encoding='utf-8')
+        self.assertIsNone(adapter.store.resolve_native_project_id('app', str(proj_b)))
+        conn = sqlite3.connect(self.root / 'conversation_summaries.db')
+        try:
+            conn.execute(
+                'INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                (str(uuid.uuid4()), 'B Task', '', 1, '2026-12-12T00:00:00Z', json.dumps([pct_uri(proj_b)]),
+                 'CASCADE_RUN_STATUS_IDLE', '', pid_b2, '', 0, 0, 0, ''),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        self.assertEqual(adapter.store.resolve_native_project_id('app', str(proj_b)), pid_b2)
+
+        # Create via directoryProject & projectKey sends project_env_config WITHOUT workspace_uris
+        for create_body in (
+            {'directoryProject': {'surface': 'app', 'cwd': str(proj_a)}, 'text': 'first'},
+            {'projectKey': f'app:{proj_a}', 'text': 'first'},
+        ):
+            replies = {
+                'StartCascade': {'cascadeId': CID, 'projectEnvInfo': {'environmentId': 'env-1', 'workspaceUris': [pct_uri(proj_a)]}},
+                'SendUserCascadeMessage': {},
+            }
+            with self._creation_server(adapter, replies) as requests:
+                res = adapter.call('create', body=create_body)
+                self.assertEqual(res['status'], 'accepted')
+            self.assertEqual([m for m, _ in requests], ['StartCascade', 'SendUserCascadeMessage'])
+            start_payload = requests[0][1]
+            self.assertNotIn('workspace_uris', start_payload)
+            self.assertEqual(start_payload['project_env_config'], {
+                'project_id': pid_a,
+                'default_project_environment': {},
+            })
+
+        # Fallback to DB checks both workspace_uris and matching project_id
+        conn = sqlite3.connect(self.root / 'conversation_summaries.db')
+        try:
+            conn.execute('UPDATE conversation_summaries SET project_id = ? WHERE conversation_id = ?', ('', CID))
+            conn.commit()
+        finally:
+            conn.close()
+        with self._creation_server(adapter, {'StartCascade': {'cascadeId': CID}, 'SendUserCascadeMessage': {}}) as requests:
+            with self.assertRaisesRegex(BridgeUnavailable, '尚未确认新会话项目绑定'):
+                adapter.call('create', body={'projectKey': f'app:{proj_a}', 'text': 'first'})
+            self.assertEqual([m for m, _ in requests], ['StartCascade'])
+
+        # Fallback to GetCascadeTrajectory requires metadata.projectId == expected_project_id
+        conn = sqlite3.connect(self.root / 'conversation_summaries.db')
+        try:
+            conn.execute('DELETE FROM conversation_summaries WHERE conversation_id = ?', (CID,))
+            conn.commit()
+        finally:
+            conn.close()
+        with self._creation_server(adapter, {
+            'StartCascade': {'cascadeId': CID},
+            'GetCascadeTrajectory': {'trajectory': {'metadata': {'workspaceUris': [pct_uri(proj_a)]}}},
+        }) as requests:
+            with self.assertRaisesRegex(BridgeUnavailable, '尚未确认新会话项目绑定'):
+                adapter.call('create', body={'projectKey': f'app:{proj_a}', 'text': 'first'})
+            self.assertEqual([m for m, _ in requests], ['StartCascade', 'GetCascadeTrajectory'])
+        with self._creation_server(adapter, {
+            'StartCascade': {'cascadeId': CID},
+            'GetCascadeTrajectory': {'trajectory': {'metadata': {'workspaceUris': [pct_uri(proj_a)], 'projectId': pid_a}}},
+            'SendUserCascadeMessage': {},
+        }) as requests:
+            self.assertEqual(adapter.call('create', body={'projectKey': f'app:{proj_a}', 'text': 'first'})['status'], 'accepted')
+            self.assertEqual([m for m, _ in requests], ['StartCascade', 'GetCascadeTrajectory', 'SendUserCascadeMessage'])
+
+        # Malformed project_id fails before any RPC call
+        with mock.patch.object(adapter.cli, 'call_ls_rpc') as rpc_spy:
+            with self.assertRaises(ValueError):
+                adapter.cli.start_cascade(surface='app', cwd=str(proj_a), project_id='bad-project-id')
+            rpc_spy.assert_not_called()
+
     def test_model_catalog_is_native_only_and_surface_specific(self):
         adapter = self.adapter()
         status = {'cascadeModelConfigData': {'clientModelConfigs': [

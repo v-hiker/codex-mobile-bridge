@@ -258,3 +258,17 @@ test('process lookup includes page manifests whose persistence is still pending'
  const known=await f.cache.known(f.scope,'process',{key:'group',before:'new-0'},'manual');
  assert.equal(known.probe,true);assert.equal(known.get('indexOnly'),'1');
 });
+
+test('sync transport allows up to three scanReset retries and rejects a fourth',async()=>{
+ const f=await fixture();
+ let calls=0;
+ const target={url:'/fixture/sync',authorized:()=>true,request:async()=>{calls++;return calls<=3?{pending:true,scanReset:true}:{version:'ok',rows:[f.row],index:[f.row]};}};
+ const page=await f.read(target,'recent',{},'manual',()=>true);
+ assert.equal(calls,4);
+ assert.equal(page?.rows[0]?.key,f.row.key);
+
+ let exhaustedCalls=0;
+ const failing={url:'/fixture/sync',authorized:()=>true,request:async()=>{exhaustedCalls++;return {pending:true,scanReset:true};}};
+ await assert.rejects(()=>f.read(failing,'recent',{},'manual',()=>true),/读取失败，点击重试/);
+ assert.equal(exhaustedCalls,4);
+});

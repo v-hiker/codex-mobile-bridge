@@ -557,8 +557,23 @@ class WslEntry(WslFeatures):
 
     def sync_watch_source(self, identifier):
         session = self.session(identifier, attach=False)
+        with session.condition:
+            session.viewers += 1
+            session.touched = time.monotonic()
+        released = False
+
+        def cleanup():
+            nonlocal released
+            with session.condition:
+                if released:
+                    return
+                released = True
+                session.viewers = max(0, session.viewers - 1)
+                session.touched = time.monotonic()
 
         def probe():
+            with session.condition:
+                session.touched = time.monotonic()
             try:
                 revision = self.store.history_revision(identifier)
             except (OSError, RemoteUnavailable, StoreUnavailable):
@@ -569,7 +584,7 @@ class WslEntry(WslFeatures):
             with session.condition:
                 session.condition.wait_for(lambda: session.sequence != previous[0], timeout=delay)
 
-        return probe, wait, 2
+        return probe, wait, 2, cleanup
 
     def _sync_saved_history(self, session, *, refresh):
         revision = self.store.history_revision(session.id)

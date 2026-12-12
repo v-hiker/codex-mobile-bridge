@@ -11,6 +11,7 @@ import threading
 
 from bridge.clients.errors import BridgeUnavailable, ResumePreflightBlocked
 from bridge.clients.file_mentions import file_mentions
+from bridge.features.auth.auth import replace_session_file
 from bridge.features.sessions.create import ArchiveNotSent
 from bridge.features.workspace.uploads import MAX_FILE, MAX_FILES, MAX_TOTAL, image_type
 from bridge.platforms.antigravity import profile_lease
@@ -513,10 +514,7 @@ class Antigravity:
             else:
                 self._settings.pop(key, None)
             self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-            temp = self.settings_file.with_suffix('.tmp')
-            temp.write_text(json.dumps(self._settings), encoding='utf-8')
-            temp.chmod(0o600)
-            temp.replace(self.settings_file)
+            replace_session_file(self.settings_file, json.dumps(self._settings).encode('utf-8'))
 
     def _commands_by_name(self, *, surface, cid=None, model=None, effort=None, cwd=None):
         rows = self.cli.slash_commands(
@@ -701,8 +699,11 @@ class Antigravity:
             rows = self.store.list_sessions()
             live = {surface: self._available(surface) for surface in {row['surfaceDirKey'] for row in rows}}
             waiting = {surface: self._waiting_state(surface, live=live[surface]) for surface in live}
-            return {'connected': True, 'complete': True,
-                    'sessions': [self._session(row, live=live[row['surfaceDirKey']], waiting_state=waiting[row['surfaceDirKey']]) for row in rows]}
+            result = {'connected': True, 'complete': True,
+                      'sessions': [self._session(row, live=live[row['surfaceDirKey']], waiting_state=waiting[row['surfaceDirKey']]) for row in rows]}
+            if action == 'list':
+                result['projects'] = self.store.discover_projects(sessions=rows)
+            return result
         if action == 'projects':
             return {'projects': self.store.discover_projects(), 'createRequiresMessage': True, 'createModels': True}
         if action == 'account':
@@ -749,9 +750,11 @@ class Antigravity:
                 )
             except (ValueError, BridgeUnavailable) as exc:
                 raise ResumePreflightBlocked(str(exc)) from exc
-            cid, expected_identity = self.cli.start_cascade(
-                surface=surface, model=model, effort=effort, cwd=cwd,
-            )
+            native_project_id = self.store.resolve_native_project_id(surface, cwd)
+            start_kwargs = {'surface': surface, 'model': model, 'effort': effort, 'cwd': cwd}
+            if native_project_id:
+                start_kwargs['project_id'] = native_project_id
+            cid, expected_identity = self.cli.start_cascade(**start_kwargs)
             title_unconfirmed = False
             if cleaned_title:
                 try:
@@ -875,11 +878,12 @@ class Antigravity:
             self.cli.update_annotations(cid, archived=archived, surface=surface)
             return {'status': 'accepted'}
         begin_turn = (lambda: self.hooks.begin_user_turn(key)) if self.hooks else None
+        history_page = action == 'detail' and bool(body.get('historyBefore'))
         session = (
             self._session(
                 row,
                 live=self._available(surface),
-                waiting_state=None if action == 'detail' else ({}, set()),
+                waiting_state=None if (action == 'detail' and not history_page) else ({}, set()),
                 queued_count=0,
             )
             if action in ('detail', 'catalog', 'access', 'work-mode', 'goal', 'compact', 'send')
@@ -888,9 +892,9 @@ class Antigravity:
         if action == 'detail':
             background = body.get('background') is True
             # UI detail retains its write-preflight identity; notification scans
-            # only need the native task state and never authorize a write.
-            draft_account_identity = '' if background else self.account_scope()
-            if not background and not session['readOnly'] and session.get('model') and (
+            # and paginated older slices only read transcript history and never authorize a write.
+            draft_account_identity = '' if (background or history_page) else self.account_scope()
+            if not background and not history_page and not session['readOnly'] and session.get('model') and (
                     not session.get('modelDisplayName') or session['modelDisplayName'] == session['model']):
                 try:
                     proj_model, proj_effort, display_name = self.cli.resolve_model_display(

@@ -2489,6 +2489,29 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                   let value = defaultText, ["system", "light", "dark"].contains(value) else { completionHandler(nil); return }
             defaults.set(value, forKey: "settingsTheme"); completionHandler("saved"); applyTheme(); return
         }
+        if prompt == "codexbridge-haptic:" + clipboardToken {
+            guard webView === web, connectionError == nil, UIApplication.shared.applicationState == .active,
+                  frame.isMainFrame, let source = frame.request.url, GatewayURL.same(source, documentAddress),
+                  let current = webView.url, GatewayURL.same(current, documentAddress),
+                  let style = defaultText else { completionHandler(nil); return }
+            switch style {
+            case "light":
+                let gen = UIImpactFeedbackGenerator(style: .light); gen.prepare(); gen.impactOccurred()
+            case "medium":
+                let gen = UIImpactFeedbackGenerator(style: .medium); gen.prepare(); gen.impactOccurred()
+            case "selection":
+                let gen = UISelectionFeedbackGenerator(); gen.prepare(); gen.selectionChanged()
+            case "success":
+                let gen = UINotificationFeedbackGenerator(); gen.prepare(); gen.notificationOccurred(.success)
+            case "warning":
+                let gen = UINotificationFeedbackGenerator(); gen.prepare(); gen.notificationOccurred(.warning)
+            case "error":
+                let gen = UINotificationFeedbackGenerator(); gen.prepare(); gen.notificationOccurred(.error)
+            default:
+                completionHandler(nil); return
+            }
+            completionHandler("ok"); return
+        }
         if prompt == "codexbridge-system-bars:" + clipboardToken {
             guard webView === web, UIApplication.shared.applicationState == .active, frame.isMainFrame,
                   let source = frame.request.url, GatewayURL.same(source, documentAddress),

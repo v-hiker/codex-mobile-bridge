@@ -41,6 +41,7 @@ final class SettingsPage extends Dialog implements SharedPreferences.OnSharedPre
   LinearLayout toolbar=new LinearLayout(getContext());toolbar.setGravity(Gravity.CENTER_VERTICAL);toolbar.setPadding(ui.dp(12),ui.dp(8),ui.dp(12),ui.dp(8));toolbar.setBackgroundColor(ui.surface);
   View back=ui.icon("back",ui.text);back.setContentDescription(ui.L("返回"));ui.clickable(back,this::close);toolbar.addView(back,new LinearLayout.LayoutParams(ui.dp(44),ui.dp(44)));
   TextView title=ui.text("设置",20,ui.text);title.setTypeface(android.graphics.Typeface.create("sans-serif-medium",0));toolbar.addView(title);content.addView(toolbar);
+  View headerLine=new View(getContext());headerLine.setBackgroundColor(ui.line);content.addView(headerLine,new LinearLayout.LayoutParams(-1,Math.max(1,ui.dp(1))));
   scroll=new ScrollView(getContext());scroll.setFillViewport(true);scroll.setClipToPadding(false);body=ui.column();body.setPadding(ui.dp(20),ui.dp(12),ui.dp(20),ui.dp(24));scroll.addView(body);content.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
   notificationHost=ui.column();body.addView(notificationHost);
   LinearLayout notifications=ui.section(notificationHost,"通知");
@@ -174,8 +175,9 @@ final class SettingsPage extends Dialog implements SharedPreferences.OnSharedPre
  private String themeName(){String value=SettingsUi.theme(owner);return "light".equals(value)?"浅色":"dark".equals(value)?"深色":"跟随系统";}
  private void chooseTheme(){
   if(themePicker!=null&&themePicker.isShowing())return;
-  LinearLayout sheet=ui.column();sheet.setPadding(ui.dp(16),ui.dp(20),ui.dp(16),ui.dp(28));
-  android.graphics.drawable.GradientDrawable face=ui.face(ui.surface,20);float radius=ui.dp(20);face.setCornerRadii(new float[]{radius,radius,radius,radius,0,0,0,0});sheet.setBackground(face);
+  LinearLayout sheet=ui.column();sheet.setPadding(ui.dp(16),ui.dp(12),ui.dp(16),ui.dp(28));
+  android.graphics.drawable.GradientDrawable face=ui.face(ui.surface,20);float radius=ui.dp(20);face.setCornerRadii(new float[]{radius,radius,radius,radius,0,0,0,0});face.setStroke(Math.max(1,ui.dp(1)),ui.line);sheet.setBackground(face);
+  View grabber=new View(getContext());grabber.setBackground(ui.face(ui.line,2));LinearLayout.LayoutParams gp=new LinearLayout.LayoutParams(ui.dp(36),ui.dp(4));gp.gravity=Gravity.CENTER_HORIZONTAL;gp.bottomMargin=ui.dp(14);sheet.addView(grabber,gp);
   TextView title=ui.text("主题",20,ui.text);title.setPadding(ui.dp(16),0,ui.dp(16),ui.dp(12));sheet.addView(title);
   String[] values={"system","light","dark"},labels={"跟随系统","浅色","深色"};
   RadioGroup options=new RadioGroup(getContext());sheet.addView(options,new LinearLayout.LayoutParams(-1,-2));
@@ -185,7 +187,7 @@ final class SettingsPage extends Dialog implements SharedPreferences.OnSharedPre
    option.setBackground(ui.face(option.isChecked()?ui.pressed:ui.surface,8));
    option.setOnClickListener(v->themePicker.close(()->prefs.edit().putString("settingsTheme",value).apply()));options.addView(option,new RadioGroup.LayoutParams(-1,-2));
   }
-  TextView cancel=ui.text("取消",15,ui.muted);cancel.setGravity(Gravity.CENTER);cancel.setMinimumHeight(ui.dp(48));ui.clickable(cancel,()->themePicker.close(null));sheet.addView(cancel,new LinearLayout.LayoutParams(-1,-2));
+  TextView cancel=ui.text("取消",15,ui.text);cancel.setGravity(Gravity.CENTER);cancel.setMinimumHeight(ui.dp(48));cancel.setBackground(ui.face(ui.pressed,12));cancel.setOnClickListener(v->themePicker.close(null));LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(-1,-2);cp.topMargin=ui.dp(10);sheet.addView(cancel,cp);
   themePicker=new SettingsMotion.Sheet(getContext(),sheet,ui.dp(24));themePicker.show();
  }
 }

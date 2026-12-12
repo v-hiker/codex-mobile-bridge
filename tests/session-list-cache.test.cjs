@@ -10,7 +10,7 @@ const reply=(sessions,remoteHosts=[])=>({sessions,remoteHosts,availableSources:[
 function storage(){const data=new Map();return {get length(){return data.size;},key:i=>[...data.keys()][i],getItem:key=>data.get(key)??null,setItem:(key,value)=>data.set(key,value),removeItem:key=>data.delete(key),data};}
 function fixture(read,cache=storage()){
   const element=(tag,cls,textContent)=>({tag,className:cls,textContent,children:[],get childElementCount(){return this.children.length;},setAttribute(){},append(...items){this.children.push(...items);},replaceChildren(...items){this.children=items;}});
-  const nodes={search:{value:''},archived:{checked:false},'list-mode':{value:'recent'},sessions:{scrollTop:0},'sessions-more':{disabled:false},'host-errors':element('div')};
+  const nodes={search:{value:''},archived:{checked:false},'list-mode':{value:'recent'},sessions:{scrollTop:0},'sessions-more':{disabled:false},'host-errors':Object.assign(element('div'),{hidden:true})};
   const context=vm.createContext({localStorage:cache,sessionStorage:storage(),$:(id)=>nodes[id],
     listIdentity:'a'.repeat(64),selectedCodexEntry:null,listSource:'all',listLoading:0,listGeneration:0,listOffset:0,listHasMore:true,listRows:[],availableSources:[],listHostIds:[],listFilterKey:'',
     listQuery:'',listArchived:false,listComplete:false,listReadFinished:false,
@@ -82,4 +82,28 @@ test('an entirely failed refresh keeps its visible host error and remains retrya
   ui.context.api=async()=>reply([row('recovered')]);
   assert.equal(await retry.onclick(),true);assert.equal(ui.context.errors.length,0);
   assert.equal(ui.context.acknowledged,1);
+});
+
+test('aborted list reads never surface Page is leaving as a host error banner',async()=>{
+  const ui=fixture(async()=>{throw Object.assign(Error('Page is leaving'),{name:'AbortError'});});
+  assert.equal(await ui.refresh(),false);
+  assert.equal(ui.context.listComplete,false);
+  assert.equal(ui.context.acknowledged,0);
+  assert.equal(ui.nodes['host-errors'].childElementCount,0);
+  assert.equal(ui.nodes['host-errors'].hidden,true);
+  assert.equal(ui.context.toasts.length,0);
+  ui.context.api=async()=>reply([row('recovered')]);
+  assert.equal(await ui.refresh(),true);
+  assert.equal(ui.context.listComplete,true);
+  assert.equal(ui.context.acknowledged,1);
+});
+
+test('partial abort omits aborted host error while preserving real remote host fault',async()=>{
+  const ui=fixture(async host=>host==='local'?Promise.reject(Object.assign(Error('Page is leaving'),{name:'AbortError'})):Promise.reject(Error('SSH unavailable')));
+  ui.context.listFilterKey=ui.context.currentListFilter();
+  ui.context.listHostIds=['wsl:offline'];
+  assert.equal(await ui.refresh(),false);
+  assert.equal(ui.context.errors.length,1);
+  assert.equal(ui.context.errors[0].host,'wsl:offline');
+  assert.equal(ui.nodes['host-errors'].hidden,false);
 });

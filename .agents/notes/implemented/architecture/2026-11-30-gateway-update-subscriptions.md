@@ -82,4 +82,4 @@ PR #287 最新增量的本地回归同时加载生产额度控件与订阅器，
 
 VNT-only 云传输、Flutter 事件契约和本分支目录事件整合见 [v2.2.3-preview.1 合并](../process/2026-12-03-upstream-v2.2.3-preview1-integration.md)。
 
-账号云通知走独立 [HTTPS 通道](2026-12-05-cloud-notifications-and-vnt-probe-budget.md)。本机、直接网关和业务更新继续用原来的共享来源与协议。
+账号云通知走独立 [HTTPS 通道](2026-12-05-cloud-notifications-and-vnt-probe-budget.md)。本机、直接网关和业务更新继续用原来的共享来源与协议；移动端假断开、`hidden`/退避唤醒、信道切换重置、`重新连接中` 恢复与会话 `viewers` 订阅租约见[移动端假断开与 Page is leaving 恢复](../bug-fix/2026-12-10-mobile-disconnect-and-page-leaving-recovery.md)。

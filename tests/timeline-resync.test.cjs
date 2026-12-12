@@ -23,7 +23,7 @@ test('history expansion during catch-up restarts bounded resync without clearing
 });
 
 function syncProjection(){
- const context=vm.createContext({queueMicrotask,window:{},chatTurnStopped:status=>['interrupted','failed'].includes(status)});
+ const context=vm.createContext({queueMicrotask,window:{},timelineText:s=>s,chatTurnStopped:status=>['interrupted','failed'].includes(status)});
  vm.runInContext(fs.readFileSync('web/features/chat/timeline-sync.js','utf8'),context);
  return vm.runInContext('({mergeChatSyncRows,carryChatSyncContext,ChatTimelineSync})',context);
 }
@@ -167,4 +167,137 @@ test('returning to a visible chat retries open failed processes without deleting
  sync.resume();
  assert.equal(sync.needsRefresh,true);assert.equal(group.error,null);assert.equal(group.loadedVersion,null);
  assert.equal(group.rows[0].key,'saved');assert.equal(reads,1);
+});
+
+test('reconnecting with an unchanged sourceVersion still restores degraded live status',async()=>{
+ const window=new EventTarget();
+ const statuses=[];let merged=0,listener;
+ window.BridgeUpdates={listen(_spec,callback,opts){listener={callback,opts};return ()=>{};}};
+ const context=vm.createContext({queueMicrotask,window,timelineText:s=>s,chatTurnStopped:s=>['interrupted','failed'].includes(s)});
+ vm.runInContext(fs.readFileSync('web/features/chat/timeline-sync.js','utf8'),context);
+ const ChatTimelineSync=vm.runInContext('ChatTimelineSync',context);
+ const sync=Object.assign(Object.create(ChatTimelineSync.prototype),{
+  abort:new AbortController(),target:{updates:{kind:'session'}},
+  host:{status:text=>statuses.push(text)},
+  enabled:true,version:'same',active:()=>true,refreshRunning(){},reconcile:async()=>{},unavailable:()=>false,
+  read:async()=>({sourceVersion:'same'}),mergeRecent:async()=>{merged++;}
+ });
+ sync.updates();
+ listener.opts.failed(Error('socket dropped'));
+ assert.equal(statuses.at(-1),'重新连接中');
+ await sync.readChange();
+ assert.equal(merged,1,'unchanged sourceVersion after failure must still restore meta/status');
+ await sync.readChange();
+ assert.equal(merged,1,'subsequent healthy reads with same version skip mergeRecent');
+});
+
+test('readChange recovery after transient failure clears degraded state and ignores AbortError status',async()=>{
+ const {ChatTimelineSync}=syncProjection();
+ const statuses=[];let merged=0,mode='throw-http';
+ const sync=Object.assign(Object.create(ChatTimelineSync.prototype),{
+  abort:new AbortController(),target:{},
+  host:{status:text=>statuses.push(text)},
+  enabled:true,version:'same',active:()=>true,refreshRunning(){},reconcile:async()=>{},unavailable:()=>false,
+  read:async()=>{
+   if(mode==='throw-http')throw Object.assign(Error('timeout'),{status:503});
+   if(mode==='throw-abort')throw Object.assign(Error('Page is leaving'),{name:'AbortError'});
+   return {sourceVersion:'same'};
+  },
+  mergeRecent:async()=>{merged++;}
+ });
+ assert.equal(await sync.readChange(),false);
+ assert.deepEqual(statuses,['重新连接中']);
+ mode='ok';
+ await sync.readChange();
+ assert.equal(merged,1);
+ mode='throw-abort';
+ assert.equal(await sync.readChange(),false);
+ assert.equal(statuses.length,1,'AbortError must not set reconnecting status');
+});
+
+test('cached process rows hydrate immediately without network and survive clearWindow until live load',async()=>{
+ const window={BridgeChatSyncCache:{
+  localPreviewProcess(scope,key){
+   if(scope==='s'&&key==='proc-1')return {rows:[{key:'cached-step',role:'activity',text:'Saved step',order:1,turnId:'t1'}]};
+   return null;
+  },
+ }};
+ const context=vm.createContext({
+  queueMicrotask,
+  window,
+  timelineText:s=>s,
+  chatTurnStopped:status=>['interrupted','failed'].includes(status),
+  chatFinalAnswer:row=>row.role==='assistant'&&row.phase==='final_answer',
+ });
+ vm.runInContext(fs.readFileSync('web/features/chat/timeline-sync.js','utf8'),context);
+ const ChatTimelineSync=vm.runInContext('ChatTimelineSync',context);
+ let liveReads=0,releaseLiveProcess=null;
+ const sync=Object.assign(Object.create(ChatTimelineSync.prototype),{
+  abort:new AbortController(),target:{scope:'s'},host:{cached:true,renderSync(p){this.cached=p.cached;}},
+  rows:[],turns:new Map(),processes:new Map(),files:new Map(),ranges:new Map(),clearRevision:0,
+  active:()=>true,refreshRunning(){},
+  read:async(mode,query)=>{
+   liveReads++;
+   if(mode==='process'){
+    if(releaseLiveProcess)await new Promise(resolve=>{releaseLiveProcess=resolve;});
+    return {rows:[{key:'live-step',role:'activity',text:'Live step',order:1,turnId:'t1'}],next:null,previous:null};
+   }
+   return {index:[],rows:[],turns:[]};
+  },
+ });
+ const page={
+  index:[{key:'u1'},{key:'proc-1',kind:'processPage',turnId:'t1',processKey:'proc-1'},{key:'a1'}],
+  rows:[{key:'u1',role:'user',order:0,turnId:'t1'},{key:'proc-1',kind:'processPage',turnId:'t1',processKey:'proc-1',order:1},{key:'a1',role:'assistant',phase:'final_answer',order:4,turnId:'t1'}],
+  turns:[{id:'t1',status:'inProgress',processes:[{key:'proc-1',processCursor:'c1',version:'v1',order:1}]}],
+ };
+ sync.accept(page,{cached:true});
+ await new Promise(setImmediate);
+ const group=sync.processes.get('proc-1');
+ assert.equal(liveReads,0,'cached preview hydration must not perform network reads');
+ assert.equal(group.cachedPreview,true);
+ assert.deepEqual(Array.from(group.rows,r=>r.key),['cached-step']);
+ assert.deepEqual(Array.from(sync.project(),r=>r.key),['u1','process-earlier:proc-1','cached-step','process-later:proc-1','a1']);
+
+ releaseLiveProcess=()=>undefined;
+ const pendingLive=sync.mergeRecent({...page,turns:[{id:'t1',status:'completed',processes:[{key:'proc-1',processCursor:'c1',version:'v1',order:1}]}]});
+ await pendingLive;
+ const restored=sync.processes.get('proc-1');
+ assert.equal(restored.cachedPreview,true,'cached preview rows must remain visible while live readProcess is in flight');
+ assert.deepEqual(Array.from(restored.rows,r=>r.key),['cached-step']);
+
+ releaseLiveProcess();
+ releaseLiveProcess=null;
+ await new Promise(setImmediate);
+ assert.equal(liveReads,1);
+ assert.equal(restored.cachedPreview,false);
+ assert.deepEqual(Array.from(restored.rows,r=>r.key),['live-step']);
+});
+
+test('renderChatProgress displays connecting state with spinner while live status catches up',()=>{
+ function makeEl(tag){
+  const el={tagName:tag.toUpperCase(),dataset:{},attributes:{},children:[],hidden:false,textContent:'',
+   setAttribute(k,v){this.attributes[k]=v;},getAttribute(k){return this.attributes[k];},
+   replaceChildren(...kids){this.children=kids;},append(...kids){this.children.push(...kids);}};
+  return el;
+ }
+ const context=vm.createContext({
+  BridgeI18n:{t:s=>s,language:()=>'zh',locale:()=>'zh-CN'},
+  document:{createElement:makeEl},
+  window:{addEventListener(){}},
+ });
+ vm.runInContext(fs.readFileSync('web/features/chat/activity.js','utf8'),context);
+ const renderChatProgress=vm.runInContext('renderChatProgress',context);
+ const node=makeEl('div');
+ const s1=renderChatProgress(node,{agentName:'Antigravity',connected:false,fresh:false,connecting:true});
+ assert.equal(s1,'connecting');
+ assert.equal(node.dataset.state,'connecting');
+ assert.equal(node.hidden,false);
+ assert.equal(node.children[0].tagName,'I');
+ assert.equal(node.children[1].textContent,'Antigravity 正在同步最新进度…');
+
+ const s2=renderChatProgress(node,{agentName:'Antigravity',connected:false,fresh:false,connecting:false});
+ assert.equal(s2,'unknown');
+ assert.equal(node.dataset.state,'unknown');
+ assert.equal(node.children.length,1);
+ assert.equal(node.children[0].textContent,'Antigravity 运行状态暂不可用');
 });

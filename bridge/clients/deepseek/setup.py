@@ -106,22 +106,14 @@ def without_empty_array(text):
     return ''.join(lines)
 
 
-def insertion(text):
-    """Read only our JSON flow insertion, including Harness's line wrapping.
+def _is_our_plugin_entry(entry):
+    return (isinstance(entry, dict) and set(entry) == {'insert'}
+            and isinstance(entry['insert'], list) and len(entry['insert']) == 1
+            and isinstance(entry['insert'][0], dict)
+            and entry['insert'][0].get('id') == 'codex-mobile-desktop')
 
-    The rest of a user's patch can contain arbitrary YAML, including !!js. It
-    is never parsed or executed. Unknown forms are left untouched for review.
-    """
-    markers = list(re.finditer(r'(?m)^'+re.escape(MARKER)+r'[ \t]*\r?$', text))
-    if not markers:
-        return None
-    if len(markers) != 1:
-        raise ValueError('Harness 接入配置包含重复标记，尚未修改配置')
-    marker = markers[0]
-    prefix = re.match(r'\s*-\s*(?=\{)', text[marker.end():])
-    if not prefix:
-        raise ValueError('Harness 接入配置格式无法识别，尚未修改配置')
-    start = marker.end()+prefix.end()
+
+def _parse_flow_object(text, start):
     chars, depth, quoted, escaped = [], 0, False, False
     index = start
     while index < len(text):
@@ -134,7 +126,7 @@ def insertion(text):
         if quoted and not escaped and char in '\r\n':
             folded = re.match(r'(?:\r?\n[ \t]*)+', text[index:])
             if folded:
-                while chars[-1] in ' \t':
+                while chars and chars[-1] in ' \t':
                     chars.pop()
                 # YAML folds one break to a space; empty lines retain line feeds.
                 breaks = folded[0].count('\n')
@@ -165,9 +157,255 @@ def insertion(text):
                     end += 2
                 elif text[end:end+1] == '\n':
                     end += 1
-                return entry, marker.start(), end
+                return entry, end
         index += 1
     raise ValueError('Harness 接入配置不完整，尚未修改配置')
+
+
+def _split_inline_comment(text):
+    value = text.rstrip('\r\n').strip()
+    if not value or value[0] in '&*!|>{[#':
+        raise ValueError('unsupported block scalar')
+    if value.startswith("'"):
+        chars, index = [], 1
+        while index < len(value):
+            if value[index] == "'":
+                if index+1 < len(value) and value[index+1] == "'":
+                    chars.append("'")
+                    index += 2
+                    continue
+                tail = value[index+1:].lstrip(' \t')
+                if tail and not tail.startswith('#'):
+                    raise ValueError('unexpected trailing text')
+                return ''.join(chars)
+            chars.append(value[index])
+            index += 1
+        raise ValueError('unterminated single-quoted scalar')
+    plain = re.split(r'[ \t]+#', value, maxsplit=1)[0].rstrip(' \t')
+    if not plain or plain in ('null', '~', 'true', 'false'):
+        raise ValueError('empty or non-string scalar')
+    return plain
+
+
+def _parse_block_scalar(lines, start_idx, raw_with_eol, min_indent):
+    trimmed = raw_with_eol.lstrip(' \t')
+    if not trimmed.startswith('"'):
+        return _split_inline_comment(raw_with_eol), start_idx+1
+    chars, escaped = ['"'], False
+    segment, pos, cur_idx = trimmed, 1, start_idx
+    while True:
+        if pos >= len(segment):
+            raise ValueError('unterminated double-quoted scalar')
+        char = segment[pos]
+        if not escaped and char == '\\':
+            tail = segment[pos:]
+            if tail in ('\\\r\n', '\\\n', '\\'):
+                cur_idx += 1
+                if cur_idx >= len(lines):
+                    raise ValueError('unterminated continuation')
+                nxt = lines[cur_idx]
+                if not nxt.strip():
+                    raise ValueError('blank line after backslash continuation')
+                if '\t' in nxt[:len(nxt)-len(nxt.lstrip(' \t'))]:
+                    raise ValueError('tab indentation')
+                indent = len(nxt)-len(nxt.lstrip(' '))
+                if indent < min_indent:
+                    raise ValueError('insufficient indentation')
+                segment = nxt.lstrip(' ')
+                pos = 0
+                continue
+        if not escaped and char in '\r\n':
+            while chars and chars[-1] in ' \t':
+                chars.pop()
+            breaks = 1
+            while True:
+                cur_idx += 1
+                if cur_idx >= len(lines):
+                    raise ValueError('unterminated folded scalar')
+                nxt = lines[cur_idx]
+                if not nxt.strip():
+                    breaks += 1
+                    continue
+                if '\t' in nxt[:len(nxt)-len(nxt.lstrip(' \t'))]:
+                    raise ValueError('tab indentation')
+                indent = len(nxt)-len(nxt.lstrip(' '))
+                if indent < min_indent:
+                    raise ValueError('insufficient indentation')
+                chars.append(' ' if breaks == 1 else '\\n'*(breaks-1))
+                segment = nxt.lstrip(' ')
+                pos = 0
+                break
+            continue
+        if escaped and char == ' ':
+            chars[-1] = ' '
+            pos += 1
+            escaped = False
+            continue
+        chars.append(char)
+        pos += 1
+        if escaped:
+            escaped = False
+        elif char == '\\':
+            escaped = True
+        elif char == '"':
+            tail = segment[pos:].rstrip('\r\n').lstrip(' \t')
+            if tail and not tail.startswith('#'):
+                raise ValueError('unexpected trailing text')
+            value = json.loads(''.join(chars))
+            if not isinstance(value, str):
+                raise ValueError('non-string scalar')
+            return value, cur_idx+1
+
+
+def _parse_block_insert(text, match_start, after_header):
+    tail = text[after_header:]
+    block_lines = []
+    for line in tail.splitlines(keepends=True):
+        if line.strip() and line[0] not in ' \t':
+            break
+        block_lines.append(line)
+    while block_lines and not block_lines[-1].strip():
+        block_lines.pop()
+    if not block_lines:
+        return None
+    end_offset = after_header+sum(len(line) for line in block_lines)
+
+    def _indent_ok(line):
+        lead = line[:len(line)-len(line.lstrip(' \t'))]
+        return '\t' not in lead, len(lead)
+
+    idx = 0
+    while idx < len(block_lines):
+        line = block_lines[idx]
+        if not line.strip():
+            idx += 1
+            continue
+        ok, _ = _indent_ok(line)
+        if not ok:
+            return None
+        if line.lstrip(' ').startswith('#'):
+            idx += 1
+            continue
+        break
+    if idx >= len(block_lines):
+        return None
+
+    first = re.match(r'^( +-[ \t]+)([A-Za-z_][A-Za-z0-9_]*):(.*)$', block_lines[idx], re.DOTALL)
+    if not first:
+        return None
+    key_indent = len(first.group(1))
+    plugin, pending_key, pending_rest = {}, first.group(2), first.group(3)
+
+    try:
+        while True:
+            if pending_key in plugin or pending_key not in ('id', 'name', 'config'):
+                return None
+            if pending_key in ('id', 'name'):
+                val, idx = _parse_block_scalar(block_lines, idx, pending_rest, key_indent+1)
+                if not val:
+                    return None
+                plugin[pending_key] = val
+            else:
+                stripped_rest = pending_rest.rstrip('\r\n').strip()
+                if stripped_rest and not stripped_rest.startswith('#'):
+                    return None
+                idx += 1
+                cfg, cfg_indent = {}, None
+                while idx < len(block_lines):
+                    cline = block_lines[idx]
+                    if not cline.strip():
+                        idx += 1
+                        continue
+                    ok, cindent = _indent_ok(cline)
+                    if not ok:
+                        return None
+                    cbody = cline[cindent:]
+                    if cbody.startswith('#'):
+                        idx += 1
+                        continue
+                    if cindent <= key_indent:
+                        break
+                    if cfg_indent is None:
+                        cfg_indent = cindent
+                    elif cindent != cfg_indent:
+                        return None
+                    cm = re.match(r'^([A-Za-z_][A-Za-z0-9_]*):(.*)$', cbody, re.DOTALL)
+                    if not cm or cm.group(1) != 'configPath' or 'configPath' in cfg:
+                        return None
+                    cval, idx = _parse_block_scalar(block_lines, idx, cm.group(2), cfg_indent+1)
+                    if not cval:
+                        return None
+                    cfg['configPath'] = cval
+                if set(cfg) != {'configPath'}:
+                    return None
+                plugin['config'] = cfg
+
+            while idx < len(block_lines):
+                nline = block_lines[idx]
+                if not nline.strip():
+                    idx += 1
+                    continue
+                ok, nindent = _indent_ok(nline)
+                if not ok:
+                    return None
+                if nline[nindent:].startswith('#'):
+                    idx += 1
+                    continue
+                break
+            if idx >= len(block_lines):
+                break
+            nline = block_lines[idx]
+            _, nindent = _indent_ok(nline)
+            nbody = nline[nindent:]
+            if nindent != key_indent or nbody.startswith('-'):
+                return None
+            km = re.match(r'^([A-Za-z_][A-Za-z0-9_]*):(.*)$', nbody, re.DOTALL)
+            if not km:
+                return None
+            pending_key, pending_rest = km.group(1), km.group(2)
+    except ValueError:
+        return None
+
+    if (set(plugin) != {'id', 'name', 'config'} or plugin['id'] != 'codex-mobile-desktop'
+            or not isinstance(plugin['config'], dict) or set(plugin['config']) != {'configPath'}):
+        return None
+    return {'insert': [plugin]}, match_start, end_offset
+
+
+def insertion(text):
+    """Read only our insertion block, including Harness's YAML reformatting.
+
+    The rest of a user's patch can contain arbitrary YAML, including !!js. It
+    is never parsed or executed. Unknown forms are left untouched for review.
+    """
+    markers = list(re.finditer(r'(?m)^'+re.escape(MARKER)+r'[ \t]*\r?$', text))
+    if markers:
+        if len(markers) != 1:
+            raise ValueError('Harness 接入配置包含重复标记，尚未修改配置')
+        marker = markers[0]
+        prefix = re.match(r'\s*-\s*(?=\{)', text[marker.end():])
+        if not prefix:
+            raise ValueError('Harness 接入配置格式无法识别，尚未修改配置')
+        entry, end = _parse_flow_object(text, marker.end()+prefix.end())
+        return entry, marker.start(), end
+
+    found = []
+    for match in re.finditer(r'(?m)^-[ \t]*(?=\{)', text):
+        try:
+            entry, end = _parse_flow_object(text, match.end())
+        except ValueError:
+            continue
+        if _is_our_plugin_entry(entry):
+            found.append((entry, match.start(), end))
+    for match in re.finditer(r'(?m)^-[ \t]+insert:[ \t]*(?:#[^\r\n]*)?\r?\n', text):
+        parsed = _parse_block_insert(text, match.start(), match.end())
+        if parsed is not None:
+            found.append(parsed)
+    if not found:
+        return None
+    if len(found) > 1:
+        raise ValueError('Harness 接入配置包含重复标记，尚未修改配置')
+    return found[0]
 
 
 def _unique(pairs):

@@ -60,6 +60,95 @@ class DeepSeekInsertionTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     insertion(MARKER+'\n- '+flow+'\n')
 
+    def test_markerless_reformatted_flow_insertion_is_recognized_and_preserves_neighbors(self):
+        path = r'C:\Users\示例\AppData\Roaming\codex-mobile-bridge-desktop\gateway\desktop-sessions\deepseek\connection.json'
+        expected = {'insert': [{'id': 'codex-mobile-desktop',
+                                'name': 'file:///C:/Users/example/gateway/desktop-sessions/deepseek/mobile-host.mjs',
+                                'config': {'configPath': path}}]}
+        for newline in ('\n', '\r\n'):
+            with self.subTest(newline=newline):
+                flow = json.dumps(expected, ensure_ascii=False, indent=2)
+                flow = flow.replace('mobile-host.mjs', 'mobile-\\'+newline+'              host.mjs')
+                prefix = '- id: user-setting'+newline+'  config: !!js "never execute"'+newline
+                suffix = '- insert:'+newline+'    # magpie'+newline+'    - id: magpie-mcp-other'+newline+'      name: "@deepseek-ai/dsh-mcp-client"'+newline
+                text = prefix+'- '+flow+newline+suffix
+                entry, start, end = insertion(text)
+                self.assertEqual(entry, expected)
+                self.assertEqual(text[:start]+text[end:], prefix+suffix)
+
+    def test_markerless_block_yaml_insertion_is_recognized_and_preserves_neighbors(self):
+        cases = [
+            ('double-quoted-wrapped',
+             'file:///C:/Users/example/gateway/desktop-sessions/deepseek/mobile-host.mjs',
+             r'C:\Users\example\Application Support\bridge\connection.json',
+             lambda nl, name, cfg: (
+                 f'  - id: codex-mobile-desktop{nl}'
+                 f'    name: "file:///C:/Users/example/gateway/desktop-sessions/deepseek/mobile-\\{nl}      host.mjs"{nl}'
+                 f'    config:{nl}'
+                 f'      configPath: "C:\\\\Users\\\\example\\\\Application\\{nl}        \\ Support\\\\bridge\\\\connection.json"{nl}')),
+            ('plain-scalar',
+             'file:///tmp/mobile-host.mjs',
+             r'C:\bridge\connection.json',
+             lambda nl, name, cfg: (
+                 f'  - id: codex-mobile-desktop{nl}'
+                 f'    name: {name}{nl}'
+                 f'    config:{nl}'
+                 f'      configPath: {cfg} # trailing comment{nl}')),
+        ]
+        for label, expected_name, expected_cfg, render_block in cases:
+            for newline in ('\n', '\r\n'):
+                with self.subTest(case=label, newline=newline):
+                    expected = {'insert': [{'id': 'codex-mobile-desktop', 'name': expected_name,
+                                            'config': {'configPath': expected_cfg}}]}
+                    prefix = '- id: user-setting'+newline+'  config: !!js "never execute"'+newline
+                    suffix = '# magpie section'+newline+'- id: later'+newline+'  config: true'+newline
+                    text = prefix+'- insert:'+newline+render_block(newline, expected_name, expected_cfg)+newline+suffix
+                    entry, start, end = insertion(text)
+                    self.assertEqual(entry, expected)
+                    self.assertEqual(text[:start]+text[end:], prefix+newline+suffix)
+
+    def test_markerless_ambiguous_or_malformed_entries_fail_closed(self):
+        sample_flow = json.dumps({'insert': [{'id': 'codex-mobile-desktop', 'name': 'file:///tmp/mobile-host.mjs',
+                                              'config': {'configPath': '/tmp/connection.json'}}]})
+        # Extra plugin inside the same `- insert:` block list
+        extra_plugin = ('- insert:\n'
+                        '  - id: codex-mobile-desktop\n'
+                        '    name: file:///tmp/mobile-host.mjs\n'
+                        '    config:\n'
+                        '      configPath: /tmp/connection.json\n'
+                        '  - id: other-plugin\n'
+                        '    name: other\n')
+        # Extra field on plugin
+        extra_field = ('- insert:\n'
+                       '  - id: codex-mobile-desktop\n'
+                       '    name: file:///tmp/mobile-host.mjs\n'
+                       '    extra: nope\n'
+                       '    config:\n'
+                       '      configPath: /tmp/connection.json\n')
+        # Executable / alias / duplicate keys in block YAML
+        js_tag = ('- insert:\n'
+                  '  - id: codex-mobile-desktop\n'
+                  '    name: !!js "evil"\n'
+                  '    config:\n'
+                  '      configPath: /tmp/connection.json\n')
+        alias_val = ('- insert:\n'
+                     '  - id: codex-mobile-desktop\n'
+                     '    name: *anchor\n'
+                     '    config:\n'
+                     '      configPath: /tmp/connection.json\n')
+        dup_key = ('- insert:\n'
+                   '  - id: codex-mobile-desktop\n'
+                   '    name: file:///tmp/mobile-host.mjs\n'
+                   '    name: file:///tmp/other.mjs\n'
+                   '    config:\n'
+                   '      configPath: /tmp/connection.json\n')
+        for bad in (extra_plugin, extra_field, js_tag, alias_val, dup_key):
+            with self.subTest(bad=bad.splitlines()[2].strip()):
+                self.assertIsNone(insertion(bad))
+        # Duplicate markerless insertions must fail closed with duplicate error
+        with self.assertRaisesRegex(ValueError, '重复'):
+            insertion('- '+sample_flow+'\n'+extra_plugin.split('  - id: other-plugin')[0])
+
 
 class DeepSeekMigrationTests(unittest.TestCase):
     def setUp(self):
@@ -716,6 +805,41 @@ class DeepSeekMigrationTests(unittest.TestCase):
                 self.assertEqual(verified_directory(entry, self.home), (self.old.directory, False))
         with patch('bridge.clients.deepseek.setup.hashlib.sha256', side_effect=selective_sha256('0' * 64)):
             self.assertIsNone(verified_directory(entry, self.home))
+
+    def test_stripped_marker_reuses_verified_connector_and_uninstalls_cleanly(self):
+        self.normalize()
+        magpie_tail = '- insert:\n    # magpie\n    - id: magpie-mcp-cloudflare\n      name: "@deepseek-ai/dsh-mcp-client"\n'
+        without_marker = self.profile.read_text().replace(MARKER+'\n', '')+magpie_tail
+        self.profile.write_text(without_marker)
+        paths = [*self.old.directory.iterdir(), self.profile]
+        before = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in paths}
+
+        status = self.old.installation_status()
+        self.assertTrue(status['installed'])
+        self.assertFalse(status['conflict'])
+        discovered = self.new.discover_existing()
+        self.assertTrue(discovered['installed'])
+        self.assertTrue(discovered['reused'])
+        self.assertFalse(discovered['updateRequired'])
+        self.assertTrue(self.new.use_existing(self.old.directory)['reused'])
+        self.assertFalse(self.old.ensure_installed()['changed'])
+        self.assertEqual(before, {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in paths})
+
+        # Tampered mobile-host.mjs must still fail closed even when recognized without marker
+        source = self.old.directory/'mobile-host.mjs'
+        original = source.read_bytes()
+        source.write_text('// tampered without marker')
+        with self.assertRaisesRegex(ValueError, '无法验证'):
+            self.new.ensure_installed()
+        source.write_bytes(original)
+
+        # Uninstalling strips only our markerless block while keeping surrounding user + magpie entries
+        self.old.uninstall()
+        after = self.profile.read_text()
+        self.assertNotIn('codex-mobile-desktop', after)
+        self.assertIn('config: !!js "do not evaluate"', after)
+        self.assertIn('- id: later-user-setting\n  config: true', after)
+        self.assertIn(magpie_tail, after)
 
 
 if __name__ == '__main__':

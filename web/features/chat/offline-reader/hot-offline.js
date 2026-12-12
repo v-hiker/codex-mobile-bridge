@@ -195,6 +195,16 @@
     if(networkAvailable===false||navigator.onLine===false)void enterOffline();
     else if(visit)void reconnect();
   });
+  window.addEventListener('bridge-chat-foreground',event=>{
+    if(event.detail?.foreground===false){clearTimeout(retry);return;}
+    if(event.detail?.foreground===true){
+      if(networkAvailable===false||navigator.onLine===false)void enterOffline();
+      else if(visit)void reconnect();
+    }
+  });
+  window.addEventListener('bridge-channel-changed',()=>{
+    if(!document.hidden&&visit&&networkAvailable!==false&&navigator.onLine!==false)void reconnect();
+  });
   document.addEventListener('bridge-auth-lost',()=>{if(visit)finished();});
   document.addEventListener('bridge-offline-leave',leaveLayout);
   document.addEventListener('bridge-chat-visible',()=>{

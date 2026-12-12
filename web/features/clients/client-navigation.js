@@ -204,9 +204,12 @@ function bindChatListFilterControls(toolbar,options={}){
   legacyFilters.classList.add('list-filters-backing');
   const tt=label=>typeof BridgeI18n!=='undefined'&&BridgeI18n.t?BridgeI18n.t(label):label;
   const svgIcon=(viewBox,paths,extra={})=>{
+    if(typeof ComposerIcons!=='undefined'&&typeof extra==='string'){
+      const icon=ComposerIcons.createLucide(extra);if(icon)return icon;
+    }
     const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
     svg.setAttribute('viewBox',viewBox);svg.setAttribute('fill','none');svg.setAttribute('stroke','currentColor');
-    svg.setAttribute('stroke-width',extra.strokeWidth||'1.85');svg.setAttribute('stroke-linecap','round');svg.setAttribute('stroke-linejoin','round');
+    svg.setAttribute('stroke-width',extra?.strokeWidth||'1.85');svg.setAttribute('stroke-linecap','round');svg.setAttribute('stroke-linejoin','round');
     svg.setAttribute('aria-hidden','true');
     for(const [tag,attrs] of paths){
       const item=document.createElementNS('http://www.w3.org/2000/svg',tag);
@@ -215,6 +218,13 @@ function bindChatListFilterControls(toolbar,options={}){
     }
     return svg;
   };
+  const lucide=(name,strokeWidth='1.85',fallback)=>{
+    if(typeof ComposerIcons!=='undefined'){
+      const icon=ComposerIcons.createLucide(name,{strokeWidth});
+      if(icon)return icon;
+    }
+    return svgIcon('0 0 24 24',fallback,{strokeWidth});
+  };
   const controls=document.createElement('div');controls.className='chat-list-controls';
   const meta=document.createElement('div');meta.className='chat-list-section-meta';
   const sectionTitle=document.createElement('span');sectionTitle.className='chat-list-section-title';
@@ -222,11 +232,11 @@ function bindChatListFilterControls(toolbar,options={}){
   meta.append(sectionTitle,activeChips);
   const actions=document.createElement('div');actions.className='chat-list-section-actions';
   const addButton=document.createElement('button');addButton.type='button';addButton.className='list-add-project-button';
-  addButton.append(svgIcon('0 0 24 24',[['path',{d:'M12 19H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4.2a2 2 0 0 1 1.6.8l1.1 1.4a2 2 0 0 0 1.6.8H19a2 2 0 0 1 2 2v3'}],['path',{d:'M16 19h6'}],['path',{d:'M19 16v6'}]]));
+  addButton.append(lucide('folder-plus','1.85',[['path',{d:'M12 10v6'}],['path',{d:'M9 13h6'}],['path',{d:'M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z'}]]));
   addButton.onclick=()=>{options.onAddProject?.();};
   const filterTrigger=document.createElement('button');filterTrigger.type='button';filterTrigger.className='list-filter-trigger';
   filterTrigger.setAttribute('aria-haspopup','dialog');filterTrigger.setAttribute('aria-expanded','false');
-  filterTrigger.append(svgIcon('0 0 24 24',[['line',{x1:4,y1:6,x2:20,y2:6}],['circle',{cx:15,cy:6,r:1.8,fill:'currentColor'}],['line',{x1:4,y1:12,x2:20,y2:12}],['circle',{cx:9,cy:12,r:1.8,fill:'currentColor'}],['line',{x1:4,y1:18,x2:20,y2:18}],['circle',{cx:15,cy:18,r:1.8,fill:'currentColor'}]]));
+  filterTrigger.append(lucide('sliders-horizontal','1.85',[['line',{x1:'21',x2:'14',y1:'4',y2:'4'}],['line',{x1:'10',x2:'3',y1:'4',y2:'4'}],['line',{x1:'21',x2:'12',y1:'12',y2:'12'}],['line',{x1:'8',x2:'3',y1:'12',y2:'12'}],['line',{x1:'21',x2:'16',y1:'20',y2:'20'}],['line',{x1:'12',x2:'3',y1:'20',y2:'20'}],['line',{x1:'14',x2:'14',y1:'2',y2:'6'}],['line',{x1:'8',x2:'8',y1:'10',y2:'14'}],['line',{x1:'16',x2:'16',y1:'18',y2:'22'}]]));
   actions.append(addButton,filterTrigger);controls.append(meta,actions);toolbar.append(controls);
 
   let popover=null,cleanup=null,expandedSection=null,advancedOpen=false;
@@ -296,7 +306,7 @@ function bindChatListFilterControls(toolbar,options={}){
       item.setAttribute('role','radio');item.setAttribute('aria-checked',String(val===currentVal));
       const label=document.createElement('span');label.textContent=text;
       const check=document.createElement('span');check.className='lfp-check';check.setAttribute('aria-hidden','true');
-      check.append(svgIcon('0 0 24 24',[['path',{d:'m5 12.5 4.2 4.2L19 7.2'}]],{strokeWidth:'2.2'}));
+      check.append(lucide('check','2.2',[['path',{d:'M20 6 9 17l-5-5'}]]));
       item.append(label,check);
       item.onclick=event=>{event.preventDefault();event.stopPropagation();onChoose(val);};
       list.append(item);
@@ -317,7 +327,7 @@ function bindChatListFilterControls(toolbar,options={}){
     groupRow.setAttribute('aria-expanded',String(expandedSection==='group'));
     const groupTitle=document.createElement('span');groupTitle.className='lfp-row-label';groupTitle.textContent=tt('分组方式');
     const groupVal=document.createElement('span');groupVal.className='lfp-row-value';
-    groupVal.append(document.createTextNode(tt(modeSummaryLabel(listMode))),svgIcon('0 0 24 24',[['path',{d:'m9 6 6 6-6 6'}]],{strokeWidth:'2.1'}));
+    groupVal.append(document.createTextNode(tt(modeSummaryLabel(listMode))),lucide('chevron-right','2',[['path',{d:'m9 18 6-6-6-6'}]]));
     groupVal.lastElementChild.classList.add('lfp-chevron');
     groupRow.append(groupTitle,groupVal);
     groupRow.onclick=()=>{expandedSection=expandedSection==='group'?null:'group';renderPopover();position();};
@@ -335,7 +345,7 @@ function bindChatListFilterControls(toolbar,options={}){
     sortRow.setAttribute('aria-expanded',String(expandedSection==='sort'));
     const sortTitle=document.createElement('span');sortTitle.className='lfp-row-label';sortTitle.textContent=tt('排序方式');
     const sortVal=document.createElement('span');sortVal.className='lfp-row-value';
-    sortVal.append(document.createTextNode(tt(sortLabel(sortMode))),svgIcon('0 0 24 24',[['path',{d:'m9 6 6 6-6 6'}]],{strokeWidth:'2.1'}));
+    sortVal.append(document.createTextNode(tt(sortLabel(sortMode))),lucide('chevron-right','2',[['path',{d:'m9 18 6-6-6-6'}]]));
     sortVal.lastElementChild.classList.add('lfp-chevron');
     sortRow.append(sortTitle,sortVal);
     sortRow.onclick=()=>{expandedSection=expandedSection==='sort'?null:'sort';renderPopover();position();};
@@ -363,7 +373,7 @@ function bindChatListFilterControls(toolbar,options={}){
     const advRow=document.createElement('button');advRow.type='button';advRow.className='lfp-row lfp-row-advanced';
     advRow.setAttribute('aria-expanded',String(advancedOpen));
     const advTitle=document.createElement('span');advTitle.className='lfp-row-label';advTitle.textContent=tt('高级');
-    const advChevron=svgIcon('0 0 24 24',[['path',{d:'m6 9 6 6 6-6'}]],{strokeWidth:'2.1'});advChevron.classList.add('lfp-chevron');
+    const advChevron=lucide('chevron-down','2',[['path',{d:'m6 9 6 6 6-6'}]]);advChevron.classList.add('lfp-chevron');
     advRow.append(advTitle,advChevron);
     advRow.onclick=()=>{advancedOpen=!advancedOpen;renderPopover();position();};
     nodes.push(advRow);
@@ -645,7 +655,10 @@ class ClientNavigation {
     for(const event of ['pointerdown','touchstart','wheel','keydown'])this.switcher.addEventListener(event,()=>{cancelAnimationFrame(this.switchFrame);this.restoringSwitch=false;this.switchPosition=this.switcher.scrollLeft;},{passive:true});
     this.switchResize=typeof ResizeObserver==='undefined'?null:new ResizeObserver(()=>this.restoreSwitchPosition());this.switchResize?.observe(this.switcher);
     this.computer=document.getElementById('connected-computer');this.computerName=document.getElementById('computer-name');
-    const more=this.heading.querySelector('.appearance-button')||make('•••',()=>{});more.textContent='•••';more.className='list-more appearance-button plain';more.dataset.i18nAriaLabel='快捷菜单';more.setAttribute('aria-label',BridgeI18n.t('快捷菜单'));more.setAttribute('aria-haspopup','menu');more.setAttribute('aria-expanded','false');more.onclick=()=>this.openMoreMenu(more);this.heading.append(more);
+    const more=this.heading.querySelector('.appearance-button')||make('•••',()=>{});
+    const moreSvg=typeof ComposerIcons!=='undefined'?ComposerIcons.createLucide('ellipsis',{strokeWidth:'2'}):null;
+    if(moreSvg)more.replaceChildren(moreSvg);else more.textContent='•••';
+    more.className='list-more appearance-button plain';more.dataset.i18nAriaLabel='快捷菜单';more.setAttribute('aria-label',BridgeI18n.t('快捷菜单'));more.setAttribute('aria-haspopup','menu');more.setAttribute('aria-expanded','false');more.onclick=()=>this.openMoreMenu(more);this.heading.append(more);
     this.moreButton=more;
     window.BridgeOpenMoreMenu=anchor=>this.openMoreMenu(anchor||this.moreButton);
     this.heading.addEventListener('click',e=>{if(e.target.closest('#new-chat')&&!isCodexClient(this.provider)){e.preventDefault();e.stopImmediatePropagation();if(this.clients.find(row=>row.id===this.provider)?.capabilities?.create===false){notify('请先在原 App 中创建聊天');return;}if(this.provider)this.view.create().catch(error=>notify(error.message));}},true);
@@ -1073,7 +1086,8 @@ class ClientNavigation {
     if(!preview){
       const source=this.swipeRows(),rect=source.getBoundingClientRect(),listRect=(gesture.paintList||gesture.list).getBoundingClientRect();
       const root=document.createElement('div');root.className='client-swipe-preview';root.setAttribute('aria-hidden','true');root.inert=true;
-      Object.assign(root.style,{left:listRect.left+'px',top:rect.top+'px',width:listRect.width+'px',height:Math.max(0,this.navigation.getBoundingClientRect().top-rect.top)+'px'});
+      const bottomEdge=(!this.navigation||this.navigation.hidden)?listRect.bottom:this.navigation.getBoundingClientRect().top;
+      Object.assign(root.style,{left:listRect.left+'px',top:rect.top+'px',width:listRect.width+'px',height:Math.max(0,bottomEdge-rect.top)+'px'});
       const current=document.createElement('div'),incoming=document.createElement('div');current.className=incoming.className='client-swipe-page';
       const currentRows=this.copySwipeRows(source);current.append(currentRows.clone);root.append(current,incoming);
       const title=document.createElement('div');title.className='client-swipe-caption';
@@ -1106,7 +1120,7 @@ class ClientNavigation {
         await Promise.all(preview.animations.map(animation=>animation.finished));
       }
       if(this.swipePreview!==preview)return;
-      if(commit&&this.activeClient()===gesture.provider&&this.clients.some(client=>client.id===next&&client.enabled))this.choose(next).catch(error=>this.notify(error.message));
+      if(commit&&this.activeClient()===gesture.provider&&this.clients.some(client=>client.id===next&&client.enabled)){window.BridgeHaptics?.trigger?.('selection');this.choose(next).catch(error=>this.notify(error.message));}
     }catch(error){if(error.name!=='AbortError')this.notify(error.message);}
     finally{if(this.swipePreview===preview)this.cancelListSwipe();}
   }
@@ -1134,6 +1148,7 @@ class ClientNavigation {
     else if(id!==active||this.view.provider!==(isCodexClient(id)?'codex':id||'codex'))this.choose(id,{activate:false,fromStatus:true}).catch(error=>this.notify(error.message));
     else{if(id&&this.view.previewOnly)this.view.confirmCachedList();this.paint();}
     this.onClientStates?.(this.clients);
+    window.BridgeMobileDispatch?.refresh?.();
   }
   async refresh({silent=false}={}){
     if(this.loading||this.pending.size||this.choosing||document.hidden||document.getElementById('app').hidden)return;
@@ -1305,7 +1320,8 @@ class ClientNavigation {
     this.syncViewClients();
     const provider=this.provider,row=this.clients.find(c=>c.id===this.activeClient()),badgeName=row?.name||(provider?'Codex':BridgeI18n.t('应用'));if(this.badge.dataset.provider!==provider||this.badge.dataset.name!==badgeName){const name=document.createElement('span');name.className='client-badge-name';name.textContent=badgeName;this.badge.replaceChildren();if(provider)this.badge.append(this.icon(provider));this.badge.append(name);this.badge.dataset.provider=provider||'';this.badge.dataset.name=badgeName;}
     if(this.switcher.clientWidth&&!this.restoringSwitch)this.switchPosition=this.switcher.scrollLeft;
-    const target=provider&&!isCodexClient(provider)?this.view.list:this.sidebar,navigationMoved=this.navigation.parentElement!==target;let switchChanged=navigationMoved;if(this.heading.parentElement!==target)target.prepend(this.heading);if(navigationMoved)target.append(this.navigation);
+    const viewVisible=Boolean(provider&&!isCodexClient(provider)&&this.view?.container&&!this.view.container.hidden);
+    const target=viewVisible?this.view.list:this.sidebar,navigationMoved=this.navigation.parentElement!==target;let switchChanged=navigationMoved;if(this.heading.parentElement!==target)target.prepend(this.heading);if(navigationMoved)target.append(this.navigation);
     this.accountsUnavailable=!provider||row?.capabilities?.accounts===false||(isCodexClient(provider)&&BridgeHost.isLegacySharedRelay());
     this.account.classList.toggle('navigation-hidden',this.accountsUnavailable);this.notifications.classList.toggle('navigation-hidden',!provider||row?.capabilities?.notifications===false);this.manage.hidden=!this.preference('clients');
     const compactDesktop=this.usesDesktopCompactSidebar(),showFooter=this.desktopFooterVisible();

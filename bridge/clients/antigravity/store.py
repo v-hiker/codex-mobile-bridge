@@ -32,6 +32,10 @@ _MAX_ANNOTATION_CACHE = 512
 _MAX_TASK_DETAIL_BYTES = 65536
 _TRANSCRIPT_CACHE_TTL = 1.0
 _PROJECTS_CACHE_TTL = 5.0
+_MAX_PROJECT_CONFIG_FILES = 512
+_MAX_PROJECT_CONFIG_BYTES = 262144
+_LOCAL_PROJECT_BACKENDS = frozenset({'', 'BACKEND_TYPE_UNSPECIFIED', 'BACKEND_TYPE_LOCAL'})
+_NON_LOCAL_RESOURCE_KEYS = frozenset({'google3', 'remoteResource', 'remote_resource'})
 _ANNOTATION_CACHE = OrderedDict()
 _ANNOTATION_CACHE_LOCK = threading.Lock()
 _PBTXT_ESCAPE_RE = re.compile(r'\\([0-7]{1,3}|x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|[abfnrtv\\\'"])')
@@ -321,6 +325,7 @@ class AntigravityStore:
         self.scratch_dir = Path(scratch_dir)
         self.home = Path(home).expanduser().resolve() if home else Path.home().resolve()
         self._transcript_cache = OrderedDict()
+        self._reconciled_steps_cache = OrderedDict()
         self._projects_cache = None
         self._cache_lock = threading.Lock()
         self._sid_index = OrderedDict()
@@ -1274,7 +1279,30 @@ class AntigravityStore:
         }
 
     @staticmethod
-    def _load_reconciled_steps(compact_path):
+    def _file_stamp(path):
+        try:
+            if path.is_symlink():
+                return None
+            st = path.stat()
+            if not stat.S_ISREG(st.st_mode):
+                return None
+            return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+        except OSError:
+            return None
+
+    def _load_reconciled_steps(self, compact_path, *, use_cache=True):
+        cache_key = str(compact_path)
+        started = time.monotonic()
+        stamp = self._file_stamp(compact_path) if use_cache else None
+        if use_cache and stamp is not None:
+            with self._cache_lock:
+                cached = self._reconciled_steps_cache.get(cache_key)
+                if cached is not None:
+                    cached_stamp, cached_steps, cached_started = cached
+                    if cached_stamp == stamp and (started - cached_started) < _TRANSCRIPT_CACHE_TTL and not compact_path.is_symlink():
+                        self._reconciled_steps_cache.move_to_end(cache_key)
+                        return [dict(s) for s in cached_steps]
+                    del self._reconciled_steps_cache[cache_key]
         steps = []
         with compact_path.open('r', encoding='utf-8', errors='replace') as stream:
             for idx, line in enumerate(stream):
@@ -1296,6 +1324,12 @@ class AntigravityStore:
                 while steps and steps[-1].get('step_index', 0) >= step_idx:
                     steps.pop()
                 steps.append(obj)
+        if use_cache and stamp is not None and self._file_stamp(compact_path) == stamp:
+            with self._cache_lock:
+                self._reconciled_steps_cache[cache_key] = (stamp, [dict(s) for s in steps], started)
+                self._reconciled_steps_cache.move_to_end(cache_key)
+                while len(self._reconciled_steps_cache) > 4:
+                    self._reconciled_steps_cache.popitem(last=False)
         return steps
 
     def valid_fork_steps(self, surface_root, conversation_id):
@@ -1320,7 +1354,7 @@ class AntigravityStore:
         if directory.is_symlink():
             raise ValueError('原生会话路径无效')
         # This is write authorization, so never read the display-page cache.
-        for step in self._load_reconciled_steps(directory / '.system_generated/logs/transcript.jsonl'):
+        for step in self._load_reconciled_steps(directory / '.system_generated/logs/transcript.jsonl', use_cache=False):
             if step.get('step_index') == step_index and step.get('type') == 'USER_INPUT':
                 return revert_message_id(step)
         raise ValueError('目标不是当前原会话的用户消息')
@@ -1577,6 +1611,134 @@ class AntigravityStore:
             'mediaType': mime,
         }
 
+    def _config_projects_dir_safe(self):
+        gemini_dir = self.home / '.gemini'
+        config_dir = gemini_dir / 'config'
+        projects_dir = config_dir / 'projects'
+        try:
+            for node in (gemini_dir, config_dir, projects_dir):
+                if node.is_symlink():
+                    return None
+            if not projects_dir.is_dir():
+                return None
+        except OSError:
+            return None
+        return projects_dir
+
+    @staticmethod
+    def _parse_single_folder_project(obj):
+        if not isinstance(obj, dict):
+            return None
+        pid = str(obj.get('id') or '').strip()
+        if not re.fullmatch(r'[0-9a-fA-F-]{36}', pid):
+            return None
+        if (obj.get('archived') is True or bool(obj.get('sidecar'))
+                or obj.get('isWorkspaceOnly') is True or obj.get('is_workspace_only') is True):
+            return None
+        backend_type = str(obj.get('backendType') or obj.get('backend_type') or '').strip()
+        if backend_type not in _LOCAL_PROJECT_BACKENDS:
+            return None
+        proj_res = obj.get('projectResources') or obj.get('project_resources')
+        if not isinstance(proj_res, dict):
+            return None
+        resources = proj_res.get('resources')
+        if not isinstance(resources, list) or len(resources) != 1 or not isinstance(resources[0], dict):
+            return None
+        res = resources[0]
+        if any(res.get(key) is not None for key in _NON_LOCAL_RESOURCE_KEYS):
+            return None
+        direct_uri = res.get('folderUri') if 'folderUri' in res else res.get('folder_uri')
+        git_folder = res.get('gitFolder') if 'gitFolder' in res else res.get('git_folder')
+        if direct_uri is not None and git_folder is not None:
+            return None
+        uri = None
+        if isinstance(direct_uri, str):
+            uri = direct_uri.strip()
+        elif isinstance(git_folder, dict):
+            nested = git_folder.get('folderUri') if 'folderUri' in git_folder else git_folder.get('folder_uri')
+            if isinstance(nested, str):
+                uri = nested.strip()
+        if not uri or not uri.startswith('file://'):
+            return None
+        decoded = local_file_path(uri)
+        if not decoded:
+            return None
+        cwd_path = Path(decoded)
+        if not cwd_path.is_absolute():
+            return None
+        try:
+            resolved = cwd_path.resolve()
+        except (OSError, RuntimeError, ValueError):
+            return None
+        return {
+            'id': pid,
+            'name': str(obj.get('name') or '').strip(),
+            'cwd': str(cwd_path),
+            'resolved': resolved,
+            'norm': os.path.normcase(str(resolved)),
+        }
+
+    def read_config_projects(self):
+        """Read validated single-local-folder Antigravity projects from ~/.gemini/config/projects/*.json."""
+        projects_dir = self._config_projects_dir_safe()
+        if projects_dir is None:
+            return []
+        try:
+            entries = sorted(projects_dir.iterdir(), key=lambda p: p.name)
+        except OSError:
+            return []
+        projects = []
+        json_count = 0
+        for entry in entries:
+            if entry.suffix != '.json':
+                continue
+            json_count += 1
+            if json_count > _MAX_PROJECT_CONFIG_FILES:
+                break
+            try:
+                if entry.is_symlink():
+                    continue
+                st = entry.stat()
+                if not stat.S_ISREG(st.st_mode) or st.st_size > _MAX_PROJECT_CONFIG_BYTES:
+                    continue
+                obj = json.loads(entry.read_text(encoding='utf-8', errors='replace'))
+            except (OSError, ValueError, RecursionError):
+                continue
+            parsed = self._parse_single_folder_project(obj)
+            if parsed is not None:
+                parsed['updatedAt'] = float(st.st_mtime)
+                projects.append(parsed)
+        return projects
+
+    def resolve_native_project_id(self, surface, cwd):
+        """Resolve an existing Antigravity native project UUID matching (surface, cwd)."""
+        if surface != 'app' or not isinstance(cwd, str) or not cwd.strip():
+            return None
+        try:
+            target_norm = os.path.normcase(str(Path(cwd).resolve()))
+        except (OSError, RuntimeError, ValueError):
+            return None
+        matches = [p for p in self.read_config_projects() if p['norm'] == target_norm]
+        if len(matches) == 1:
+            return matches[0]['id']
+        if len(matches) > 1:
+            candidate_ids = [m['id'] for m in matches]
+            db_path = self.surface_root('app') / 'conversation_summaries.db'
+            placeholders = ','.join('?' for _ in candidate_ids)
+            def read_recent_pid(conn):
+                cols = {row[1] for row in conn.execute('PRAGMA table_info(conversation_summaries)')}
+                if 'project_id' not in cols:
+                    return None
+                rows = conn.execute(
+                    f'SELECT project_id FROM conversation_summaries '
+                    f'WHERE nesting_depth = 0 AND (parent_conversation_id IS NULL OR parent_conversation_id = "") '
+                    f'AND project_id IN ({placeholders}) ORDER BY last_modified_time DESC LIMIT 1',
+                    tuple(candidate_ids),
+                ).fetchall()
+                return str(rows[0][0]).strip() if rows and rows[0][0] else None
+            return self._read_db(db_path, read_recent_pid, None)
+        return None
+
     def _projects_db_stamp(self):
         stamps = []
         for key, rel in SURFACE_DIRS:
@@ -1589,10 +1751,41 @@ class AntigravityStore:
                 except OSError:
                     sigs.append(None)
             stamps.append((key, str(root), tuple(sigs)))
-        return (str(self.home), tuple(stamps))
+        config_stamp = None
+        projects_dir = self._config_projects_dir_safe()
+        if projects_dir is not None:
+            try:
+                dir_stat = projects_dir.stat()
+                file_sigs = []
+                json_count = 0
+                for entry in sorted(projects_dir.iterdir(), key=lambda p: p.name):
+                    if entry.suffix != '.json':
+                        continue
+                    json_count += 1
+                    if json_count > _MAX_PROJECT_CONFIG_FILES:
+                        break
+                    try:
+                        if entry.is_symlink():
+                            continue
+                        st = entry.stat()
+                        if stat.S_ISREG(st.st_mode):
+                            file_sigs.append((entry.name, st.st_mtime_ns, st.st_size))
+                    except OSError:
+                        continue
+                config_stamp = (dir_stat.st_mtime_ns, tuple(file_sigs))
+            except OSError:
+                config_stamp = None
+        return (str(self.home), tuple(stamps), config_stamp)
 
-    def discover_projects(self):
-        """Aggregate distinct local workspace directories from recent conversations."""
+    @staticmethod
+    def _norm_project_key(surface, path_obj, fallback_cwd):
+        try:
+            return (surface, os.path.normcase(str(path_obj.resolve())))
+        except (OSError, RuntimeError, ValueError):
+            return (surface, os.path.normcase(str(fallback_cwd)))
+
+    def discover_projects(self, *, sessions=None):
+        """Aggregate distinct local workspace directories from recent conversations and native project configs."""
         started = time.monotonic()
         stamp = self._projects_db_stamp()
         with self._cache_lock:
@@ -1601,15 +1794,19 @@ class AntigravityStore:
                 return [dict(item) for item in cached[1]]
         projects = []
         seen = set()
-        for session in self.list_sessions():
+        session_rows = self.list_sessions() if sessions is None else sessions
+        for session in session_rows:
             cwd = session.get('cwd') or ''
             surface = session.get('surfaceDirKey') or 'app'
-            if not cwd or (surface, cwd) in seen:
+            if not cwd:
                 continue
             path = Path(cwd)
+            norm_key = self._norm_project_key(surface, path, cwd)
+            if norm_key in seen:
+                continue
             if not path.is_dir():
                 continue
-            seen.add((surface, cwd))
+            seen.add(norm_key)
             projects.append({
                 'key': f'{surface}:{cwd}',
                 'name': path.name or cwd,
@@ -1617,6 +1814,23 @@ class AntigravityStore:
                 'host': 'local',
                 'surface': surface,
             })
+        if any(s['key'] == 'app' for s in self.surfaces()):
+            for cfg in self.read_config_projects():
+                norm_key = ('app', cfg['norm'])
+                if norm_key in seen:
+                    continue
+                path = Path(cfg['cwd'])
+                if not path.is_dir():
+                    continue
+                seen.add(norm_key)
+                projects.append({
+                    'key': f"app:{cfg['cwd']}",
+                    'name': cfg['name'] or path.name or cfg['cwd'],
+                    'cwd': cfg['cwd'],
+                    'host': 'local',
+                    'surface': 'app',
+                    'updatedAt': cfg.get('updatedAt', 0.0),
+                })
         if stamp == self._projects_db_stamp():
             with self._cache_lock:
                 self._projects_cache = (stamp, [dict(item) for item in projects], started)

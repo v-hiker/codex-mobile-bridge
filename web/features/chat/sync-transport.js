@@ -53,7 +53,7 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
     return page?.discarded?null:page;
   }
   const fetchPage=async known=>{
-    let scan='',restarted=false;
+    let scan='',resets=0;
     while(!signal?.aborted&&active()&&(!target.authorized||target.authorized())){
       const query=new URLSearchParams({mode,...queryParams});
       for(const [key,value] of known||[])query.append(key,value);
@@ -61,7 +61,17 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
       const value=await target.request(target.url+(target.url.includes('?')?'&':'?')+query,undefined,signal,target.authorized);
       if(signal?.aborted)return null;
       if(!value?.pending)return value;
-      if(value.scanReset&&!restarted){scan='';restarted=true;continue;}
+      if(value.scanReset&&resets<3){
+        resets++;scan='';
+        await new Promise(resolve=>{
+          if(!signal)return setTimeout(resolve,120);
+          let timer=null;
+          const done=()=>{signal.removeEventListener?.('abort',done);if(timer)clearTimeout(timer);resolve();};
+          signal.addEventListener?.('abort',done,{once:true});
+          timer=setTimeout(done,120);
+        });
+        continue;
+      }
       if(!value.scan||value.scan===scan)throw Error(BridgeI18n.t('读取失败，点击重试'));
       scan=value.scan;
     }

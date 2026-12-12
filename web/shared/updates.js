@@ -4,10 +4,10 @@
 window.BridgeUpdates=(()=>{
   const listeners=new Set(),path='/api/updates';
   const legacyTopics=['clients','notifications','activity','list','session','queue','agents','terminal'];
-  let context,connection,timer,desired='',failures=0,hidden=false,preferStream=false,unsupported=false;
+  let context,connection,timer,backoff=false,desired='',failures=0,hidden=false,preferStream=false,unsupported=false;
   const visible=()=>context&&!hidden&&!document.hidden&&window.BridgeChatForeground!==false&&navigator.onLine!==false&&!window.OfflineChatReader?.enabled;
   function stop(){
-    clearTimeout(timer);timer=null;
+    clearTimeout(timer);timer=null;backoff=false;
     for(const listener of listeners){clearTimeout(listener.retry);listener.retry=null;}
     const previous=connection;connection=null;
     clearTimeout(previous?.pollTimer);
@@ -46,10 +46,10 @@ window.BridgeUpdates=(()=>{
     const keys=visible()?[...new Set([...listeners].filter(item=>item.active()).map(item=>item.key))].sort():[];
     const key=keys.join('\n');
     if(key===desired&&(timer||connection?.key===key))return;
-    clearTimeout(timer);timer=null;desired=key;
+    clearTimeout(timer);timer=null;backoff=false;desired=key;
     if(!keys.length){stop();preferStream=false;return;}
     // Hold the active stream until layout and provider changes settle.
-    timer=setTimeout(()=>{stop();void open(key,keys);},80);
+    timer=setTimeout(()=>{timer=null;stop();void open(key,keys);},80);
   }
   async function open(key,allKeys){
     const current=context,stream=connection={key,abort:new AbortController()};
@@ -244,19 +244,33 @@ window.BridgeUpdates=(()=>{
         if(context===current&&visible())void open(key,allKeys);
       }else if(connection===stream&&!terminal){
         connection=null;
-        if(visible()&&!timer)timer=setTimeout(()=>{timer=null;sync();},Math.min(30000,1000*2**Math.min(failures++,5))+Math.random()*500);
+        if(visible()&&!timer){backoff=true;timer=setTimeout(()=>{timer=null;backoff=false;sync();},Math.min(30000,1000*2**Math.min(failures++,5))+Math.random()*500);}
       }
     }
   }
-  for(const name of ['online','offline','bridge-chat-foreground','pagehide','pageshow']){
-    window.addEventListener(name,event=>{
-      if(event.type==='pagehide')hidden=true;
-      if(event.type==='pageshow')hidden=false;
-      sync();
-    });
+  function wake(){
+    hidden=false;failures=0;
+    if(backoff&&!connection){clearTimeout(timer);timer=null;backoff=false;}
+    sync();
   }
-  document.addEventListener('bridge-hot-offline',sync);
-  document.addEventListener('visibilitychange',sync);
+  window.addEventListener('online',()=>{preferStream=false;wake();});
+  window.addEventListener('offline',sync);
+  window.addEventListener('pagehide',()=>{hidden=true;sync();});
+  window.addEventListener('pageshow',wake);
+  window.addEventListener('focus',()=>{if(!document.hidden)wake();});
+  window.addEventListener('bridge-chat-foreground',event=>{
+    if(event?.detail?.foreground===false||window.BridgeChatForeground===false)sync();
+    else wake();
+  });
+  window.addEventListener('bridge-channel-changed',()=>{failures=0;preferStream=false;desired='';stop();sync();});
+  document.addEventListener('bridge-hot-offline',()=>{
+    if(!document.hidden&&!window.OfflineChatReader?.enabled)wake();
+    else sync();
+  });
+  document.addEventListener('visibilitychange',()=>{
+    if(!document.hidden)wake();
+    else sync();
+  });
   return {listen,sync,bind(csrf,rejected,topics){stop();context={csrf,rejected,topics:new Set(Array.isArray(topics)?topics:legacyTopics),rejectedSpecs:new Set()};failures=0;preferStream=false;unsupported=false;for(const listener of listeners){listener.dirty=false;listener.failures=0;}sync();},
     suspend(){context=null;for(const item of listeners)item.dirty=false;stop();}};
 })();

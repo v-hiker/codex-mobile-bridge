@@ -203,8 +203,7 @@ where
                 .map_err(|e| format!("failed to create dir {}: {e}", parent.display()))?;
         }
 
-        let mut out = File::create(&dst_path)
-            .map_err(|e| format!("failed to write {}: {e}", dst_path.display()))?;
+        let mut out = create_install_file(&dst_path)?;
         let mut remaining = file_size;
         while remaining > 0 {
             let want = remaining.min(copy_buf.len() as u64) as usize;
@@ -239,7 +238,112 @@ where
         ));
     }
 
+    cleanup_stale_files(target_dir);
     Ok(installed_paths)
+}
+
+fn clear_readonly_if_needed(path: &Path) {
+    if let Ok(meta) = fs::metadata(path) {
+        let mut perms = meta.permissions();
+        if perms.readonly() {
+            perms.set_readonly(false);
+            let _ = fs::set_permissions(path, perms);
+        }
+    }
+}
+
+fn is_locked_file_error(err: &std::io::Error) -> bool {
+    matches!(err.raw_os_error(), Some(5 | 32 | 33))
+        || err.kind() == std::io::ErrorKind::PermissionDenied
+}
+
+#[cfg(windows)]
+fn schedule_delete_on_reboot(path: &Path) {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_DELAY_UNTIL_REBOOT};
+    use windows_core::PCWSTR;
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        let _ = MoveFileExW(
+            PCWSTR(wide.as_ptr()),
+            PCWSTR::null(),
+            MOVEFILE_DELAY_UNTIL_REBOOT,
+        );
+    }
+}
+
+#[cfg(not(windows))]
+fn schedule_delete_on_reboot(_path: &Path) {}
+
+fn displace_locked_file(dst_path: &Path) -> std::io::Result<()> {
+    let parent = dst_path.parent().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::Other, "missing parent directory")
+    })?;
+    let name = dst_path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "file".to_string());
+    let pid = std::process::id();
+    for seq in 0..64u32 {
+        let candidate = parent.join(format!("{name}.stale.{pid}.{seq}"));
+        if candidate.exists() {
+            continue;
+        }
+        clear_readonly_if_needed(dst_path);
+        fs::rename(dst_path, &candidate)?;
+        schedule_delete_on_reboot(&candidate);
+        return Ok(());
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "exhausted stale rename slots",
+    ))
+}
+
+fn create_install_file(dst_path: &Path) -> Result<File, String> {
+    let mut last_err = match File::create(dst_path) {
+        Ok(f) => return Ok(f),
+        Err(e) => e,
+    };
+    if !is_locked_file_error(&last_err) || !dst_path.exists() {
+        return Err(format!("failed to write {}: {last_err}", dst_path.display()));
+    }
+    clear_readonly_if_needed(dst_path);
+    for attempt in 0..4 {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        match File::create(dst_path) {
+            Ok(f) => return Ok(f),
+            Err(e) if is_locked_file_error(&e) => last_err = e,
+            Err(e) => return Err(format!("failed to write {}: {e}", dst_path.display())),
+        }
+    }
+    if displace_locked_file(dst_path).is_ok() {
+        return File::create(dst_path)
+            .map_err(|e| format!("failed to write {}: {e}", dst_path.display()));
+    }
+    Err(format!("failed to write {}: {last_err}", dst_path.display()))
+}
+
+pub fn cleanup_stale_files(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            cleanup_stale_files(&path);
+        } else if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+            if name.contains(".stale.") {
+                let _ = fs::remove_file(&path);
+            }
+        }
+    }
 }
 
 pub fn write_uninstaller_stub(
@@ -380,5 +484,64 @@ mod tests {
             assert!(validate_rel_path(bad).is_err(), "expected rejection for {bad:?}");
         }
         assert!(validate_rel_path("resources/gateway/app.exe").is_ok());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn replaces_locked_dll_by_displacing_to_stale_file() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let tmp = std::env::temp_dir().join(format!("cmb-payload-locked-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let install_dir = tmp.join("app");
+        let runtime_dir = install_dir.join("resources").join("gateway").join("_internal");
+        fs::create_dir_all(&runtime_dir).unwrap();
+
+        let target_dll = runtime_dir.join("VCRUNTIME140.dll");
+        fs::write(&target_dll, b"old-dll-bytes").unwrap();
+
+        // Hold an open handle matching a loaded DLL: read + delete sharing, no write sharing.
+        let mut lock_handle = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0x0000_0001 | 0x0000_0004)
+            .open(&target_dll)
+            .unwrap();
+
+        let installer = tmp.join("Setup.exe");
+        build_fake_installer(
+            b"MZ-STUB",
+            &[("resources/gateway/_internal/VCRUNTIME140.dll", b"new-dll-bytes")],
+            &installer,
+        );
+        let footer = read_footer(&installer).unwrap().unwrap();
+        let installed = extract_payload(&installer, &footer, &install_dir, |_, _, _| {}).unwrap();
+        assert_eq!(installed, vec!["resources/gateway/_internal/VCRUNTIME140.dll"]);
+        assert_eq!(fs::read(&target_dll).unwrap(), b"new-dll-bytes");
+
+        // The open handle still reads the displaced old DLL while the path on disk has the new file.
+        use std::io::{Read as _, Seek as _, SeekFrom};
+        let mut old_buf = Vec::new();
+        lock_handle.seek(SeekFrom::Start(0)).unwrap();
+        lock_handle.read_to_end(&mut old_buf).unwrap();
+        assert_eq!(old_buf, b"old-dll-bytes");
+
+        drop(lock_handle);
+        assert!(displace_locked_file(&target_dll).is_ok());
+        let stale_entries: Vec<_> = fs::read_dir(&runtime_dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains("VCRUNTIME140.dll.stale."))
+            .collect();
+        assert_eq!(stale_entries.len(), 1);
+
+        cleanup_stale_files(&install_dir);
+        assert!(
+            !fs::read_dir(&runtime_dir)
+                .unwrap()
+                .flatten()
+                .any(|e| e.file_name().to_string_lossy().contains(".stale."))
+        );
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

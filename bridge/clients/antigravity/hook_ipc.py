@@ -9,6 +9,7 @@ import threading
 import time
 import uuid
 
+from bridge.features.auth.auth import replace_session_file
 from .model import format_tool_call
 
 HEARTBEAT_TTL = 300.0
@@ -111,13 +112,8 @@ class HookIPCServer:
         return dict(default)
 
     def _save_json(self, path, data):
-        tmp = path.with_suffix('.tmp')
-        try:
-            tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
-            os.chmod(tmp, 0o600)
-            tmp.replace(path)
-        except OSError:
-            raise
+        encoded = json.dumps(data, ensure_ascii=False, indent=2).encode('utf-8')
+        replace_session_file(path, encoded)
 
     def _start_server(self):
         use_unix = hasattr(socket, 'AF_UNIX') and os.name != 'nt' and len(os.fsencode(self.sock_path)) < 100

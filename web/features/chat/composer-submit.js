@@ -279,6 +279,7 @@ class ComposerSubmitControl {
     if (this.action().stopDisabled) {
       return;
     }
+    window.BridgeHaptics?.trigger?.('medium');
     this.close();
     this.stop.click();
   }

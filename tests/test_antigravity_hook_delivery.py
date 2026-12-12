@@ -57,3 +57,36 @@ class HookDeliveryTests(unittest.TestCase):
         self.assertEqual([x['id'] for x in self.server.get_queued_items('chat')], [queued['id']])
         self.assertEqual(json.loads(self.server.queues_file.read_text())['chat'][0]['id'], queued['id'])
         self.assertEqual(self.server.dispatch_hook_event('post_invocation', {}), {})
+
+    def test_state_and_plugin_json_writers_use_replace_session_file(self):
+        from bridge.clients.antigravity import adapter as agy_adapter
+        from bridge.clients.antigravity import hook_ipc as agy_hook_ipc
+        from bridge.clients.antigravity import setup as agy_setup
+
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1] / '.tmp') as tmp:
+            root = Path(tmp)
+            target_hook = root / 'state' / 'hook-endpoint.json'
+            target_hook.parent.mkdir(parents=True, exist_ok=True)
+            with mock.patch('bridge.clients.antigravity.hook_ipc.replace_session_file', wraps=agy_hook_ipc.replace_session_file) as hook_spy:
+                self.server._save_json(target_hook, {'port': 8787, 'token': 'abc'})
+            self.assertEqual(hook_spy.call_count, 1)
+            self.assertEqual(json.loads(target_hook.read_text(encoding='utf-8')), {'port': 8787, 'token': 'abc'})
+
+            home_dir = root / 'home'
+            state_dir = root / 'state'
+            with mock.patch('bridge.clients.antigravity.setup.replace_session_file', wraps=agy_setup.replace_session_file) as setup_spy:
+                res = agy_setup.ensure_plugin(state_dir, home=home_dir)
+            self.assertTrue(res['installed'])
+            self.assertEqual(setup_spy.call_count, 2)
+            self.assertTrue((home_dir / '.gemini' / 'config' / 'plugins' / 'codex-mobile-bridge' / 'hooks.json').is_file())
+
+            adapter_dir = root / 'adapter'
+            adapter = agy_adapter.Antigravity(adapter_dir, home=home_dir)
+            self.addCleanup(adapter.close)
+            with mock.patch('bridge.clients.antigravity.adapter.replace_session_file', wraps=agy_adapter.replace_session_file) as adapter_spy:
+                adapter._update_session_settings('antigravity:app:abc', model='gemini-test')
+            self.assertEqual(adapter_spy.call_count, 1)
+            self.assertEqual(
+                json.loads((adapter_dir / 'session-settings.json').read_text(encoding='utf-8'))['antigravity:app:abc']['model'],
+                'gemini-test',
+            )

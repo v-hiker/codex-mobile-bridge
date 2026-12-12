@@ -307,17 +307,26 @@ def watch_file(path):
 
 def wait_for_watch(read, wait_ms, source=None):
     """Recheck a compact source marker before computing another projection."""
-    probe, wait, interval = source or (lambda: None, lambda old, delay: time.sleep(delay), 2)
-    before = probe() if wait_ms else None
-    deadline = time.monotonic() + wait_ms / 1000
-    value = read()
-    while value.get('notModified') and (remaining := deadline - time.monotonic()) > 0:
-        wait(before, min(remaining, interval))
-        after = probe()
-        if after is None or after != before:
-            value = read()
-        before = after
-    return {**value, 'waitSupported': True}
+    if source is None:
+        probe, wait, interval, cleanup = (lambda: None, lambda old, delay: time.sleep(delay), 2, None)
+    elif len(source) == 4:
+        probe, wait, interval, cleanup = source
+    else:
+        probe, wait, interval, cleanup = (*source, None)
+    try:
+        before = probe() if wait_ms else None
+        deadline = time.monotonic() + wait_ms / 1000
+        value = read()
+        while value.get('notModified') and (remaining := deadline - time.monotonic()) > 0:
+            wait(before, min(remaining, interval))
+            after = probe()
+            if after is None or after != before:
+                value = read()
+            before = after
+        return {**value, 'waitSupported': True}
+    finally:
+        if cleanup is not None:
+            cleanup()
 
 
 def watch(timeline, *, ifVersion=None):

@@ -15,7 +15,8 @@
     '.bridge-mobile aside { padding-top: 0; }',
     '.bridge-mobile .list-heading { min-height: 56px; padding-right: 48px; }',
     '.bridge-mobile .list-heading button { height: 48px; display: inline-flex; align-items: center; justify-content: center; margin: 0; }',
-    '.bridge-mobile .chat-head { min-height: 56px; padding: 4px 64px 4px 8px; gap: 6px; }',
+    '.bridge-mobile .chat-head { min-height: 56px; padding: 4px 56px 4px 8px; gap: 6px; }',
+    '.bridge-mobile .chat-head .mobile-wb-trigger { height: 36px; min-height: 36px; padding: 0 10px; margin-right: 2px; border-radius: 999px; }',
     '.bridge-mobile .chat-head .appearance-button, .bridge-mobile .list-actions .appearance-button, .bridge-mobile .list-more { display: none !important; }',
     '.bridge-mobile #back { width: 40px; height: 48px; padding: 8px; margin-left: 0; flex: none; }',
     '.bridge-mobile .sidebar-foot:not(.client-functions) { order: 99; flex: none; min-height: 44px; padding: 2px 16px max(4px, env(safe-area-inset-bottom)); background: var(--page); }',
@@ -519,4 +520,29 @@
   preference('composer-preferences','bridge-composer-preferences','bridge-composer-preferences-change','bridge-composer-preferences-restored',window);
   preference('list-preferences','bridge-list-preferences','bridge-list-preferences-change','bridge-list-preferences-restored',window);
   document.dispatchEvent(new Event('bridge-mobile-storage'));
+})();
+
+(function mountNativeHaptics() {
+  if (typeof window === 'undefined' || window.BridgeHaptics) return;
+  const ALLOWED_STYLES = new Set(['light', 'medium', 'selection', 'success', 'warning', 'error']);
+  let lastTriggerAt = 0;
+  function trigger(style = 'light') {
+    const normalized = ALLOWED_STYLES.has(style) ? style : 'light';
+    try {
+      if (window !== window.top) return false;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return false;
+      const now = Date.now();
+      if (now - lastTriggerAt < 40) return false;
+      lastTriggerAt = now;
+      if (typeof window.prompt !== 'function') return false;
+      return window.prompt('codexbridge-haptic:__BRIDGE_CLIPBOARD_TOKEN__', normalized) === 'ok';
+    } catch {
+      return false;
+    }
+  }
+  const api = Object.freeze({ trigger });
+  try { window.BridgeHaptics = api; } catch {}
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = { BridgeHaptics: api };
+  }
 })();

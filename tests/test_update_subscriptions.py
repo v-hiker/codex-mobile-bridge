@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from bridge.features.network.updates import UpdateBroker
+from bridge.features.sessions import sync as history_sync
 import test_bridge as support
 import test_terminal_websocket as wire
 
@@ -191,3 +192,91 @@ class BrokerTests(unittest.TestCase):
         broker.release(a, one)
         broker.release(b, two)
         self.assertFalse(broker.sources)
+
+    def test_source_cleanup_runs_on_release_close_and_factory_exception(self):
+        broker = UpdateBroker(sources=4)
+        self.addCleanup(broker.close)
+        cleaned = []
+        listener = threading.Event()
+        calls = 0
+
+        def failing_factory(_):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                def broken():
+                    raise RuntimeError('transient probe failure')
+
+                return broken, None, 30, lambda: cleaned.append('broken')
+            return (lambda: 1), None, .01, lambda: cleaned.append('recovered')
+
+        first = broker.acquire([{'kind': 'session', 'id': 's1'}], failing_factory, listener, owner='u')
+        deadline = time.monotonic() + 3
+        while 'broken' not in cleaned and time.monotonic() < deadline:
+            time.sleep(.01)
+        self.assertIn('broken', cleaned)
+        broker.release(first, listener)
+
+        second = broker.acquire([{'kind': 'session', 'id': 's2'}], lambda _: (lambda: 1, None, .01, lambda: cleaned.append('released')), listener, owner='u')
+        broker.release(second, listener)
+        deadline = time.monotonic() + 3
+        while 'released' not in cleaned and time.monotonic() < deadline:
+            time.sleep(.01)
+        self.assertIn('released', cleaned)
+
+        third = broker.acquire([{'kind': 'session', 'id': 's3'}], lambda _: (lambda: 1, None, 30, lambda: cleaned.append('closed')), listener, owner='u')
+        broker.close()
+        deadline = time.monotonic() + 3
+        while 'closed' not in cleaned and time.monotonic() < deadline:
+            time.sleep(.01)
+        self.assertIn('closed', cleaned)
+        self.assertTrue(third)
+
+    def test_wait_for_watch_runs_optional_cleanup_on_return_and_error(self):
+        events = []
+        result = history_sync.wait_for_watch(
+            lambda: {'notModified': False}, 100,
+            (lambda: 1, lambda _prev, _delay: None, .01, lambda: events.append('done')))
+        self.assertEqual(result, {'notModified': False, 'waitSupported': True})
+        self.assertEqual(events, ['done'])
+
+        with self.assertRaises(RuntimeError):
+            history_sync.wait_for_watch(
+                Mock(side_effect=RuntimeError('boom')), 100,
+                (lambda: 1, lambda _prev, _delay: None, .01, lambda: events.append('err')))
+        self.assertEqual(events, ['done', 'err'])
+
+    def test_session_subscription_holds_viewer_lease_and_prevents_idle_eviction(self):
+        from bridge.api.update_sources import source_for
+        integration = support.IntegrationTests()
+        integration.setUp()
+        self.addCleanup(integration.tearDown)
+        self.addCleanup(integration.doCleanups)
+        server = support.GatewayServer(('127.0.0.1', 0), integration.bridge,
+                                       {'auth': {'mode': 'none'}, 'origins': []}, support.ROOT / 'web')
+        self.addCleanup(server.server_close)
+        integration.bridge.ipc.follow = Mock()
+        session = integration.bridge.session(support.THREAD, attach=False)
+        session.connected = True
+        session.watched = False
+        session.touched = time.monotonic() - 600
+        self.assertEqual(session.viewers, 0)
+
+        spec = {'kind': 'session', 'provider': 'codex', 'entry': '', 'host': 'local', 'id': support.THREAD}
+        listener = threading.Event()
+        acquired = server.updates.acquire([spec], lambda item: source_for(server, item, 'owner'), listener, owner='owner')
+        self.assertGreaterEqual(session.viewers, 1)
+        integration.bridge._maintain_session(session)
+        self.assertIn(support.THREAD, integration.bridge.live)
+        integration.bridge.ipc.follow.assert_not_called()
+
+        server.updates.release(acquired, listener)
+        deadline = time.monotonic() + 3
+        while session.viewers != 0 and time.monotonic() < deadline:
+            time.sleep(.01)
+        self.assertEqual(session.viewers, 0)
+        session.touched = time.monotonic() - 600
+        integration.bridge._maintain_session(session)
+        self.assertNotIn(support.THREAD, integration.bridge.live)
+        integration.bridge.ipc.follow.assert_called_once()
+        server.updates.close()

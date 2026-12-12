@@ -137,12 +137,16 @@ def source_for(server, spec, owner):
             source = manager.sync_watch_source(provider, identifier)
         if source is None:
             return lambda: manager.history_sync(provider, identifier, 'watch', {}).get('version'), None, 3
-        probe, wait, interval = source
+        if len(source) == 4:
+            probe, wait, interval, cleanup = source
+        else:
+            probe, wait, interval = source
+            cleanup = None
 
         def revision():
             enabled()
             return probe()
-        return revision, wait, interval
+        return (revision, wait, interval, cleanup) if cleanup is not None else (revision, wait, interval)
 
     if kind == 'queue':
         def queue():

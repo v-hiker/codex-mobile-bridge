@@ -1,6 +1,7 @@
 """Focused WSL native CLI controls without a distro, model call, or daemon start."""
 import copy
 import hashlib
+import time
 import unittest
 import uuid
 from unittest.mock import patch
@@ -196,3 +197,16 @@ class WslControlsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.entry.permissions(self.identifier, 'ask')
         self.assertFalse(any(m in ('thread/resume', 'thread/settings/update') for m, _ in self.entry.server.calls))
+
+    def test_wsl_sync_watch_source_holds_and_releases_viewer_lease(self):
+        self.entry.store.history_revision = lambda _sid: 1
+        session = self.entry.session(self.identifier, attach=False)
+        self.assertEqual(session.viewers, 0)
+        probe, _wait, _interval, cleanup = self.entry.sync_watch_source(self.identifier)
+        self.assertEqual(session.viewers, 1)
+        session.touched = time.monotonic() - 100
+        probe()
+        self.assertGreater(session.touched, time.monotonic() - 5)
+        cleanup()
+        cleanup()
+        self.assertEqual(session.viewers, 0)

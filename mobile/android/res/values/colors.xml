@@ -1,11 +1,11 @@
 <resources>
- <color name="settings_page">#F9F9FB</color>
- <color name="settings_surface">#FCFCFD</color>
- <color name="settings_pressed">#F0F0F3</color>
- <color name="settings_line">#D9D9E0</color>
- <color name="settings_muted">#60646C</color>
- <color name="settings_text">#1C2024</color>
- <color name="settings_accent">#0090FF</color>
- <color name="settings_danger">#CE2C31</color>
- <color name="settings_track">#B9BBC6</color>
+ <color name="settings_page">#EEF0F4</color>
+ <color name="settings_surface">#FFFFFF</color>
+ <color name="settings_pressed">#E4E7EE</color>
+ <color name="settings_line">#D0D5DE</color>
+ <color name="settings_muted">#474D59</color>
+ <color name="settings_text">#111318</color>
+ <color name="settings_accent">#14161A</color>
+ <color name="settings_danger">#B91C1C</color>
+ <color name="settings_track">#98A1B2</color>
 </resources>
