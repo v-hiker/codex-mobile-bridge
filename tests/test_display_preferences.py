@@ -144,6 +144,32 @@ class DisplayPreferencesTests(unittest.TestCase):
         self.store.update({'key': 'appearance', 'value': {'legacy': True}, 'ifAbsent': True})
         self.assertFalse(self.store.wait(1, .01))
 
+    def test_legacy_flat_list_preferences_migrates_atomically_on_startup(self):
+        cases = [
+            {'listMode': 'project', 'sourceFilter': 'all'},
+            {'listMode': 'recent'},
+        ]
+        for legacy in cases:
+            with self.subTest(legacy=legacy), tempfile.TemporaryDirectory(dir=self.directory) as temp_dir:
+                path = Path(temp_dir) / 'display-preferences.json'
+                path.write_text(json.dumps(legacy), encoding='utf-8')
+                store = DisplayPreferences(temp_dir)
+                expected = {'revision': 1, 'values': {'list-preferences': legacy}}
+                self.assertEqual(store.snapshot(), expected)
+                self.assertEqual(json.loads(path.read_text(encoding='utf-8')), expected)
+                self.assertEqual(DisplayPreferences(temp_dir).snapshot(), expected)
+
+    def test_invalid_non_legacy_persisted_shapes_still_fail(self):
+        invalid = [{}, [], {'listMode': 'invalid'}, {'listMode': 'project', 'extra': 1}, {'foo': 'bar'}]
+        for payload in invalid:
+            with self.subTest(payload=payload), tempfile.TemporaryDirectory(dir=self.directory) as temp_dir:
+                path = Path(temp_dir) / 'display-preferences.json'
+                raw = json.dumps(payload)
+                path.write_text(raw, encoding='utf-8')
+                with self.assertRaisesRegex(ValueError, '显示设置格式无效'):
+                    DisplayPreferences(temp_dir)
+                self.assertEqual(path.read_text(encoding='utf-8'), raw)
+
 
 class DisplayPreferencesHttpTests(unittest.TestCase):
     def setUp(self):

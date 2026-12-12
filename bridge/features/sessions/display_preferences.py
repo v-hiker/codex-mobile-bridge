@@ -8,6 +8,8 @@ from pathlib import Path
 from bridge.features.notifications.channels import write_json
 
 KEYS = frozenset(('appearance', 'composer-preferences', 'list-preferences'))
+_LEGACY_LIST_MODES = frozenset(('recent', 'project'))
+_LEGACY_LIST_SOURCES = frozenset(('all', 'desktop', 'cli', 'ide', 'wsl'))
 MAX_BYTES = 64 * 1024
 MAX_DEPTH = 16
 
@@ -45,6 +47,22 @@ def _record(revision, values):
     return record
 
 
+def _migrate_legacy_list_preferences(record):
+    """Migrate legacy flat fork display-preferences.json into the versioned envelope."""
+    if not isinstance(record, dict) or not record or not set(record).issubset({'listMode', 'sourceFilter'}):
+        return None
+    migrated = {}
+    if 'listMode' in record:
+        if not isinstance(record['listMode'], str) or record['listMode'] not in _LEGACY_LIST_MODES:
+            return None
+        migrated['listMode'] = record['listMode']
+    if 'sourceFilter' in record:
+        if not isinstance(record['sourceFilter'], str) or record['sourceFilter'] not in _LEGACY_LIST_SOURCES:
+            return None
+        migrated['sourceFilter'] = record['sourceFilter']
+    return _record(1, {'list-preferences': migrated})
+
+
 class DisplayPreferences:
     def __init__(self, directory=None):
         self.path = Path(directory) / 'display-preferences.json' if directory is not None else None
@@ -60,7 +78,11 @@ class DisplayPreferences:
                 raise ValueError('显示设置总大小不能超过 64 KiB')
             record = json.loads(raw)
             if not isinstance(record, dict) or set(record) != {'revision', 'values'}:
-                raise ValueError('显示设置格式无效')
+                migrated = _migrate_legacy_list_preferences(record)
+                if migrated is None:
+                    raise ValueError('显示设置格式无效')
+                write_json(self.path, migrated)
+                record = migrated
             _record(record['revision'], record['values'])
             self.revision, self.values = record['revision'], record['values']
 
