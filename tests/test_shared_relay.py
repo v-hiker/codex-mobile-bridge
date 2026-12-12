@@ -143,6 +143,20 @@ class RegistryTests(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 validate('POST', path)
 
+    def test_display_preferences_only_allows_exact_get_and_post(self):
+        for method in ('GET', 'POST'):
+            validate(method, '/api/display-preferences', 0 if method == 'GET' else 20)
+            for path in ('/api/display-preferences?', '/api/display-preferences?key=appearance',
+                         '/api/display-preferences/', '/api/display-preferences/private',
+                         '/api/display-preferences/../accounts', '/api/display-preferences%3fkey=appearance'):
+                with self.subTest(method=method, path=path), self.assertRaises((ValueError, PermissionError)):
+                    validate(method, path)
+        for method in ('PUT', 'DELETE', 'PATCH', 'HEAD'):
+            with self.subTest(method=method), self.assertRaises(ValueError):
+                validate(method, '/api/display-preferences')
+        with self.assertRaises(ValueError):
+            validate('GET', '/api/display-preferences', 1)
+
 
 try:
     import aiohttp
@@ -362,10 +376,11 @@ class RelayIntegrationTests(unittest.IsolatedAsyncioTestCase):
         data = bytes(range(256))
         root = Path(self.temp.name) / 'native-workspace'; root.mkdir()
         (root / 'example.bin').write_bytes(data)
-        def workspace(provider, sid):
+        def workspace(provider, sid, *, terminal=False):
             require(provider)
             self.assertEqual(sid, 'native-session')
             def files(thread, action, body):
+                self.assertFalse(terminal)
                 if action == 'upload':
                     uploads.append(base64.b64decode(body['encoded']))
                     return {'ok': True}
@@ -373,8 +388,10 @@ class RelayIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     from bridge.features.workspace.workspace import operate
                     return operate(root, action, body)
                 return {'data': base64.b64encode(data).decode(), 'name': 'example.bin'}
-            return SimpleNamespace(identifier=THREAD, workspace=files,
-                                   terminal=lambda thread, owner, action, body: {'owner': owner, 'provider': provider, 'action': action})
+            def terminal_action(thread, owner, action, body):
+                self.assertTrue(terminal)
+                return {'owner': owner, 'provider': provider, 'action': action}
+            return SimpleNamespace(identifier=THREAD, workspace=files, terminal=terminal_action)
         manager = SimpleNamespace(clients_status=lambda: {'clients': [{'id': 'deepseek', 'enabled': True}]},
                                   toggle_client=control, require_enabled=require, call=call, list_with_activity=lambda p: call(p, 'list', None, {}), workspace_bridge=workspace)
         connector = await self.real_connector(a, manager)

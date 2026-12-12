@@ -22,7 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from bridge.features.workspace.uploads import MAX_FILE
 from bridge.features.workspace.workspace import MAX_TRANSFER, UPLOAD_CHUNK, Workspace
-from bridge.features.workspace.preferences import display_preferences, transfer_settings
+from bridge.features.workspace.preferences import transfer_settings
 from bridge.features.workspace.files import workspace_relative_path, media_type
 from bridge.features.notifications.channels import settings as notification_settings, save_settings as save_notification_settings, save_webhook_endpoint, webhook_config, publish, publish_bark, publish_pushplus, publish_webhook, visible_webhook, WebhookDeliveryError, resolved_webhook_provider
 from socketserver import TCPServer
@@ -41,10 +41,11 @@ from bridge.clients.errors import DesktopInternalError
 from bridge.features.sessions.goal import GoalError
 from bridge.clients.codex.catalog import CatalogError, CatalogIdentityChanged
 from bridge.features.sessions.store import StoreUnavailable
+from bridge.features.sessions.display_preferences import DisplayPreferences
 from bridge.clients.codex.remote import RemoteUnavailable
 from bridge.features.sessions.create import ArchiveRejected, CreationError
 from bridge.features.accounts.account import AccountError
-from bridge.features.terminals.manager import TerminalSessionMissing
+from bridge.features.terminals.manager import TerminalSessionMissing, TerminalProjectUnavailable
 from bridge.api.html_preview import SHELL_PATH, SHELL_FILE, SHELL_CSP
 from bridge.api.visualize import SHELL_PATH as VISUALIZE_SHELL_PATH, SHELL_CSP as VISUALIZE_CSP, shell_bytes as visualization_shell_bytes
 from bridge.api.mermaid_render import SHELL_PATH as MERMAID_SHELL_PATH, shell_csp as mermaid_shell_csp, shell_bytes as mermaid_shell_bytes, is_public_renderer_script
@@ -104,7 +105,9 @@ class GatewayServer(ThreadingHTTPServer):
     def local_access(self, value):
         self.access_policy['localAccess'] = value
 
-    def __init__(self, address, bridge, config, web_dir, data_dir=None, shared=None, *, transfer_usage=None, updates=None):
+    def __init__(self, address, bridge, config, web_dir, data_dir=None, shared=None, *, transfer_usage=None, updates=None, display_preferences=None):
+        self.display_preferences = (shared.display_preferences if shared is not None else
+                                    display_preferences if display_preferences is not None else DisplayPreferences(data_dir))
         self.address_family = socket.AF_INET6 if ':' in address[0] else socket.AF_INET
         self.transfer_directory = data_dir if shared is None else shared.transfer_directory
         self.auth_owner = shared is None
@@ -140,6 +143,7 @@ class GatewayServer(ThreadingHTTPServer):
             # mutable tunnel origins, with a single notification manager.
             for name in ('bridge', 'cli_connections', 'harness', 'desktop_sessions', 'desktop_uploads', 'history_transfer', 'notifications', 'network_adaptation', 'instance_id', 'auth', 'origins', 'pairing', 'hosts', 'secure_hosts', 'web_dir', 'slots', 'terminal_sockets', 'ui_language_path'):
                 setattr(self, name, getattr(shared, name))
+        self.display_gateway_id = shared.display_gateway_id if shared is not None else self.auth.gateway_id
         self._resources_closed = False
         try:
             super().__init__(address, Handler)
@@ -606,10 +610,10 @@ class Handler(BaseHTTPRequestHandler):
                                          "loginStatus": self.server.auth.login_status(self.client()["ip"]),
                                          "instanceId": self.server.instance_id, "cookieName": self.server.auth.cookie_name,
                                          **({'draftIdentity': self.server.auth.draft_identity, 'sessionSync': self.server.auth.session_sync} if session else {'authStatus': self.rejection()}),
+                                         **({'displayPreferences': {'version': 1, 'gatewayId': self.server.display_gateway_id, 'sync': True}} if session else {}),
                                          **({'updateTopics': sorted(update_api.KINDS)} if session else {}),
                                          **({'enabledClients': self.server.desktop_sessions.navigation_clients() if self.server.desktop_sessions else ['codex']} if session else {}),
                                          **({'listCacheIdentity': hashlib.sha256((self.server.instance_id + '\0' + session['csrf']).encode()).hexdigest()} if session else {}),
-                                         **({'displayPreferences': display_preferences(self.server.transfer_directory)} if session else {}),
                                          **({"computer": {"name": socket.gethostname(), "platform": platform.system()}} if session else {}),
                                          **({'mobileRoutes': discovery.mobile_routes(self.token())} if session and discovery and self.server.auth.mobile_client(self.headers.get('User-Agent', '')) else {}),
                                          **({'connection': discovery.descriptor(self.token())} if session and discovery else {}),
@@ -664,6 +668,15 @@ class Handler(BaseHTTPRequestHandler):
             auth = self.authorized(write)
             if not auth:
                 return
+            if path == '/api/display-preferences':
+                if '?' in self.path:
+                    raise ValueError('显示设置不接受查询参数')
+                store = self.server.display_preferences
+                try:
+                    result = store.update(self.read_json()) if write else store.snapshot()
+                except RecursionError:
+                    raise ValueError('显示设置层级过深') from None
+                return self.output(200, {'gatewayId': self.server.display_gateway_id, **result})
             if path == cloud_updates.PATH:
                 return cloud_updates.serve(self, parse_qs(urlsplit(self.path).query, keep_blank_values=True), write, auth)
             if path == update_api.PATH:
@@ -695,12 +708,14 @@ class Handler(BaseHTTPRequestHandler):
                 # Browser WebSocket cannot set a custom header. The CSRF secret
                 # is sent as a subprotocol, never as a URL or cookie substitute.
                 self.check_request(True)
+                if 'directory' in query:
+                    raise ValueError('已有终端连接不能更改目录范围')
                 if desktop_socket:
                     if self.server.desktop_sessions is None:
                         return self.output(503, {'error': '桌面会话接入不可用'})
                     sid = query.get('sessionId', [''])[0]
                     manager, _, _ = self.desktop_context(desktop_socket[1], query)
-                    bridge = manager.workspace_bridge(desktop_socket[1], sid)
+                    bridge = manager.workspace_bridge(desktop_socket[1], sid, terminal=True)
                     thread = bridge.identifier
                     enabled = lambda: manager.require_enabled(desktop_socket[1]) is None
                 else:
@@ -775,8 +790,6 @@ class Handler(BaseHTTPRequestHandler):
                 return self.output(200, result)
             if path == '/api/file-transfer':
                 return self.output(200, transfer_settings(self.server.transfer_directory, self.read_json() if write else None))
-            if path == '/api/display-preferences':
-                return self.output(200, display_preferences(self.server.transfer_directory, self.read_json() if write else None))
             if path == '/api/network-adaptation':
                 if query:
                     raise ValueError('网络变化自动恢复请求无效')
@@ -1026,6 +1039,9 @@ class Handler(BaseHTTPRequestHandler):
                         or (revision is not None and not re.fullmatch('[a-f0-9]{32}', revision))):
                     raise ValueError('通知等待参数无效')
                 result = manager.mobile_snapshot(int(value), wait=int(wait), stream=stream, revision=revision)
+                if query.get('appUpdates') == ['1'] and self.server.mobile_updates is not None:
+                    result['appUpdate'] = self.server.mobile_updates.announcements.snapshot(
+                        manager.mobile.changed, auth.get('clientInfo', {}))
                 if self.authorized():
                     return self.output(200, result)
                 return
@@ -1433,7 +1449,8 @@ class Handler(BaseHTTPRequestHandler):
                 sid = query.get('sessionId', [''])[0]
                 manager, _, _ = self.desktop_context(provider, query)
                 host_files = query.get('scope') == ['host'] and ((not write and operation in ('workspace', 'workspace/info', 'workspace/preview', 'workspace/download')) or (write and operation == 'workspace/upload'))
-                bridge = manager.workspace_bridge(provider, sid, **({'host_files': True, 'path': query.get('path', [''])[0]} if host_files else {}))
+                bridge = manager.workspace_bridge(provider, sid, **({'terminal': True} if operation == 'terminal' else
+                    {'host_files': True, 'path': query.get('path', [''])[0]} if host_files else {}))
                 path = '/api/sessions/' + bridge.identifier + '/' + operation
             else:
                 bridge = self.server.bridge.for_host(query.get("host", ["local"])[0])
@@ -1486,12 +1503,18 @@ class Handler(BaseHTTPRequestHandler):
                 owner = self.server.auth.key(self.token())
                 if write:
                     body = self.read_json()
-                    if set(body) - {'action', 'id', 'command', 'inputId', 'data', 'cols', 'rows', 'text', 'selectionStart'} or body.get('action') not in ('start', 'stop', 'open', 'input', 'resize', 'close', 'complete'):
+                    if set(body) - {'action', 'id', 'command', 'inputId', 'data', 'cols', 'rows', 'text', 'selectionStart', 'directory'} or body.get('action') not in ('start', 'stop', 'open', 'input', 'resize', 'close', 'complete'):
                         raise ValueError('无效终端操作')
+                    if 'directory' in body and (body['action'] != 'open' or body['directory'] not in ('project', 'home')):
+                        raise ValueError('无效终端目录范围')
                     return self.output(200, bridge.terminal(terminal_match[1], owner, body['action'], body))
                 identifier = query.get('id', [''])[0]
+                directory = query.get('directory', ['project'])
+                if len(directory) != 1 or directory[0] not in ('project', 'home') or (identifier and 'directory' in query):
+                    raise ValueError('无效终端目录范围')
                 return self.output(200, bridge.terminal(terminal_match[1], owner, ('poll' if query.get('mode') == ['pty'] else 'read') if identifier else 'info',
-                                   {'id': identifier, 'after': int(query.get('after', ['0'])[0]), 'waitMs': int(query.get('waitMs', ['0'])[0])}))
+                                   {'id': identifier, 'after': int(query.get('after', ['0'])[0]), 'waitMs': int(query.get('waitMs', ['0'])[0]),
+                                    **({'directory': directory[0]} if not identifier else {})}))
             workspace_match = re.fullmatch(r"/api/sessions/([0-9a-f-]{36})/workspace(?:/(info|preview|download|upload|git-status|git-diff|git-history|git-commit|git-history-diff|git-branches|git-action))?", path)
             if workspace_match:
                 thread_id, operation = workspace_match.groups()
@@ -1785,6 +1808,9 @@ class Handler(BaseHTTPRequestHandler):
         except TerminalSessionMissing as exc:
             self.close_connection = True
             self.output(404, {"error": str(exc.args[0]), "code": "terminal_missing"})
+        except TerminalProjectUnavailable as exc:
+            self.close_connection = True
+            self.output(409, {"error": str(exc), "code": "terminal_project_unavailable"})
         except KeyError:
             self.close_connection = True
             self.output(404, {"error": "找不到这个会话"})

@@ -22,7 +22,7 @@
 
 # Codex Mobile Bridge · 多客户端远程工作台
 
-> **v2.2.3-preview.3：** 新增网关概览，完善 Antigravity 2.38、模型选择与工具记录，改善云连接、通知和跨平台原生接入。详见[更新说明](RELEASE_NOTES.md#v223-preview3)；稳定版仍为 v2.2.2。
+> **v2.2.3 正式版**：新增云接入与鸿蒙安装包，升级网关概览、聊天阅读与布局自定义，完善原生连接、实时同步和手机恢复。建议网关与手机 App 配套更新。详见[发布说明](RELEASE_NOTES.md#v223)。
 
 > **v2.2.2 正式版：** [下载](https://github.com/try2love/codex-mobile-bridge/releases/tag/v2.2.2) · [更新说明](RELEASE_NOTES.md)。建议更新以适配最新版 Codex App 原生连接；支持完整历史下载、离线阅读与待发消息，完善 Antigravity、网关版本管理及一键迁移旧凭据。请覆盖安装，保留原连接和草稿。
 
@@ -32,7 +32,7 @@
 
 [简体中文](README.md) · [English](README_EN.md)
 
-**[双语介绍与使用演示 ↗](https://try2love.github.io/codex-mobile-bridge/?lang=zh)** · **[下载桌面与手机 App](https://github.com/try2love/codex-mobile-bridge/releases/tag/v2.2.0)**
+**[双语介绍与使用演示 ↗](https://try2love.github.io/codex-mobile-bridge/?lang=zh)** · **[下载桌面与手机 App](https://github.com/try2love/codex-mobile-bridge/releases/tag/v2.2.3)**
 
 [![桌面网关：客户端与接入（演示数据）](site/assets/v2-clients.png)](https://try2love.github.io/codex-mobile-bridge/?lang=zh)
 
@@ -188,14 +188,14 @@ Codex 与 Claude CLI 接入分别在各自账号管理中配置；本机 CLI 同
 
 | 系统 | 下载 | 打开方式 |
 | --- | --- | --- |
-| Windows x64（推荐安装包） | [下载 Setup.exe](https://github.com/try2love/codex-mobile-bridge/releases/download/v2.2.0/Codex-Mobile-Bridge-2.2.0-Windows-x64-Setup.exe) | 运行安装包，从快捷方式打开 |
-| Windows x64（免安装） | [下载完整 ZIP](https://github.com/try2love/codex-mobile-bridge/releases/download/v2.2.0/Codex-Mobile-Bridge-2.2.0-Windows-x64.zip) | 完整解压后运行 `Codex Mobile Bridge.exe`，不要单独移动 exe |
-| macOS Apple Silicon（M 系列） | [下载 arm64 DMG](https://github.com/try2love/codex-mobile-bridge/releases/download/v2.2.0/Codex-Mobile-Bridge-2.2.0-macOS-arm64.dmg) | 打开 DMG，将 App 拖入“应用程序” |
-| macOS Intel（英特尔） | [下载 x64 DMG](https://github.com/try2love/codex-mobile-bridge/releases/download/v2.2.0/Codex-Mobile-Bridge-2.2.0-macOS-x64.dmg) | 打开 DMG，将 App 拖入“应用程序” |
-| Ubuntu x64（实验性） | [下载 .deb](https://github.com/try2love/codex-mobile-bridge/releases/download/v2.2.0/Codex-Mobile-Bridge-2.2.0-Linux-amd64.deb) | Ubuntu 22.04；安装后以普通用户启动 |
-| Ubuntu ARM64（实验性） | [下载 .deb](https://github.com/try2love/codex-mobile-bridge/releases/download/v2.2.0/Codex-Mobile-Bridge-2.2.0-Linux-arm64.deb) | Ubuntu 22.04 ARM64；不含 32 位 ARM |
+| Windows x64（推荐安装包） | [下载 Setup.exe](https://github.com/try2love/codex-mobile-bridge/releases/download/v2.2.3/Codex-Mobile-Bridge-2.2.3-Windows-x64-Setup.exe) | 运行安装包，从快捷方式打开 |
+| Windows x64（免安装） | [下载完整 ZIP](https://github.com/try2love/codex-mobile-bridge/releases/download/v2.2.3/Codex-Mobile-Bridge-2.2.3-Windows-x64.zip) | 完整解压后运行 `Codex Mobile Bridge.exe`，不要单独移动 exe |
+| macOS Apple Silicon（M 系列） | [下载 arm64 DMG](https://github.com/try2love/codex-mobile-bridge/releases/download/v2.2.3/Codex-Mobile-Bridge-2.2.3-macOS-arm64.dmg) | 打开 DMG，将 App 拖入“应用程序” |
+| macOS Intel（英特尔） | [下载 x64 DMG](https://github.com/try2love/codex-mobile-bridge/releases/download/v2.2.3/Codex-Mobile-Bridge-2.2.3-macOS-x64.dmg) | 打开 DMG，将 App 拖入“应用程序” |
+| Ubuntu x64（实验性） | [下载 .deb](https://github.com/try2love/codex-mobile-bridge/releases/download/v2.2.3/Codex-Mobile-Bridge-2.2.3-Linux-amd64.deb) | Ubuntu 22.04；安装后以普通用户启动 |
+| Ubuntu ARM64（实验性） | [下载 .deb](https://github.com/try2love/codex-mobile-bridge/releases/download/v2.2.3/Codex-Mobile-Bridge-2.2.3-Linux-arm64.deb) | Ubuntu 22.04 ARM64；不含 32 位 ARM |
 
-[查看所有版本与更新说明](https://github.com/try2love/codex-mobile-bridge/releases) · [下载 SHA256 校验文件](https://github.com/try2love/codex-mobile-bridge/releases/download/v2.2.0/SHA256SUMS.txt)。两种 Mac 同时提供 ZIP，供应用内更新或手动替换使用。Windows ARM 暂无专用安装包。Mac 版采用本地完整性签名但未公证，首次打开可能需要手动允许；Windows 版未做证书签名。详见下方 macOS 首次打开说明。
+[查看所有版本与更新说明](https://github.com/try2love/codex-mobile-bridge/releases) · [下载 SHA256 校验文件](https://github.com/try2love/codex-mobile-bridge/releases/download/v2.2.3/SHA256SUMS.txt)。两种 Mac 同时提供 ZIP，供应用内更新或手动替换使用。Windows ARM 暂无专用安装包。Mac 版采用本地完整性签名但未公证，首次打开可能需要手动允许；Windows 版未做证书签名。详见下方 macOS 首次打开说明。
 
 1. 安装并登录要使用的桌面客户端，打开 **Codex Mobile Bridge**。在 **客户端与接入** 检查扫描结果，完成需要的授权，并启用配置就绪的客户端。
 2. 在 **网络访问** 保留局域网访问或添加 HTTPS 入口，保存后从概览或客户端页点击 **启动网关**。已有配置时沿用原端口。
@@ -947,7 +947,11 @@ python3 -B -m unittest discover -s tests -v
 
 ## 致谢
 
-本次 Preview 3 感谢 [@heiqiu47](https://github.com/heiqiu47) 的 [PR #301](https://github.com/try2love/codex-mobile-bridge/pull/301)，[@windowmmk](https://github.com/windowmmk) 的 [PR #296](https://github.com/try2love/codex-mobile-bridge/pull/296)、[PR #297](https://github.com/try2love/codex-mobile-bridge/pull/297)、[PR #298](https://github.com/try2love/codex-mobile-bridge/pull/298)、[PR #299](https://github.com/try2love/codex-mobile-bridge/pull/299)、[PR #304](https://github.com/try2love/codex-mobile-bridge/pull/304)、[PR #305](https://github.com/try2love/codex-mobile-bridge/pull/305)、[PR #306](https://github.com/try2love/codex-mobile-bridge/pull/306)、[PR #309](https://github.com/try2love/codex-mobile-bridge/pull/309)、[PR #310](https://github.com/try2love/codex-mobile-bridge/pull/310)、[PR #311](https://github.com/try2love/codex-mobile-bridge/pull/311)、[PR #313](https://github.com/try2love/codex-mobile-bridge/pull/313)，[@ufomaker](https://github.com/ufomaker) 的 [PR #294](https://github.com/try2love/codex-mobile-bridge/pull/294)，以及 [@mc373906408](https://github.com/mc373906408) 的 [PR #132](https://github.com/try2love/codex-mobile-bridge/pull/132) 云连接与移动端改进；原始作者提交保留。
+v2.2.3 感谢 [@TheRealKamisama](https://github.com/TheRealKamisama) 在 [PR #283](https://github.com/try2love/codex-mobile-bridge/pull/283) 中贡献 Codex 原生生成图片支持；后续按需读取和显示设置优化分别保留。感谢 [@mc373906408](https://github.com/mc373906408)、[@heiqiu47](https://github.com/heiqiu47)、[@windowmmk](https://github.com/windowmmk) 和 [@ufomaker](https://github.com/ufomaker) 的云接入、网关、原生客户端及移动端贡献；各项来源见[本次发布说明](RELEASE_NOTES.md#v223)。
+
+本次 Preview 4 感谢 [@mc373906408](https://github.com/mc373906408) 的 [PR #132](https://github.com/try2love/codex-mobile-bridge/pull/132) 云连接改进和 [PR #289](https://github.com/try2love/codex-mobile-bridge/pull/289) Codex 原生接入改进，原作者提交保留。
+
+Preview 3 感谢 [@heiqiu47](https://github.com/heiqiu47) 的 [PR #301](https://github.com/try2love/codex-mobile-bridge/pull/301)，[@windowmmk](https://github.com/windowmmk) 的 [PR #296](https://github.com/try2love/codex-mobile-bridge/pull/296)、[PR #297](https://github.com/try2love/codex-mobile-bridge/pull/297)、[PR #298](https://github.com/try2love/codex-mobile-bridge/pull/298)、[PR #299](https://github.com/try2love/codex-mobile-bridge/pull/299)、[PR #304](https://github.com/try2love/codex-mobile-bridge/pull/304)、[PR #305](https://github.com/try2love/codex-mobile-bridge/pull/305)、[PR #306](https://github.com/try2love/codex-mobile-bridge/pull/306)、[PR #309](https://github.com/try2love/codex-mobile-bridge/pull/309)、[PR #310](https://github.com/try2love/codex-mobile-bridge/pull/310)、[PR #311](https://github.com/try2love/codex-mobile-bridge/pull/311)、[PR #313](https://github.com/try2love/codex-mobile-bridge/pull/313)，[@ufomaker](https://github.com/ufomaker) 的 [PR #294](https://github.com/try2love/codex-mobile-bridge/pull/294)，以及 [@mc373906408](https://github.com/mc373906408) 的 [PR #132](https://github.com/try2love/codex-mobile-bridge/pull/132) 云连接与移动端改进；原始作者提交保留。
 
 感谢 [@mc373906408](https://github.com/mc373906408) 的云接入与手机下载 [PR #132](https://github.com/try2love/codex-mobile-bridge/pull/132)、订阅更新 [PR #287](https://github.com/try2love/codex-mobile-bridge/pull/287) 和 Codex 普通启动修复 [PR #289](https://github.com/try2love/codex-mobile-bridge/pull/289)，[@heiqiu47](https://github.com/heiqiu47) 的网络设置 [PR #285](https://github.com/try2love/codex-mobile-bridge/pull/285)，以及 [@ufomaker](https://github.com/ufomaker) 的 Antigravity 恢复 [PR #290](https://github.com/try2love/codex-mobile-bridge/pull/290) 和鸿蒙客户端 [PR #248](https://github.com/try2love/codex-mobile-bridge/pull/248)。v2.2.3 Preview 的整合与发布修订单独保留，原贡献者署名不变。
 

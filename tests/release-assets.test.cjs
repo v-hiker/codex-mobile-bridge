@@ -91,36 +91,44 @@ test('release caller grants reusable desktop read permissions and keeps ordinary
   assert.deepEqual(release.jobs.release.permissions,{contents:'write'});
   assert.equal(build.with.acceptance_only,undefined);
   for(const entry of ['workflow_call','workflow_dispatch'])assert.equal(desktop.on[entry].inputs.acceptance_only.default,false);
-  assert.equal(desktop.jobs.package.if,'inputs.acceptance_only != true && inputs.native_codex_acceptance != true');
+  assert.equal(desktop.jobs.package.if,"inputs.acceptance_only != true && inputs.native_codex_acceptance != true && inputs.build_target != 'local-mac-reuse'");
   for(const entry of ['workflow_call','workflow_dispatch'])assert.equal(desktop.on[entry].inputs.native_codex_acceptance.default,false);
   assert.equal(desktop.jobs['native-codex'].if,'inputs.native_codex_acceptance == true && inputs.acceptance_only != true');
-  assert.equal(desktop.jobs.linux.if,"inputs.acceptance_only != true && inputs.native_codex_acceptance != true && inputs.build_target != 'intel' && inputs.build_target != 'mac-windows-reuse' && inputs.build_target != 'windows-reuse' && inputs.build_target != 'mac-arm-reuse'");
+  assert.equal(desktop.jobs.linux.if,"inputs.acceptance_only != true && inputs.native_codex_acceptance != true && inputs.build_target != 'intel' && inputs.build_target != 'mac-windows-reuse' && inputs.build_target != 'windows-reuse' && inputs.build_target != 'mac-arm-reuse' && inputs.build_target != 'linux-reuse' && inputs.build_target != 'local-mac-reuse'");
   assert.equal(desktop.on.workflow_dispatch.inputs.build_target.default,'all');
-  assert.deepEqual(desktop.on.workflow_dispatch.inputs.build_target.options,['all','intel','mac-windows-reuse','windows-reuse','mac-arm-reuse']);
+  assert.deepEqual(desktop.on.workflow_dispatch.inputs.build_target.options,['all','intel','mac-windows-reuse','windows-reuse','mac-arm-reuse','linux-reuse','local-mac-reuse']);
   assert.equal(desktop.on.workflow_call.inputs.build_target.default,'all');
+  const local=yaml.load(fs.readFileSync(path.join(__dirname,'../.github/workflows/preview4-desktop-assembly.yml'),'utf8'));
+  assert.deepEqual(desktop.jobs['local-assembly'].permissions,{contents:'write',actions:'read'});
+  assert.deepEqual(local.permissions,{contents:'read',actions:'read'});
+  assert.deepEqual(local.jobs['local-mac'].permissions,{contents:'write',actions:'read'});
+  assert.equal(local.jobs.reuse.permissions,undefined);
   const matrix=desktop.jobs.package.strategy.matrix.include;
   assert.ok(matrix.includes("inputs.build_target == 'intel'"));
   const selected=JSON.parse(matrix.match(/inputs.build_target == 'mac-windows-reuse' && '([^']+)'/)[1]);
-  assert.deepEqual(selected,[{os:'macos-15',arch:'arm64','app-dir':'mac-arm64'},{os:'windows-latest',arch:'x64'}]);
+  assert.deepEqual(selected,[{os:'macos-26',arch:'arm64','app-dir':'mac-arm64'},{os:'windows-latest',arch:'x64'}]);
   const windows=JSON.parse(matrix.match(/inputs.build_target == 'windows-reuse' && '([^']+)'/)[1]);
   assert.deepEqual(windows,[{os:'windows-latest',arch:'x64'}]);
   const macArm=JSON.parse(matrix.match(/inputs.build_target == 'mac-arm-reuse' && '([^']+)'/)[1]);
-  assert.deepEqual(macArm,[{os:'macos-15',arch:'arm64','app-dir':'mac-arm64'}]);
+  assert.deepEqual(macArm,[{os:'macos-26',arch:'arm64','app-dir':'mac-arm64'}]);
   const macArmReuse=JSON.parse(desktop.jobs.reuse.strategy.matrix.artifact.match(/inputs.build_target == 'mac-arm-reuse' && '([^']+)'/)[1]);
   assert.deepEqual(macArmReuse,['desktop-Windows-x64','desktop-macOS-x64','desktop-Linux-x64','desktop-Linux-arm64']);
+  const linuxReuse=JSON.parse(desktop.jobs.reuse.strategy.matrix.artifact.match(/inputs.build_target == 'linux-reuse' && '([^']+)'/)[1]);
+  assert.deepEqual(linuxReuse,['desktop-Linux-x64','desktop-Linux-arm64']);
+  assert.equal(desktop.jobs.reuse.needs,'package');
   assert.ok(desktop.jobs.reuse.strategy.matrix.artifact.includes('desktop-macOS-arm64'));
   const fullSuite=desktop.jobs.package.steps.find(step=>step.run==='python -B -m unittest discover -s tests -v');
   assert.equal(fullSuite.if,"inputs.build_target != 'intel'");
   assert.equal(matrix.match(/macos-15-intel/g).length,2);
-  assert.ok(matrix.includes('macos-15')&&matrix.includes('windows-latest'));
+  assert.ok(matrix.includes('macos-26')&&matrix.includes('windows-latest'));
 });
-test('mobile Intel supplement keeps the same checks and the default ARM build',()=>{
+test('mobile Intel build and supplement keep the same archive and regression checks',()=>{
   const yaml=require('js-yaml'),load=name=>yaml.load(fs.readFileSync(path.join(__dirname,'../.github/workflows/'+name),'utf8'));
   const mobile=load('mobile.yml'),ci=load('tests.yml');
   assert.equal(mobile.on.workflow_dispatch.inputs.intel_fallback.default,false);
   assert.equal(mobile.on.workflow_dispatch.inputs.checks_only.default,false);
   assert.equal(mobile.jobs.ios.if,'inputs.checks_only != true');
-  assert.equal(mobile.jobs.ios['runs-on'],"${{ inputs.intel_fallback == true && 'macos-15-intel' || 'macos-15' }}");
+  assert.equal(mobile.jobs.ios['runs-on'],'macos-15-intel');
   const supplement=mobile.jobs['mobile-update-tests'];
   assert.equal(supplement.if,'inputs.intel_fallback == true || inputs.checks_only == true');assert.equal(supplement['runs-on'],'macos-15-intel');
   assert.deepEqual(supplement.steps.filter(step=>step.uses==='actions/setup-java@v4'||step.run?.startsWith('python3 scripts/')),
@@ -150,4 +158,22 @@ test('desktop packages stay flat while VNT corresponding source remains separate
   }
   const reuse=workflow.jobs.reuse.steps.find(step=>step.with?.name==='vnt-source-${{ matrix.artifact }}');
   assert.match(reuse.with.path,/vnt\/bridge-vnt-source\.tar\.gz$/);
+});
+
+test('publication requires the frozen main source for stable and keeps same-version patches preview-only',()=>{
+  const yaml=require('js-yaml'),vm=require('node:vm');
+  const workflow=yaml.load(fs.readFileSync(path.join(__dirname,'../.github/workflows/preview-patch-assets.yml'),'utf8'));
+  const guard=workflow.jobs.publish.steps.find(step=>step.id==='guard').run;
+  const code=guard.split("node - <<'JS'\n")[1].split('for(const sha of ')[0];
+  const source='a'.repeat(40);
+  const run=(version,overrides={})=>vm.runInNewContext(code,{process:{env:{GITHUB_REPOSITORY:'try2love/codex-mobile-bridge',RELEASE_PLAN:JSON.stringify({tag:'v'+version,source,main:source,...overrides})}},require:name=>name==='./package.json'?{version}:require(name)});
+  assert.doesNotThrow(()=>run('2.2.3'));
+  assert.throws(()=>run('2.2.3',{main:'b'.repeat(40)}));
+  assert.throws(()=>run('2.2.3',{hotfix:true}));
+  assert.throws(()=>run('2.2.3',{tag:'v2.2.3-preview.4'}));
+  assert.throws(()=>run('2.2.4'));
+  assert.doesNotThrow(()=>run('2.2.3-preview.4',{hotfix:true,main:'b'.repeat(40)}));
+  const publish=workflow.jobs.publish.steps.find(step=>step.name==='Assemble, verify remote readback and publish the approved release').run;
+  assert.ok(publish.includes("stable?['--prerelease=false','--latest=true']:['--prerelease','--latest=false']"));
+  assert.ok(publish.indexOf('verifyRelease(readback)')<publish.indexOf("gh(['release','edit'"));
 });

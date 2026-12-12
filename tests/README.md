@@ -56,6 +56,8 @@ npm run test:browser
 
 `test:browser` 自动调用启动恢复、聊天历史、草稿隔离、API 表单、输入引用及 Claude/DSH 项目弹窗检查，包含 Chromium/WebKit、1280 px/390 px 四种组合。发送反馈与模型设置回归还覆盖 Claude Code/Cowork、DSH、慢响应、手动输入和真实聊天背景的明暗主题。首次安装开发依赖后运行 `PLAYWRIGHT_BROWSERS_PATH=.local/tools/playwright npx playwright install chromium webkit`；Linux CI 加 `--with-deps`。Windows 可用 PowerShell 设置同名环境变量；配置默认也使用项目内的该目录。Chromium 官方下载暂不可用时，可用本机已有 Chrome：`CMB_CHROMIUM_CHANNEL=chrome npm run test:browser`，报告中注明浏览器来源；CI 默认使用锁定版本运行时。
 
+页面导航恢复定向入口：`node --test tests/api-navigation-cache.test.cjs tests/page-read-recovery.test.cjs`，以及 `npm run test:browser -- --grep 'dismissed navigation|page read recovery'`。浏览器入口实际取消离开确认，并执行生产 API 与 composer 提交处理器，验证正文取消、迟到发送回执、草稿保留、原生后台标志和无重复提交；不会操作真实 Agent。
+
 服务固定绑定隔离 loopback 端口 18279，拒绝复用已占用端口；浏览器请求不访问外部 origin。输出位于 `.tmp/browser-results/`，失败时包含截图和 trace。合成页面检查不替代真实登录后端、客户端协议或手机 WebView 验收。
 
 纳入 [PR #88](https://github.com/try2love/codex-mobile-bridge/pull/88) 后，WebKit 连续资源失败恢复必须通过完整断言，不再保留 `known-baseline` 预期失败豁免。常规检查还覆盖无来源错误、非启动依赖脚本的异常和 Promise 拒绝、可缓存的错误脚本响应；真实必需脚本错误仍须停止依赖执行。详细边界见[启动错误归属记录](../.agents/notes/implemented/bug-fix/2026-10-27-startup-error-attribution-and-cache-retry.md)。
@@ -80,6 +82,8 @@ macOS 普通启动的源码回归为 `test_codex_ordinary_launch.py`。原生分
 
 `node scripts/smoke-wsl-app-ui.cjs` 在独立 Edge 配置目录中加载真实 Web 页面和合成 API，实际执行 `tests/browser/codex-entries.browser.js`，检查独立应用管理、列表隔离、Magpie 模型名称、草稿保留，以及 WSL 手机新建独立聊天、目录浏览器、选择父目录新建文件夹、新建项目和显式翻页。默认使用 Windows Edge，也可用 `CMB_BROWSER` 指定 Chromium 可执行文件；只启动自己的浏览器进程，截图和结果放在 `.tmp/`，不连接真实网关或 Codex。原生共享服务的隔离验证仍由 `scripts/smoke-wsl-shared-server.py --codex <明确的 Linux 运行时>` 单独执行。
 
+独立运行时副本回归使用 `test_codex_runtime_peers.py`、`test_codex_runtime_selection.py` 和 `test_codex_startup_probes.py`。`scripts/smoke-codex-retained-peer.py` 需在 Windows 冻结为 onedir 后，在获准的交互桌面以 `--area <全新隔离目录>` 运行，实际检查两条命名管道、不同安装路径、内容升级、无关副本拒绝及恢复连接。它使用合成原生执行器，不读取真实 Codex 配置或修改登录环境，也不代表真实 App GUI 验收。临时交互任务遵守上文授权与清理边界。
+
 ## 手机与打包
 
 `mobile/tests/` 中 Java/Swift 用例由相应 `scripts/test-mobile-*`、`scripts/test-ios-*` 驱动，可能编译测试程序；只在本次任务允许且环境具备时执行。Web 资源验证不代替 Android WebView 或 iOS WKWebView 的原生交互验证。
@@ -89,6 +93,8 @@ macOS 普通启动的源码回归为 `test_codex_ordinary_launch.py`。原生分
 PR 的 `change-scope` 使用 `scripts/ci-test-scope.py` 分别选择后端、UI 资源、Node、浏览器、Android、iOS 和移动更新检查；纯 CSS 不运行后端、桌面逻辑或原生编译。未知路径、依赖、工作流与公共清单保守全量。`desktop-tests` 只负责显式汇总所选结果，不将失败、取消或意外跳过当作通过。主分支推送、版本标签与手动触发保持完整检查；普通分支推送由 PR 事件覆盖，避免重复全量。Android 可选 FCM 配置及通知真机行为仍单独验收。
 
 Android 后台通知定向验证：`python scripts/test-mobile-events.py` 通过真实 JSON 和回环 HTTP 覆盖增量读取、服务重建续收、事件去重、流重置、登录/删除竞态、多电脑隔离与暂停，以及四地址来源选择、禁用时在途响应、重新开启的历史基线；首次运行下载并校验固定版本的 JVM JSON 测试依赖。`python scripts/test-mobile-notification-permissions.py --android-only` 验证 Android 通知权限、手动后台开关与启动失败回退。两者读取 `JAVA_HOME`。系统服务、锁屏通知、点击跳转与电池行为在 Android 设备或模拟器上另行验收。
+
+Android 更新提醒原生验收：`python scripts/test-android-app-updates.py --device <已启动设备> --keystore <已有签名文件>`，签名密码由 `CMB_ANDROID_STORE_PASSWORD` 传入。使用独立 `updatenotificationtest` 应用验证首次提醒、跳过/去重、重启、通知权限/频道关闭、聊天不被打断及横向按钮；只清理自己的夹具，不清空现有 Test。省略 `--device` 仅编译夹具。后端配套用例是 `test_release_announcements.py`、`test_mobile_updates.py` 和 `test_cloud_notices.py`。
 
 `python scripts/test-android-task-notifications.py` 复用已准备的 JVM JSON 依赖，编译生产通知呈现器并用系统服务替身验证不同事件独立保留、重试去重、点击路由及清理边界；不代表 Android 厂商通知分组或真机点击体验已通过。
 

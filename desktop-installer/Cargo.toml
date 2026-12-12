@@ -1,6 +1,6 @@
 [package]
 name = "codex-mobile-bridge-installer"
-version = "2.2.3-preview.3"
+version = "2.2.3"
 description = "Codex Mobile Bridge Native Windows Installer (Rust + WebView2)"
 edition = "2021"
 

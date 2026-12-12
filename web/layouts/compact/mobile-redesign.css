@@ -197,9 +197,9 @@
     color:var(--action-ink,#fff);
   }
 
-  /* Reclaim 36px tab strip height when workbench sheet is closed */
-  #chat:not(.workbench-active)>.workbench-tabs,
-  .ds-conversation:not(.workbench-active)>.workbench-tabs{
+  /* Reclaim 36px tab strip height when workbench sheet is closed unless pinned */
+  #chat:not(.workbench-active):not([data-workspace-mode="pinned"])>.workbench-tabs,
+  .ds-conversation:not(.workbench-active):not([data-workspace-mode="pinned"])>.workbench-tabs{
     display:none;
   }
 
@@ -323,12 +323,6 @@
   }
 
   /* 5. Readable AI Process & Code Ergonomics */
-  .chat-turn-completion{
-    min-height:34px;
-    padding:5px 12px;
-    font-size:12px;
-    border-radius:999px;
-  }
   .edited-files-card{
     border-radius:14px;
     padding:10px 14px;

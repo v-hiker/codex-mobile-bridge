@@ -12,7 +12,7 @@ Status: implemented
 
 1. **流式 JSON 块（`- { ... }`）**：复用 `_parse_flow_object()` 的双引号 YAML 反斜线续行、换行折叠与重复键拒绝检查，仅采纳结构为 `{"insert": [{"id": "codex-mobile-desktop", ...}]}` 的顶层插入块。
 2. **缩进块式 YAML（`- insert:`）**：通过专用受限解析器 `_parse_block_insert()` 与 `_parse_block_scalar()` 仅解析含单个条目的序列，严格要求插件键集合精确为 `{"id", "name", "config"}`、`id == "codex-mobile-desktop"`、`config` 键集合精确为 `{"configPath"}`，对 `!!js` 标签、别名（`*alias`）、制表符缩进、多条目与重复键均 fail-closed 返回 `None`；若无标记匹配仍出现多处有效接入则抛出重复配置错误。
-3. **不放松后续所有权校验**：无标记识别只负责定位条目与替换区间，所有权、路径约束及 `mobile-host.mjs` 摘要校验仍完全交由 `verified_directory()`、[插件兼容性](../feature/2026-10-29-dsh-mobile-and-plugin-compatibility.md) 与 [已删除接入目录修复](./2026-11-11-dsh-missing-connector-repair.md) 执行；若旧目录缺失仍要求显式确认恢复并重新写回规范注释标记。
+3. **不放松后续所有权校验**：无标记识别只负责定位条目与替换区间，所有权、路径约束及 `mobile-host.mjs` 摘要校验完全交由 `verified_directory()` 结合上游 `v2.2.3` 引入的 [provenance.py](../../../../bridge/clients/deepseek/provenance.py) 私密安装凭据（`~/.dsh/.codex-mobile-bridge/installations/<sha256>.json`）以及 [已删除接入目录修复](./2026-11-11-dsh-missing-connector-repair.md) 执行；若旧目录缺失仍要求显式确认恢复并重新写回规范注释标记。
 
 ## Alternatives considered
 

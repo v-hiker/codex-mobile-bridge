@@ -13,8 +13,7 @@
   function api(input) {try {return apiPath(typeof input==='string'||input instanceof URL?String(input):input.url);} catch {return null;}}
   function signalError(){return new DOMException('Channel changed','AbortError');}
   let current=null, preview=null, target=location.origin, seq=0, down=false, failures=0, cycle=0, verifying=0, lastRace=0, backoff=3000, timer=0;
-  let directReads=new AbortController();
-  const requests=new Map(), peers=new Set();
+  const reads=new Set(), requests=new Map(), peers=new Set();
   const native = action => window.prompt('codexbridge-channels:__BRIDGE_CLIPBOARD_TOKEN__',action);
   let confirmAt=0, trafficVersion=0, proofTrafficVersion=0;
   let nextLanCheck=0, lastProof=-Infinity, lastTraffic=-Infinity, lastReport=-Infinity;
@@ -22,7 +21,15 @@
   function autoRoute(reason){
     let menu;try{menu=JSON.parse(native('read'));}catch{return;}
     if(!menu?.rows || !menu.current)return;
-    const first=reason==='outage',prefer=reason==='prefer',lan=url=>url.startsWith('http://');
+    const lan=url=>url.startsWith('http://');
+    if(reason==='network'){
+      // A lost local network is enough to try a verified public candidate;
+      // it is not proof that the gateway is offline. Keep slow confirmation.
+      if(menu.localNetwork&&lan(menu.current))return;
+      reason=menu.localNetwork?'prefer':'retry';
+      if(reason==='prefer')nextLanCheck=performance.now()+90000;
+    }
+    const first=reason==='outage',prefer=reason==='prefer';
     const targets=menu.mode==='manual'?[]:menu.rows.map(row=>row.url).filter(url=>
       url!==menu.current && (lan(url)?menu.localNetwork:!prefer&&lan(menu.current)));
     if(targets.length)native(reason+':'+JSON.stringify(targets));
@@ -72,47 +79,35 @@
     }else if(m.type==='data')call.stream?.enqueue(new Uint8Array(m.bytes));
     else if(m.type==='end'){call.stream?.close();finish(m.id);}
   }
-  async function readDirect(input, options, caller, route){
-    if(!caller)return direct(input,{...options,signal:route});
-    if(typeof AbortSignal.any==='function')return direct(input,{...options,signal:AbortSignal.any([caller,route])});
-    const controller=new AbortController();
-    const release=()=>{
-      caller.removeEventListener('abort',cancel);route.removeEventListener('abort',cancel);
-    };
-    const cancel=()=>{controller.abort(caller.aborted?caller.reason:route.reason);release();};
-    caller.addEventListener('abort',cancel);route.addEventListener('abort',cancel);
-    if(caller.aborted||route.aborted)cancel();
-    try{
-      const response=await direct(input,{...options,signal:controller.signal});
-      if(!response.body){release();return response;}
-      const reader=response.body.getReader();
-      reader.closed.then(release,release);
-      const body=new ReadableStream({
-        async pull(stream){
-          const {done,value}=await reader.read();
-          if(done)stream.close();else stream.enqueue(value);
-        },
-        cancel(reason){return reader.cancel(reason);}
-      },{highWaterMark:0});
-      // A constructed Response does not inherit the native URL, header guard or redirect state.
-      const retainMetadata=result=>{
-        for(const key of ['url','redirected','type','headers'])Object.defineProperty(result,key,{value:response[key]});
-        result.clone=()=>retainMetadata(Response.prototype.clone.call(result));
-        return result;
-      };
-      return retainMetadata(new Response(body,response));
-    }catch(error){release();throw error;}
-  }
   async function routed(input, options){
     const path=api(input);if(!path)return direct(input,options);
     const req=new Request(input,options),method=req.method,started=performance.now();
     if(!['GET','HEAD','POST'].includes(method))throw new TypeError('Unsupported gateway method');
     if(!current){
       if(method==='POST'){const response=await direct(input,options);if(response.ok&&!response.redirected&&!current)traffic(path,started);return response;}
-      const route=directReads.signal,caller=(options?.signal||input?.signal)?req.signal:null;
-      const response=await readDirect(input,options,caller,route);
-      if(response.ok && !response.redirected && !current && !route.aborted && !caller?.aborted)traffic(path,started);
-      return response;
+      const caller=options?.signal||input?.signal||null;
+      const abort=new AbortController(), cancel=()=>abort.abort(caller.reason);reads.add(abort);
+      const release=()=>{reads.delete(abort);caller?.removeEventListener('abort',cancel);};
+      if(caller){caller.addEventListener('abort',cancel,{once:true});if(caller.aborted)cancel();}
+      try{
+        const response=await direct(input,{...options,signal:abort.signal});
+        if(response.ok && !response.redirected && !current && !abort.signal.aborted)traffic(path,started);
+        if(!response.body){release();return response;}
+        // Fetch resolves at the headers. Keep this read cancellable until its
+        // body ends, otherwise a half-read old response blocks fresh updates.
+        const reader=response.body.getReader();void reader.closed.then(release,release);
+        const body=new ReadableStream({
+          async pull(controller){try{const {done,value}=await reader.read();if(done){release();controller.close();}else controller.enqueue(value);}catch(error){release();controller.error(error);}},
+          cancel(reason){release();return reader.cancel(reason);}
+        },{highWaterMark:0});
+        // A constructed Response does not inherit the native URL, header guard or redirect state.
+        const retainMetadata=result=>{
+          for(const key of ['url','redirected','type','headers'])Object.defineProperty(result,key,{value:response[key]});
+          result.clone=()=>retainMetadata(Response.prototype.clone.call(result));
+          return result;
+        };
+        return retainMetadata(new Response(body,{status:response.status,statusText:response.statusText,headers:response.headers}));
+      }catch(error){release();throw error;}
     }
     const peer=current,id=++seq,body=method==='POST'?await req.arrayBuffer():null;
     if(req.signal.aborted || peer!==current)throw signalError();
@@ -174,8 +169,12 @@
       },true);
     },
     check(reason){
-      if(reason==='network')nextLanCheck=0;
-      if(document.hidden || verifying || preview)return;
+      if(document.hidden || preview)return;
+      if(reason==='network'){
+        nextLanCheck=0;confirmAt=0;backoff=3000;lastRace=0;
+        autoRoute('network');
+      }
+      if(verifying)return;
       if(reason==='tick' && !failures && performance.now()-lastTraffic<30000 && performance.now()-lastProof<90000){preferLan();return;}
       if(performance.now()<confirmAt)return;
       const id=++cycle;verifying=id;proofTrafficVersion=trafficVersion;
@@ -205,7 +204,7 @@
         if(native('ready:'+nonce)!=='accepted'){reject();return;}
         detach();const prev=current;current=peer.port?peer:null;preview=null;target=next;
         ++cycle;verifying=0;clearTimeout(timer);failures=0;backoff=3000;lastRace=0;lastTraffic=-Infinity;lastProof=performance.now();nextLanCheck=0;
-        directReads.abort(signalError());directReads=new AbortController();
+        for(const a of [...reads])a.abort(signalError());reads.clear();
         for(const c of [...requests.values()])if(c.peer===prev && c.method!=='POST')c.abort();
         reap(prev);if(!current)reap(peer);state(false);
         window.dispatchEvent(new Event('bridge-channel-changed'));

@@ -200,22 +200,19 @@ def write_private(path, content):
         temporary.unlink(missing_ok=True)
 
 
-def _same_gateway_family(own_image, peer_image):
-    if peer_image == own_image:
-        return True
-    # Frozen Windows Codex adapters execute from a retained private bundle copy
-    # under bridge-desktop-runtime/records/bundles/<sha256>/codex-mobile-gateway.exe
-    # while the gateway runs from its installation directory. Both still pass
-    # same-user, same-session, private-pipe DACL, and 64-hex token checks.
-    return (Path(own_image).name.casefold() == 'codex-mobile-gateway.exe' and
-            Path(peer_image).name.casefold() == 'codex-mobile-gateway.exe')
-
-
-def require_peer(conn, *, server, expected=None):
+def require_peer(conn, *, server, expected=None, verify_image=None):
     peer = identity(peer_pid(conn, server=server))
-    if (not _same_gateway_family(identity(os.getpid())['image'], peer['image']) or
-            expected is not None and any(peer.get(key) != expected.get(key) for key in ('pid', 'created', 'session', 'image'))):
+    if expected is not None and any(peer.get(key) != expected.get(key) for key in ('pid', 'created', 'session', 'image')):
         raise PermissionError('本机服务与当前网关进程不匹配')
+    if verify_image is None:
+        if peer['image'] != identity(os.getpid())['image']:
+            raise PermissionError('本机服务与当前网关进程不匹配')
+    else:
+        # Only the owning protocol can authorize a relocated role. The OS still
+        # supplies the PID, user/session and birth; callers cannot claim them.
+        verify_image(peer)
+        if identity(peer['pid']) != peer:
+            raise PermissionError('本机服务进程在核验期间已变化')
     return peer
 
 

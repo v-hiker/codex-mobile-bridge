@@ -7,6 +7,7 @@ from pathlib import Path
 import secrets
 import subprocess
 import sys
+import logging
 import threading
 import time
 import uuid
@@ -175,7 +176,9 @@ def inherited_cli(arguments):
     config = _read(directory(home)/'settings.json')
     if config.get('version') != VERSION or config.get('home') != str(home):
         raise ValueError('原生辅助调用配置不匹配')
-    cli = codex_launch.registered_cli(config)
+    from .desktop_runtime_selection import active_cli
+    active = active_cli(home)
+    cli = str(active) if active is not None else codex_launch.registered_cli(config)
     if (Path(cli).resolve() == Path(sys.executable).resolve() or
             codex_launch.owned_launcher(cli,directory(home))):
         raise ValueError('原生辅助调用不能重新进入网关')
@@ -196,7 +199,16 @@ def _verify(record):
 
 class MetadataClient:
     def __init__(self, profile, record):
-        self.service = LocalService(profile, NAME)
+        from .desktop_runtime import require_adapter_image, settings
+        def verify_peer(peer):
+            _verify(record)
+            if any(peer.get(key) != record['adapter'].get(key) for key in ('pid', 'created', 'session', 'image')):
+                raise ValueError('原生元数据连接进程与当前记录不匹配')
+            config = settings(record['home'])
+            if config is None:
+                raise ValueError('原生元数据连接配置已变化')
+            require_adapter_image(config, peer)
+        self.service = LocalService(profile, NAME, peer_verifier=verify_peer)
         self.record = record
         self.closed = False
 
@@ -251,14 +263,17 @@ def ordinary_run(configuration, arguments):
     selected_app = codex_launch.selected_application(parent['image'], record)
     from .desktop_runtime import takeover_disabled
     disabled = takeover_disabled(home)
-    if selected_app and record.get('cliRelative') is not None:
-        cli = codex_launch.bundled_cli(parent['image'], record['cliRelative'])
+    from .desktop_runtime_selection import active_cli
+    if selected_app:
+        active = active_cli(home, application=parent['image'])
+        cli = str(active) if active is not None else codex_launch.registered_cli(
+            {**record, 'application': parent['image']})
     else:
         try:
-            cli = (codex_launch.registered_cli(record) if selected_app else
-                   codex_launch.bundled_cli(parent['image']))
+            cli = codex_launch.bundled_cli(parent['image'])
         except ValueError:
-            cli = codex_launch.registered_cli(record)
+            active = active_cli(home)
+            cli = str(active) if active is not None else codex_launch.registered_cli(record)
     current_home = Path(os.environ.get('CODEX_HOME') or Path(os.environ['USERPROFILE'])/'.codex').resolve()
     sqlite_home = Path(os.environ.get('CODEX_SQLITE_HOME') or current_home).resolve()
     if current_home != home or sqlite_home != home or not selected_app or disabled:
@@ -379,7 +394,9 @@ def _serve(config, app, arguments, initialize, env, native, *, dispatcher=None):
     def handle(connection):
         try:
             with connection:
-                native.require_peer(connection, server=True)
+                from .desktop_runtime import require_gateway_image
+                native.require_peer(connection, server=True,
+                                    verify_image=lambda peer: require_gateway_image(config, peer))
                 pipe = native.byte_stream(connection)
                 deadline = time.monotonic() + 95
                 message = read_packet(lambda size: pipe.recv(size, timeout=deadline-time.monotonic()))
@@ -403,8 +420,8 @@ def _serve(config, app, arguments, initialize, env, native, *, dispatcher=None):
                 except (OSError, ValueError, AppServerError, EOFError) as exc:
                     response = {'ok': False, 'error': str(exc), 'notSent': not dispatched or isinstance(exc, AppServerRequestNotSent)}
                 write_packet(lambda data: pipe.send(data, timeout=5), response)
-        except (OSError, ValueError, EOFError, KeyError, TypeError):
-            pass
+        except (OSError, ValueError, EOFError, KeyError, TypeError) as exc:
+            logging.getLogger(__name__).warning('Codex local metadata peer rejected: %s', exc)
         finally:
             slots.release()
 

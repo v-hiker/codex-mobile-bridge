@@ -316,13 +316,13 @@ class DesktopSessions:
     def _make_deepseek(self):
         binding = self.config.get('deepseekManualBinding')
         if binding:
-            from bridge.clients.deepseek.manual import ManualDeepSeek
+            from bridge.clients.deepseek.manual import ManualDeepSeek, PluginUpgradeRequired
             try:
                 adapter = ManualDeepSeek(binding['file'], binding['instanceId'])
                 self.deepseek_restore_error = None
                 return adapter
             except (OSError, ValueError, TypeError, KeyError) as exc:
-                self.deepseek_restore_error = '手动 DSH 绑定无法验证，请重新绑定；不会切换到其他实例'
+                self.deepseek_restore_error = str(exc) if isinstance(exc, PluginUpgradeRequired) else '手动 DSH 绑定无法验证，请重新绑定；不会切换到其他实例'
                 raise BridgeUnavailable(self.deepseek_restore_error) from exc
         adapter = DeepSeek(self.directory/'deepseek',
                            str(self.instance.profile.home) if self.instance else self.config.get('deepseekHome'))
@@ -331,7 +331,8 @@ class DesktopSessions:
                 adapter.use_existing(self.config['deepseekAdapterDirectory'])
                 self.deepseek_restore_error = None
             except (OSError, ValueError, TypeError) as exc:
-                self.deepseek_restore_error = '已有 Harness 接入无法验证，请重新扫描'
+                from bridge.clients.deepseek.provenance import ProvenanceError
+                self.deepseek_restore_error = str(exc) if isinstance(exc, ProvenanceError) else '已有 Harness 接入无法验证，请重新扫描'
                 self.config.setdefault('setup', {})['deepseek'] = {'setupStatus': 'failed', 'reason': self.deepseek_restore_error}
                 raise BridgeUnavailable(self.deepseek_restore_error) from exc
         return adapter
@@ -1696,20 +1697,22 @@ class DesktopSessions:
             if not turns or turns[-1]['id'] != boundary:
                 turns.append({'id': boundary, 'messages': [], 'actionable': False,
                               'status': message.get('turnStatus'),
-                              'completionKnown': message.get('turnStatus') in ('completed', 'interrupted', 'failed')})
+                              'completionKnown': message.get('turnCompletionKnown') is not False and
+                              message.get('turnStatus') in ('completed', 'interrupted', 'failed')})
             if message.get('turnStatus'):
                 turns[-1]['status'] = message['turnStatus']
-                turns[-1]['completionKnown'] = message['turnStatus'] in ('completed', 'interrupted', 'failed')
+                turns[-1]['completionKnown'] = (message.get('turnCompletionKnown') is not False and
+                                               message['turnStatus'] in ('completed', 'interrupted', 'failed'))
             normalized = dict(message, kind=message.get('kind') or message.get('type') or message.get('role', 'unknown'))
             turns[-1]['messages'].append(normalized)
             for source, target in (('turnStartedAt', 'startedAt'), ('turnCompletedAt', 'completedAt')):
                 if message.get(source) is not None:
                     turns[-1][target] = message[source]
-        for turn in turns[:-1]:
-            if not turn.get('status') and any(row.get('phase') == 'final_answer' for row in turn['messages']):
-                turn.update(status='completed', completionKnown=True)
         if turns and not turns[-1].get('status'):
-            turns[-1]['status'] = session.get('turnStatus') or ('inProgress' if session.get('status') == 'active' else 'completed')
+            turns[-1]['status'] = session.get('turnStatus') or ('inProgress' if session.get('status') == 'active' else 'unknown')
+        for turn in turns:
+            if not turn.get('status'):
+                turn['status'] = 'unknown'
         return turns
 
     def sync_watch_source(self, provider, sid):
@@ -4483,7 +4486,7 @@ class DesktopSessions:
                 self.client_cache = None
             return self._accounts_public(provider, result)
 
-    def workspace_bridge(self, provider, sid, *, host_files=False, path=''):
+    def workspace_bridge(self, provider, sid, *, host_files=False, path='', terminal=False):
         # Obtain the root from the desktop, never from a browser-supplied path.
         self.require_enabled(provider)
         if not isinstance(sid, str) or not sid or len(sid) > 512:
@@ -4515,10 +4518,13 @@ class DesktopSessions:
                 # Keep the stale session cwd out of host navigation. Its saved
                 # native record supplies the initial host directory instead.
                 root = None
-            else:
+            elif not terminal:
                 raise BridgeUnavailable('ZCode 原会话项目目录已失效，请重新选择有效项目')
         if provider == 'claude' and str(row.get('host', '')).startswith('wsl-claude:'):
             return WslClaudeWorkspace(self, sid, row)
+        if terminal and (row.get('host') not in (None, 'local') or
+                         (provider == 'claude' and row.get('backend') == 'cowork')):
+            raise ValueError('此接入暂不支持手机终端')
         history_path = None
         if host_files:
             if row.get('host') not in (None, 'local'):
@@ -4535,8 +4541,8 @@ class DesktopSessions:
                         reader = getattr(self.adapters[provider], 'record_path', None)
                         row['_recordPath'] = reader(sid) if reader else None
                     history_path = row['_recordPath']
-        else:
-            Workspace(root)  # Project-scoped writes/terminals require an original local project.
+        elif not terminal:
+            Workspace(root)  # Project file operations keep their original root boundary.
         return DesktopWorkspace(self, provider, sid, root, history_path=history_path, epoch=epoch)
 
     def antigravity_management(self, value):
@@ -4827,7 +4833,9 @@ class DesktopWorkspace:
         from bridge.app.service import Bridge
         with self.manager.locks[self.provider]:
             self.manager.require_enabled(self.provider)
-        return Bridge.terminal(self, self.identifier, owner, action, params)
+            if self.epoch is not None and (self.manager.binding_epochs[self.provider] != self.epoch or self.manager.binding_changes[self.provider]):
+                raise BridgeUnavailable('客户端状态已变化，请重试')
+            return Bridge.terminal(self, self.identifier, owner, action, params)
 
 
 class WslClaudeWorkspace:

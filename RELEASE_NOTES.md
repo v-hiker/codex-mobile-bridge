@@ -1,3 +1,97 @@
+<a id="v223"></a>
+## v2.2.3 · 云接入、聊天阅读与跨平台体验升级
+
+相较 v2.2.2，本次新增云接入与鸿蒙安装包，重新整理网关界面和聊天布局，完善完整回答阅读、实时同步及原生客户端适配。**建议网关与手机 App 配套更新，以适配新版 Codex App 原生连接。**
+
+- **新增云账号与多电脑接入**：支持官方或自部署云服务，独立管理多个账号、电脑和设备授权。手机提供加密云连接与可选 P2P，浏览器可通过独立授权访问工作台，并支持扫码配对、云电脑管理和文件下载。 [PR #132](https://github.com/try2love/codex-mobile-bridge/pull/132)
+- **全新网关概览**：集中查看客户端、账号额度、设备和最近活动，各主要页面共用网关状态条；连接地址支持复制、打开和扫码，常用操作更集中。 [#268](https://github.com/try2love/codex-mobile-bridge/issues/268)、[PR #301](https://github.com/try2love/codex-mobile-bridge/pull/301)
+- **更清晰的网络设置**：按使用场景组织连接方式，支持独立保存和连接引导；同端口入口调整无需重启整个网关。完善网络自动恢复，修复 Mac Tailscale 状态检测，并新增文件访问授权引导。 [#45](https://github.com/try2love/codex-mobile-bridge/issues/45)、[#279](https://github.com/try2love/codex-mobile-bridge/issues/279)、[#291](https://github.com/try2love/codex-mobile-bridge/issues/291)、[PR #285](https://github.com/try2love/codex-mobile-bridge/pull/285)
+- **优化聊天缓存与完整回答阅读**：改善最近内容预取和缓存复用，进入会话优先展示已有内容，后台补充最新消息。普通模型回答自动读取完整正文，复用已保存的全文，并保留阅读位置和展开状态。
+- **统一过程展示与自定义布局**：改善 Codex、Claude、DeepSeek、ZCode 和 Antigravity 的回答、工具和过程卡片，支持整轮及内层过程折叠。分别调整宽窄屏字号、间距、消息操作按钮和工作区标签，提供交互预览、拖动调整及恢复默认设置。同一网关的不同连接入口共享显示偏好。 [#143](https://github.com/try2love/codex-mobile-bridge/issues/143)、[#144](https://github.com/try2love/codex-mobile-bridge/issues/144)、[#253](https://github.com/try2love/codex-mobile-bridge/issues/253)、[#269](https://github.com/try2love/codex-mobile-bridge/issues/269)
+- **完善文件变更阅读与宿主机引用**：在聊天中按文件查看增删行数、原生补丁和语法高亮，支持折叠、换行及按需读取。可直接选择宿主机上的文件或文件夹添加引用；原项目目录失效时，可选择在同一电脑的用户目录打开终端。
+- **完善 Codex 原生连接**：适配新版 Codex 的启动调用和运行时选择，改善普通启动后的接入恢复。修复 Mac 原生工具启动链的签名兼容问题及 Windows 辅助 CLI 调用失败，并提供明确的“解除桌面 App 接管”操作。 [#280](https://github.com/try2love/codex-mobile-bridge/issues/280)、[#284](https://github.com/try2love/codex-mobile-bridge/issues/284)、[PR #289](https://github.com/try2love/codex-mobile-bridge/pull/289)
+- **补齐 Codex 原生交互**：显示 Codex 原生生成图片，完善过程图片的按需读取与显示设置；支持通过原生“继续”恢复中断任务，完善权限切换和状态读取。释放单条 CLI 聊天时只处理所选连接，保留其他会话，并明确显示原生连接仍待释放的状态。 [#281](https://github.com/try2love/codex-mobile-bridge/issues/281)、[#282](https://github.com/try2love/codex-mobile-bridge/issues/282)、[#286](https://github.com/try2love/codex-mobile-bridge/issues/286)、[PR #283](https://github.com/try2love/codex-mobile-bridge/pull/283)
+- **适配 Antigravity 2.38 模型与工具**：支持 Orchestrator 分组、规划与执行模型配置及思考强度，后台刷新模型目录并保留正在编辑的选择。完善批量文件编辑、计划、Swarm 概览和子代理日志。 [#308](https://github.com/try2love/codex-mobile-bridge/issues/308)、[#303](https://github.com/try2love/codex-mobile-bridge/issues/303)、[PR #310](https://github.com/try2love/codex-mobile-bridge/pull/310)、[PR #311](https://github.com/try2love/codex-mobile-bridge/pull/311)、[PR #305](https://github.com/try2love/codex-mobile-bridge/pull/305)、[PR #306](https://github.com/try2love/codex-mobile-bridge/pull/306)
+- **降低读取开销，完善跨平台操作**：减少重复进程扫描、目录读取和后台详查，改善聊天、模型列表及任务面板响应。完善 Windows / Linux Antigravity 发现、账号切换和生命周期处理，改善分支设置继承，以及数据库短暂不可读后的操作恢复。 [#302](https://github.com/try2love/codex-mobile-bridge/issues/302)、[#307](https://github.com/try2love/codex-mobile-bridge/issues/307)、[#295](https://github.com/try2love/codex-mobile-bridge/issues/295)、[PR #304](https://github.com/try2love/codex-mobile-bridge/pull/304)、[PR #309](https://github.com/try2love/codex-mobile-bridge/pull/309)、[PR #296](https://github.com/try2love/codex-mobile-bridge/pull/296)、[PR #297](https://github.com/try2love/codex-mobile-bridge/pull/297)、[PR #278](https://github.com/try2love/codex-mobile-bridge/pull/278)、[PR #290](https://github.com/try2love/codex-mobile-bridge/pull/290)
+- **订阅式实时同步与手机连接恢复**：聊天列表、客户端状态、消息增量、终端和通知共用更新订阅，减少空闲时的重复查询。改善网络切换、返回前台及通知直达聊天后的恢复，保留当前页面、草稿和阅读位置；取消离开页面后可继续同步。 [PR #287](https://github.com/try2love/codex-mobile-bridge/pull/287)
+- **更可靠的任务通知与客户端更新提醒**：完善长会话、任务异常和恢复后的完成通知，优化活跃聊天的通知读取。Android、iOS 和鸿蒙新增客户端版本提醒，支持独立开关和跳过指定版本。 [#312](https://github.com/try2love/codex-mobile-bridge/issues/312)、[PR #313](https://github.com/try2love/codex-mobile-bridge/pull/313)、[PR #276](https://github.com/try2love/codex-mobile-bridge/pull/276)
+- **新增鸿蒙安装包交付**：提供未签名 HAP、客户端源码和签名安装说明，支持多电脑连接、云接入、原生复制、文件上传下载、离线历史及更新检查，完善文件选择、网页下载和原生弹窗处理。 [PR #248](https://github.com/try2love/codex-mobile-bridge/pull/248)、[PR #273](https://github.com/try2love/codex-mobile-bridge/pull/273)、[PR #274](https://github.com/try2love/codex-mobile-bridge/pull/274)、[PR #294](https://github.com/try2love/codex-mobile-bridge/pull/294)
+
+请直接覆盖安装，不要先卸载或清除数据，以保留账号、配置、手机绑定和草稿。云接入需使用兼容的配套服务；鸿蒙安装需自行签名，iOS 覆盖安装请沿用原签名身份。桌面与手机版本 **2.2.3**，手机构建号 **144**。
+
+感谢 [@mc373906408](https://github.com/mc373906408)、[@heiqiu47](https://github.com/heiqiu47)、[@windowmmk](https://github.com/windowmmk)、[@ufomaker](https://github.com/ufomaker)、[@TheRealKamisama](https://github.com/TheRealKamisama) 的贡献，以及参与测试与反馈的用户。原作者贡献与后续整合修订分别保留。
+
+### English
+
+Compared with v2.2.2, this release adds cloud access and HarmonyOS packages, refreshes the gateway and chat layouts, and improves full-answer reading, live synchronization and native-client compatibility. **Update the gateway and mobile app together for compatibility with the latest native Codex App connection.**
+
+- **Cloud accounts and multiple computers:** Use the official or a self-hosted service with independent accounts, computers and device authorization. Mobile connections support encryption and optional P2P; browsers use separate authorization. Includes QR pairing, cloud computer management and file downloads. [PR #132](https://github.com/try2love/codex-mobile-bridge/pull/132)
+- **New gateway overview:** View clients, account quotas, devices and recent activity together. Major pages share a gateway status bar, with copy, open and QR actions for connection addresses. [#268](https://github.com/try2love/codex-mobile-bridge/issues/268), [PR #301](https://github.com/try2love/codex-mobile-bridge/pull/301)
+- **Clearer network settings:** Organize connections by use case with independent saving and setup guidance. Change entries on the same port without restarting the entire gateway. Improve automatic recovery and Mac Tailscale detection, and add file-access authorization guidance. [#45](https://github.com/try2love/codex-mobile-bridge/issues/45), [#279](https://github.com/try2love/codex-mobile-bridge/issues/279), [#291](https://github.com/try2love/codex-mobile-bridge/issues/291), [PR #285](https://github.com/try2love/codex-mobile-bridge/pull/285)
+- **Chat caching and complete answers:** Improve recent-content prefetch and cache reuse, showing saved content first while synchronizing in the background. Automatically load complete model answers and reuse saved full text while preserving reading position and expansion state.
+- **Consistent activity and custom layouts:** Improve answers, tools and activity cards across Codex, Claude, DeepSeek, ZCode and Antigravity, with turn and nested-group folding. Configure wide and narrow layouts independently, including text size, spacing, message actions and workspace tabs. Preview changes, drag to resize and restore defaults. Connection entries for the same gateway share display preferences. [#143](https://github.com/try2love/codex-mobile-bridge/issues/143), [#144](https://github.com/try2love/codex-mobile-bridge/issues/144), [#253](https://github.com/try2love/codex-mobile-bridge/issues/253), [#269](https://github.com/try2love/codex-mobile-bridge/issues/269)
+- **File changes and host references:** Read added/deleted line counts, native patches and syntax highlighting per file, with folding, wrapping and on-demand loading. Reference host files and folders directly. If a project directory is unavailable, choose to open a terminal in the user directory on the same computer.
+- **Native Codex connections:** Adapt to newer startup actions and runtime selection, and improve recovery after normal launches. Fix Mac native-tool signing compatibility and Windows auxiliary CLI invocation, with an explicit action to release desktop App integration. [#280](https://github.com/try2love/codex-mobile-bridge/issues/280), [#284](https://github.com/try2love/codex-mobile-bridge/issues/284), [PR #289](https://github.com/try2love/codex-mobile-bridge/pull/289)
+- **Native Codex interactions:** Display natively generated images with improved lazy loading and display settings. Resume interrupted tasks through the native Continue action and improve permission controls and state reads. Releasing a CLI chat affects only the selected connection and clearly reports native connections still awaiting release. [#281](https://github.com/try2love/codex-mobile-bridge/issues/281), [#282](https://github.com/try2love/codex-mobile-bridge/issues/282), [#286](https://github.com/try2love/codex-mobile-bridge/issues/286), [PR #283](https://github.com/try2love/codex-mobile-bridge/pull/283)
+- **Antigravity 2.38 models and tools:** Support Orchestrator groups, planning/execution models and thinking levels. Refresh model catalogues without replacing selections being edited. Improve batch file edits, plans, Swarm overviews and sub-agent logs. [#308](https://github.com/try2love/codex-mobile-bridge/issues/308), [#303](https://github.com/try2love/codex-mobile-bridge/issues/303), [PR #310](https://github.com/try2love/codex-mobile-bridge/pull/310), [PR #311](https://github.com/try2love/codex-mobile-bridge/pull/311), [PR #305](https://github.com/try2love/codex-mobile-bridge/pull/305), [PR #306](https://github.com/try2love/codex-mobile-bridge/pull/306)
+- **Lower reading overhead and better cross-platform operation:** Reduce repeated process scans, directory reads and background detail queries. Improve Antigravity discovery, account switching and lifecycle handling on Windows/Linux, branch-setting inheritance and recovery from temporary database read failures. [#302](https://github.com/try2love/codex-mobile-bridge/issues/302), [#307](https://github.com/try2love/codex-mobile-bridge/issues/307), [#295](https://github.com/try2love/codex-mobile-bridge/issues/295), [PR #304](https://github.com/try2love/codex-mobile-bridge/pull/304), [PR #309](https://github.com/try2love/codex-mobile-bridge/pull/309), [PR #296](https://github.com/try2love/codex-mobile-bridge/pull/296), [PR #297](https://github.com/try2love/codex-mobile-bridge/pull/297), [PR #278](https://github.com/try2love/codex-mobile-bridge/pull/278), [PR #290](https://github.com/try2love/codex-mobile-bridge/pull/290)
+- **Subscription-based updates and mobile recovery:** Share update subscriptions across chat lists, client state, message changes, terminals and notifications, reducing idle queries. Improve network switching, foreground recovery and notification navigation while preserving the current page, drafts and reading position. Resume synchronization after cancelled navigation. [PR #287](https://github.com/try2love/codex-mobile-bridge/pull/287)
+- **Task notifications and mobile update reminders:** Improve completion and error alerts for long chats and recovered tasks, with lighter reads for active chats. Android, iOS and HarmonyOS offer version reminders with independent controls and per-version skipping. [#312](https://github.com/try2love/codex-mobile-bridge/issues/312), [PR #313](https://github.com/try2love/codex-mobile-bridge/pull/313), [PR #276](https://github.com/try2love/codex-mobile-bridge/pull/276)
+- **HarmonyOS packages:** Includes an unsigned HAP, client source and signing/install instructions. Supports multiple computers, cloud connections, native copying, uploads/downloads, offline history and update checks, with improved file selection, Web downloads and native dialogs. [PR #248](https://github.com/try2love/codex-mobile-bridge/pull/248), [PR #273](https://github.com/try2love/codex-mobile-bridge/pull/273), [PR #274](https://github.com/try2love/codex-mobile-bridge/pull/274), [PR #294](https://github.com/try2love/codex-mobile-bridge/pull/294)
+
+Install in place without uninstalling or clearing data to retain accounts, settings, phone bindings and drafts. Cloud access requires a compatible service. Sign HarmonyOS packages before installation and retain the existing signing identity for iOS upgrades. Desktop and mobile version: **2.2.3**; mobile build: **144**.
+
+Thanks to [@mc373906408](https://github.com/mc373906408), [@heiqiu47](https://github.com/heiqiu47), [@windowmmk](https://github.com/windowmmk), [@ufomaker](https://github.com/ufomaker), [@TheRealKamisama](https://github.com/TheRealKamisama), and everyone who tested and reported feedback. Original contributions and subsequent integration changes are retained separately.
+
+<a id="v223-preview4"></a>
+## v2.2.3-preview.4 · 聊天阅读升级、布局自定义与连接恢复优化
+
+**2026-12-10 同版本补丁**：改善缓存首屏、完整回答自动补全与重试，减少重复读取，保留运行计时和阅读状态；修复返回前台后的预览刷新。新增内层过程组展开设置，支持拖动调整聊天布局设置中的预览与控制区大小。手机构建号更新为 **141**。
+
+已安装 Preview 4 的用户，请在网关的“应用与维护 → 应用更新 → 历史版本与安装包”中刷新列表，重新选择 **2.2.3-preview.4**，点击“切换版本并重启”；Linux 按提示打开安装包覆盖安装。手机 App 请重新下载并覆盖安装。普通“检查更新”不会将同版本补丁显示为更高版本。[本次补丁源码](https://github.com/try2love/codex-mobile-bridge/tree/a34bb2419023950e095b40c0c672f4e6e06a7ecd)，版本标签保持不变。
+
+本次预览版重点改善手机和 Web 的聊天阅读与操作体验，统一多 Agent 的过程呈现，并完善云连接、Codex 原生接入与客户端更新提醒。建议网关与手机 App 配套更新。
+
+- **统一聊天过程展示**：改善 Codex、Claude、DeepSeek、ZCode 和 Antigravity 的过程卡片、工具输出及回答排版。窄屏优先展示回答，宽屏方便查看执行过程；更新内容和切换窗口宽度时保留阅读位置与展开状态。文件、终端、搜索、浏览器等操作采用统一图标。
+- **新增聊天布局自定义**：分别设置宽屏与窄屏的字号、间距、消息操作按钮、过程折叠和工作区标签。支持调整按钮顺序与显示方式，并提供交互预览、取消修改及恢复默认设置。
+- **改善文件变更阅读**：按文件查看原生补丁、增删行数和语法高亮，按需加载详细内容；可折叠文件与变更片段，并选择换行或横向滚动。
+- **同一网关共享显示偏好**：主题、字体及聊天布局可在同一网关的局域网、公网和云服务入口之间保持一致，手机与 Web 共同使用；不同网关的设置独立保存。
+- **修复 Windows Codex 初始化连接失败**：修复独立运行时与网关安装位置不同导致连接被拒绝的问题，优先选择匹配当前 App 的 CLI，并完善新版 Codex 的一次性启动调用。 [#317](https://github.com/try2love/codex-mobile-bridge/issues/317)
+- **改善云连接与 Codex 原生接入**：云服务处理较慢的准备操作时仍可及时响应心跳；完善 macOS Codex 普通启动时的接入注册、状态识别及管道退出处理。 [PR #132](https://github.com/try2love/codex-mobile-bridge/pull/132)、[PR #289](https://github.com/try2love/codex-mobile-bridge/pull/289)
+- **改善手机连接恢复与电脑管理**：优化切换信道和返回前台后的会话恢复，保留当前聊天与阅读状态。Android、iOS 支持移除本机保存的云电脑连接，保留已有缓存和草稿。
+- **新增客户端版本提醒**：Android、iOS 和鸿蒙客户端可接收版本更新提醒，支持独立开关及跳过指定版本；改善长会话翻页后对新任务异常的提醒。
+- **完善终端目录失效处理**：原项目目录不存在时，可选择在同一台电脑的用户目录打开普通终端，保留原聊天的项目目录设置。
+
+请直接覆盖安装，不要先卸载或清除数据，以保留账号、配置、手机绑定和草稿。Windows 从 Preview 3 升级后，请在任务结束后重新初始化一次 Codex 原生连接；若提示无法核验任务，请确认电脑端没有任务或审批，再按提示继续。
+
+桌面、Android 与鸿蒙版本 **2.2.3-preview.4**；iOS 显示版本 **2.2.3**；手机构建号 **141**。Android 沿用原签名；iOS 覆盖安装需使用原签名身份。鸿蒙提供未签名 HAP、源码和签名安装说明。**v2.2.2 仍为最新稳定版。**
+
+感谢 [@mc373906408](https://github.com/mc373906408) 的云连接和 Codex 原生接入贡献，保留原作者提交。
+
+### English
+
+**Same-version patch, December 10, 2026:** Improve cached first screens, automatic completion of reply bodies and retries; reduce duplicate reads while preserving running timers and reading state. Restore preview refresh after returning to the foreground. Add configurable expansion of nested activity groups and a draggable divider between the chat-layout preview and settings. Mobile build is now **141**.
+
+If Preview 4 is already installed, refresh **History versions and packages** under the gateway's update settings, select **2.2.3-preview.4** again, then choose **Switch version and restart**. On Linux, open the package when prompted and install it in place. Download and install the mobile app again without uninstalling it. The ordinary update check does not identify a same-version patch as a newer version. [Source for these patched packages](https://github.com/try2love/codex-mobile-bridge/tree/a34bb2419023950e095b40c0c672f4e6e06a7ecd); the version tag is unchanged.
+
+This preview improves chat reading and controls on phones and the Web, unifies agent activity presentation, and refines cloud connections, native Codex access and mobile update notifications. Update the gateway and mobile app together.
+
+- **Consistent agent activity:** Improve activity cards, tool output and answer layout across Codex, Claude, DeepSeek, ZCode and Antigravity. Narrow layouts prioritize answers; wide layouts keep activity easy to inspect. Preserve reading position and expansion state across updates and width changes, with consistent file, terminal, search and browser icons.
+- **Custom chat layouts:** Configure text size, spacing, message actions, activity folding and workspace tabs independently for wide and narrow layouts. Reorder or hide actions, preview changes, cancel edits or restore defaults.
+- **Better file-change reading:** View native patches, added/deleted line counts and syntax highlighting per file. Load details on demand, fold files or hunks, and choose wrapping or horizontal scrolling.
+- **Shared display preferences within a gateway:** Keep themes, fonts and chat layouts consistent across the same gateway's LAN, public and cloud entries on mobile and Web. Different gateways retain independent preferences.
+- **Windows Codex initialization fix:** Fix native connections being rejected when the retained runtime and gateway are installed at different paths. Prefer the CLI matching the current App and correctly pass through one-shot startup actions in newer Codex versions. [#317](https://github.com/try2love/codex-mobile-bridge/issues/317)
+- **Cloud and native connection reliability:** Keep cloud heartbeats responsive during slow preparation operations. Improve macOS Codex launch registration, connection-state detection and stdio shutdown. [PR #132](https://github.com/try2love/codex-mobile-bridge/pull/132), [PR #289](https://github.com/try2love/codex-mobile-bridge/pull/289)
+- **Mobile recovery and computer management:** Improve channel switching and foreground recovery while retaining the current chat and reading position. Android and iOS can remove a locally saved cloud computer connection while keeping caches and drafts.
+- **Mobile version reminders:** Add Android, iOS and HarmonyOS update notifications with an independent toggle and per-version skip. Improve alerts for new task errors after paging through long chats.
+- **Missing terminal directories:** When a project directory no longer exists, explicitly choose to open a normal terminal in the user directory on the same computer, preserving the chat's original project setting.
+
+Install in place without uninstalling or clearing data to retain accounts, settings, phone bindings and drafts. After upgrading Windows from Preview 3, reinitialize the Codex native connection once tasks have finished. If task state cannot be verified, check the desktop for tasks or approvals before confirming the recovery prompt.
+
+Desktop, Android and HarmonyOS: **2.2.3-preview.4**. iOS display version: **2.2.3**. Mobile build: **141**. Android retains the existing signing identity; iOS upgrades require the same signing identity. HarmonyOS includes an unsigned HAP, source and signing instructions. **v2.2.2 remains the latest stable release.**
+
+Thanks to [@mc373906408](https://github.com/mc373906408) for cloud and native Codex contributions. Original author commits are retained.
+
 <a id="v223-preview3"></a>
 ## v2.2.3-preview.3 · 网关新概览、Antigravity 适配与连接体验优化
 

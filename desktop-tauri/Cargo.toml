@@ -1,6 +1,6 @@
 [package]
 name = "codex-mobile-bridge"
-version = "2.2.3-preview.3"
+version = "2.2.3"
 description = "Codex Mobile Bridge Desktop Controller (Tauri v2)"
 edition = "2021"
 

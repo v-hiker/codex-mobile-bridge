@@ -156,9 +156,49 @@ def user_display_text(text):
     return text[boundary:].strip("\r\n")
 
 
+def native_activity_type(item):
+    """Use native operation tags; command text and patch contents are not evidence."""
+    kind = item.get('type')
+    if kind in ('fileChange', 'FileChange'):
+        changes = item.get('changes')
+        changes = list(changes.values()) if isinstance(changes, dict) else changes
+        if not isinstance(changes, list) or not changes:
+            return 'file-diff'
+        operations = set()
+        for change in changes:
+            if not isinstance(change, dict):
+                return 'file-diff'
+            native = change.get('kind', change.get('type'))
+            operation = native.get('type') if isinstance(native, dict) else native
+            move_path = (native if isinstance(native, dict) else change).get('move_path')
+            if not isinstance(operation, str):
+                return 'file-diff'
+            category = {'add': 'file-create', 'delete': 'file-delete', 'update': 'file-edit'}.get(operation)
+            if category == 'file-edit' and isinstance(move_path, str) and move_path:
+                category = 'file-move'
+            if category is None:
+                return 'file-diff'
+            operations.add(category)
+        return next(iter(operations)) if len(operations) == 1 else 'file-diff'
+    if kind == 'webSearch':
+        action = item.get('action')
+        action_type = action.get('type') if isinstance(action, dict) else None
+        return {'search': 'web-search', 'openPage': 'web-read', 'findInPage': 'web-read'}.get(action_type) if isinstance(action_type, str) else None
+    return {'plan': 'plan', 'planImplementation': 'plan', 'sleep': 'wait',
+            'subAgentActivity': 'agent', 'collabAgentToolCall': 'collaboration'}.get(kind)
+
+
 def normalize_item(item, *, image_cache=None, include_body=True, retain_transfer_attachments=False):
     kind = item.get("type", "unknown")
     row = {"id": item.get("id"), "kind": kind, "status": item.get("status")}
+    activity_type = native_activity_type(item)
+    if activity_type:
+        row['activityType'] = activity_type
+    if kind == 'commandExecution' and isinstance(item.get('commandActions'), list):
+        # The native parser is best-effort. Preserve all positions, including
+        # unknown actions, without copying the command body into metadata.
+        row['commandActions'] = [{'type': action['type']} if isinstance(action, dict) and isinstance(action.get('type'), str) else {}
+                                 for action in item['commandActions']]
     if item.get("timestamp") is not None:
         row["timestamp"] = item["timestamp"]
         if item.get('_timestampSource'):
@@ -167,6 +207,33 @@ def normalize_item(item, *, image_cache=None, include_body=True, retain_transfer
         row['_syntheticId'] = True
     if kind == 'reasoning':
         row.update({field: item[field] for field in ('model', 'effort') if field in item})
+    if kind == 'subAgentActivity' and isinstance(item.get('agentThreadId'), str):
+        event = item.get('kind')
+        labels = {'started': '已启动子智能体', 'completed': '子智能体已完成',
+                  'interrupted': '子智能体已停止', 'interacted': '与子智能体协作'}
+        if event in labels:
+            row.update(role='activity', title=labels[event], text='',
+                       agentEvent={'event': event, 'agents': [{'id': item['agentThreadId'],
+                                   'name': str(item.get('agentPath') or '子智能体')[:256]}]})
+            return row
+    if kind == 'collabAgentToolCall':
+        states = item.get('agentsStates') or {}
+        agents = []
+        for identifier in (item.get('receiverThreadIds') or [])[:128]:
+            if not isinstance(identifier, str):
+                continue
+            state = states.get(identifier) or {}
+            if not isinstance(state, dict):
+                state = {}
+            status = state.get('status')
+            agents.append({'id': identifier, 'name': str(state.get('agentNickname') or identifier[:8])[:256],
+                           'status': status if status in ('pendingInit', 'running', 'completed', 'errored', 'shutdown', 'notFound') else 'unknown'})
+        if agents:
+            # The call's own completion says nothing about its receivers.
+            row['agentEvent'] = {'event': 'observed', 'agents': agents}
+    if kind == 'contextCompaction':
+        row.update(role='activity', title='已整理上下文', text='')
+        return row
     if kind == 'imageGeneration':
         row.update(role='activity', title='图片预览', text='')
         if item.get('status') == 'completed' and (content := generated_image_content(item.get('result'))):
@@ -245,7 +312,7 @@ def normalize_item(item, *, image_cache=None, include_body=True, retain_transfer
             output = clean["result"]
         else:
             output, images = extract(source)
-        row.update(role="activity", title=" · ".join(str(x) for x in (item.get("server"), item.get("tool", item.get("toolName"))) if x), text=json_body(item.get("arguments", {})), output=json_body(output))
+        row.update(role="activity", title=" ".join(str(x) for x in (item.get("server"), item.get("tool", item.get("toolName"))) if x), text=json_body(item.get("arguments", {})), output=json_body(output))
         tool = item.get('tool') or item.get('toolName')
         if isinstance(tool, str) and tool:
             row['toolName'] = (str(item['server']) + '.' + tool if item.get('server') else tool)[:160]
@@ -399,6 +466,18 @@ def prepend_saved_process(live_turns, saved_turns):
         matches = [i for i, message in enumerate(saved['messages'])
                    if (message.get('id'), message['kind']) == (first['id'], first['kind'])]
         if len(matches) != 1:
+            # Rollout tool rows can use different identities from a native
+            # window. Its verified native input is independent of that boundary;
+            # restore only it, never an old answer or a claim of complete history.
+            originals = [message for message in saved['messages']
+                         if message.get('_firstUser') and message.get('_nativeOriginal')]
+            if len(originals) == 1 and not any(
+                    message.get('id') == originals[0]['id'] or
+                    message['kind'] == 'userMessage' and message.get('interaction') != 'response'
+                    for message in turn['messages']):
+                turn['messages'] = [originals[0], *[
+                    dict(message, _firstUser=False) if message.get('_firstUser') else message
+                    for message in turn['messages']]]
             continue
         prefix = saved['messages'][:matches[0]]
         messages = turn['messages']
@@ -432,6 +511,7 @@ def normalize_state(state, connected=True, *, image_cache=None, item_limit=None,
             items_complete = items_complete and turn['items'].get('isComplete', True)
         authoritative_diff = isinstance(turn.get('diff'), str) and turn['diff'].startswith('diff --git ')
         omitted = skip
+        file_changes_complete = '_nativeFileChanges' in turn or not omitted and (items_complete or authoritative_diff)
         skip = 0
         occurrences = {}
         prefix_ordinals = {}
@@ -445,6 +525,18 @@ def normalize_state(state, connected=True, *, image_cache=None, item_limit=None,
                     preceding_calls[key[0]] = item
                 prefix_ordinals[key] = prefix_ordinals.get(key, 0) + 1
         first_user_id = next((id(item) for item in items if item.get('type') in ('userMessage', 'steeringUserMessage')), None)
+        native_original = None
+        if turn.get('_nativeUserMessages'):
+            # Model response IDs and accepted native user IDs can differ. Only
+            # a unique same-turn event with the same visible input proves reuse.
+            initial = next((item for item in items if id(item) == first_user_id), None)
+            original = normalize_item(initial) if initial and initial.get('type') == 'userMessage' else None
+            if original and original.get('interaction') != 'response':
+                evidence = [normalize_item(item) for item in turn['_nativeUserMessages']]
+                matches = [message for message in evidence if all(
+                    message.get(field) == original.get(field) for field in ('text', 'attachments', 'interaction'))]
+                if len(matches) == 1:
+                    native_original = matches[0]['id']
         items = items[omitted:]
         # A result at the page boundary still belongs to its call. Include only
         # those calls, not every large body between the call and the boundary.
@@ -497,6 +589,10 @@ def normalize_state(state, connected=True, *, image_cache=None, item_limit=None,
                 message['timestamp'] = started_at
                 message['_timestampSource'] = 'native-turn-start'
             message['_firstUser'] = first_user
+            if first_user and native_original:
+                message['id'] = native_original
+                message['_nativeOriginal'] = True
+                message.pop('_syntheticId', None)
             if item_limit is not None:
                 message['_historyCarry'] = id(item) in carry_ids
                 key = (message.get('id'), message['kind'])
@@ -531,7 +627,8 @@ def normalize_state(state, connected=True, *, image_cache=None, item_limit=None,
                        "diff": turn.get("diff"),
                        # A partial turn cannot establish complete totals. Defer its footer
                        # until backfill includes the whole turn; never scan omitted patches.
-                       "fileChanges": native_turn_file_changes(turn) if '_nativeFileChanges' in turn or (not omitted and (items_complete or authoritative_diff)) else [],
+                       "fileChanges": native_turn_file_changes(turn) if file_changes_complete else [],
+                       "_fileChangesComplete": file_changes_complete,
                        "fileChangesBasis": turn.get('_nativeFileChangesBasis') or ('net' if isinstance(turn.get('diff'), str) and turn['diff'].startswith('diff --git ') else 'recorded')})
     history = state.get("turnHistory", {}).get("history", {})
     settings = state.get('latestThreadSettings') or {}

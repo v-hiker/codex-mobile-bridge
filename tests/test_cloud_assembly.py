@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, Mock, patch
 import bridge.app.cloud as assembly
 from bridge.features.auth.auth import Auth
 from bridge.features.auth.pairing import Pairing
+from bridge.features.sessions.display_preferences import DisplayPreferences
 from bridge.features.network.cloud_connector import Connector
 
 
@@ -41,6 +42,7 @@ class CloudAssemblyTests(unittest.TestCase):
             pairing=Pairing(auth, origins), hosts={'direct.example.test'},
             secure_hosts={'direct.example.test'}, instance_id='synthetic-direct-instance',
             transfer_directory=self.directory, mobile_updates=Mock(), notifications=None,
+            display_preferences=DisplayPreferences(self.directory),
             desktop_sessions=None, desktop_uploads=Mock(), harness=Mock(),
             ui_language_path=self.directory / 'ui-language.json',
             slots=threading.BoundedSemaphore(48), terminal_sockets=threading.BoundedSemaphore(8))
@@ -64,12 +66,13 @@ class CloudAssemblyTests(unittest.TestCase):
         factory.assert_called_once_with(
             ('127.0.0.1', 0), self.gateway.bridge,
             {'auth': {'mode': 'password', 'sessionHours': 0}, 'origins': [], 'localAccess': True},
-            self.gateway.web_dir, updates=None)
+            self.gateway.web_dir, updates=None, display_preferences=self.gateway.display_preferences)
         self.assertIs(result, listener)
         for name in SERVICES:
             self.assertIs(getattr(listener, name), getattr(self.gateway, name), name)
         self.assertIs(listener.auth, auth)
         self.assertIs(listener.pairing, pairing)
+        self.assertEqual(listener.display_gateway_id, self.gateway.auth.gateway_id)
         self.assertEqual(listener.origins, {'http://127.0.0.1:18787'})
         self.assertEqual(listener.hosts, {'127.0.0.1:18787'})
         self.assertEqual(self.gateway.origins, {'https://direct.example.test'})
@@ -88,6 +91,9 @@ class CloudAssemblyTests(unittest.TestCase):
         self.assertIs(server.pairing.origins, server.origins)
         self.assertNotEqual(server.auth.cookie_name, self.gateway.auth.cookie_name)
         self.assertNotEqual(server.instance_id, self.gateway.instance_id)
+        self.assertEqual(server.display_gateway_id, self.gateway.auth.gateway_id)
+        self.assertIs(server.display_preferences, self.gateway.display_preferences)
+        self.assertNotEqual(server.auth.session_sync, self.gateway.auth.session_sync)
         self.assertEqual(server.secure_hosts, set())
         self.assertFalse(server.mobile_updates_owner)
         for name in SERVICES:
@@ -116,6 +122,34 @@ class CloudAssemblyTests(unittest.TestCase):
         listener.serve_forever.assert_not_called()
         gateway.mobile_updates.close.assert_not_called()
         gateway.harness.close.assert_not_called()
+
+    def test_cloud_auth_reports_the_main_display_identity_without_sharing_history_or_login(self):
+        server = assembly.create_cloud_server(self.gateway)
+        # Connector changes its internal cookie/session namespace for each
+        # proved cloud binding. That must not change display identity.
+        server.auth.cookie_name = 'codex_cloud_synthetic_profile_gateway'
+        server.auth.session_sync = {'version': 1, 'gatewayId': 'cloud-history-only'}
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        def auth(cookie=''):
+            client = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=3)
+            client.request('GET', '/api/auth', headers={'Cookie': cookie})
+            response = client.getresponse()
+            self.assertEqual(response.status, 200)
+            value = json.loads(response.read())
+            client.close()
+            return value
+        try:
+            self.assertNotIn('displayPreferences', auth())
+            token, _ = server.auth.new_session('127.0.0.1', 'BridgeMobile/0.1-Android')
+            value = auth(server.auth.cookie_name + '=' + token)
+            self.assertEqual(value['displayPreferences'], {'version': 1, 'gatewayId': self.gateway.auth.gateway_id, 'sync': True})
+            self.assertEqual(value['sessionSync']['gatewayId'], 'cloud-history-only')
+            self.assertIsNone(self.gateway.auth.get(token))
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
 
     def test_missing_dependencies_fail_before_creating_a_listener_or_threads(self):
         real_import = builtins.__import__

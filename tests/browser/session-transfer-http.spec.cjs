@@ -4,6 +4,12 @@ const {spawn}=require('node:child_process');
 const {createInterface}=require('node:readline');
 const path=require('node:path');
 
+test.beforeEach(async({context})=>{
+  // Cold/committed-cache byte comparisons disable background warming. The
+  // list-prefetch suite separately exercises the ordinary network policy.
+  await context.addInitScript(()=>Object.defineProperty(navigator,'connection',{value:{saveData:true},configurable:true}));
+});
+
 async function mappedBytes(pages){
   const bytes={};
   for(const mode of ['recent','older','process','body']){
@@ -149,14 +155,18 @@ test('an Android foreground chat recovers a changed process cursor without reloa
     });
     await page.goto(origin);
     await page.locator('#username').fill('fixture');await page.locator('#password').fill('session-transfer-test-only');await page.locator('#login-button').click();
+    const baseline=recentReads;
     await page.locator('#sessions .session').filter({hasText:'Transfer HTTP fixture'}).click();
     await expect(page.locator('#messages')).toContainText('Answer 89');
     await page.evaluate(()=>window.recoveryDocumentMarker='same-document');
-    const baseline=recentReads;
-    await page.locator('#messages').getByRole('button',{name:'已完成',exact:true}).last().click();
+    const completion=page.locator('#messages').getByRole('button',{name:'已完成',exact:true}).last();
+    if(await completion.getAttribute('aria-expanded')!=='true')await completion.click();
+    const steps=page.locator('#messages .activity:not(.chat-process-collapsed)'),next=page.locator('#messages').getByRole('button',{name:'加载后续过程',exact:true});
+    await expect.poll(async()=>await steps.count()===24||await next.isVisible()).toBe(true);
+    if(await steps.count()<24)await next.click();
     await expect(page.locator('#messages .activity:not(.chat-process-collapsed)')).toHaveCount(24);
     await expect(page.locator('#messages').getByRole('button',{name:/读取失败，点击重试|加载后续过程/})).toHaveCount(0);
-    expect(recentReads).toBeGreaterThan(baseline);expect(processReads).toBeGreaterThan(1);
+    expect(recentReads).toBeGreaterThan(baseline+1);expect(processReads).toBeGreaterThan(1);
     expect(await page.evaluate(()=>window.recoveryDocumentMarker)).toBe('same-document');
     // Android can publish repeated foreground=true storage/network facts. They
     // must not continually restart recent reads or abort the current watch.
@@ -187,10 +197,12 @@ test('process metadata remains visible and native read-only status stays below c
       const rows=[{role:'assistant',phase:'commentary'},{role:'user',interaction:'steer',originalQuestion:false},{role:'reasoning',kind:'reasoning'},{role:'activity',kind:'commandExecution'}];
       const holder=document.createElement('div');holder.id='metadata-fixture';
       for(const [index,row] of rows.entries())holder.append(chatTimeline.renderRow({...row,key:'metadata-'+index,model:'recorded-model',effort:'high',timestamp:1700000000000,text:'Intermediate '+index,turnStatus:'completed'}));
-      document.getElementById('messages').append(holder);
+      // The live timeline owns its children and removes synthetic rows on a
+      // refresh. Keep this renderer probe beside it until its checks finish.
+      document.getElementById('messages').after(holder);
     });
     const fixture=page.locator('#metadata-fixture'),assistant=fixture.locator('.message.assistant');
-    await expect(assistant.locator('.who')).toHaveText('CODEX · recorded-model high');
+    await expect(assistant.locator('.who')).toHaveText('CODEX recorded-model high');
     await expect(assistant.locator('.who time')).toHaveCount(0);
     const time=assistant.locator('.message-actions time');await expect(time).toHaveAttribute('datetime',new Date(1700000000000).toISOString());
     expect(await time.evaluate(node=>node.previousElementSibling?.textContent)).toBe('引用');
@@ -199,6 +211,7 @@ test('process metadata remains visible and native read-only status stays below c
       await expect(activity.locator('summary')).not.toContainText('recorded-model');await expect(activity.locator('time')).toHaveCount(0);
     }
     await expect(fixture).not.toContainText('未记录');
+    await fixture.evaluate(node=>node.remove());
     await page.evaluate(()=>window.dispatchEvent(new Event('offline')));
     const notice=page.locator('#notice');await expect(notice).toContainText('只读');await expect(notice).toHaveClass(/offline-readonly-notice/);
     await expect(page.locator('#composer #notice')).toHaveCount(0);await expect(page.locator('#composer')).toBeVisible();await expect(page.locator('#message')).toHaveCSS('visibility','visible');
@@ -335,22 +348,33 @@ for(const name of ['codex','claude','deepseek','zcode','antigravity','legacy-cod
         return payload(await response);
       }
       async function processPages(){
-        const first=syncResponse(page,'process');
-        const next=page.waitForResponse(response=>{
-          const url=new URL(response.url());
-          return url.pathname.endsWith('/sync')&&url.searchParams.get('mode')==='process'&&url.searchParams.has('after');
-        });
-        await chat.getByRole('button',{name:'已完成',exact:true}).last().click();
+        const completion=chat.getByRole('button',{name:'已完成',exact:true}).last();
+        if(await completion.getAttribute('aria-expanded')!=='true')await completion.click();
+        const next=chat.getByRole('button',{name:'加载后续过程',exact:true});
+        await expect.poll(async()=>await loadedSteps.count()===24||await next.isVisible()).toBe(true);
+        if(await loadedSteps.count()<24)await next.click();
         await expect(loadedSteps).toHaveCount(24);
+        if(await page.evaluate(codex=>codex?chatTimeline.compact:desktopSessions.compact,codex)){
+          const toggle=chat.locator('.chat-process-group:not(.is-prose) .chat-process-group-toggle').last();
+          await expect(toggle).toBeVisible();
+          if(await toggle.getAttribute('aria-expanded')!=='true')await toggle.click();
+          await expect(toggle).toHaveAttribute('aria-expanded','true');
+          await toggle.evaluate(node=>Promise.all(node.closest('.chat-process-group').getAnimations({subtree:true}).map(animation=>animation.finished.catch(()=>{}))));
+        }
         await expect(chat.getByRole('button',{name:'加载后续过程'})).toHaveCount(0);
-        return [await payload(await first),await payload(await next)];
+        const requests=pages.filter(value=>value.mode==='process');
+        expect(requests).toHaveLength(2);
+        return Promise.all(requests.map(value=>payload(value.response)));
       }
       async function body(){
         const tool=loadedSteps.last();
-        await tool.locator('summary').click();
-        await expect(tool.locator('.activity-body')).toContainText('Long detail marker');
+        await tool.locator(':scope > summary').click();
+        await expect(tool).toHaveAttribute('open','');
+        const output=tool.locator('[data-part="output"] .activity-body, [data-part="body"] .activity-body');
+        await expect(output).toContainText('Long detail marker');
+        await tool.evaluate(node=>Promise.all(node.getAnimations({subtree:true}).map(animation=>animation.finished.catch(()=>{}))));
         await tool.getByRole('button',{name:'继续加载正文'}).click();
-        await expect(tool.locator('.activity-body')).toContainText('SECOND CHUNK');
+        await expect(output).toContainText('SECOND CHUNK');
       }
       async function fileActions(){
         const anchor=chat.locator('.message-body a').filter({hasText:'report.md'});
@@ -368,31 +392,43 @@ for(const name of ['codex','claude','deepseek','zcode','antigravity','legacy-cod
       }
       async function longBody(){
         const row=chat.locator('.message.assistant').filter({hasText:'Answer 87'});
-        await row.getByRole('button',{name:'展开完整内容',exact:true}).click();
-        await expect(row.getByRole('button',{name:'继续加载正文',exact:true})).toBeVisible();
-        await row.getByRole('button',{name:'继续加载正文',exact:true}).click();
         await expect(row.locator('.message-body a').filter({hasText:'late.md'})).toBeVisible();
+        await expect(row.locator('.detail-more:visible')).toHaveCount(0);
         await expect(row.locator('.message-body > .markdown-body')).toHaveCount(1);
       }
       const cold=await recent();
       expect(cold.page.rows.filter(row=>['user','assistant'].includes(row.role))).toHaveLength(20);
+      await expect.poll(updates.selected).toEqual([await entry.getAttribute('data-id')]);
+      // Let the earlier automatic reply finish before clicking a later link.
+      // Its growing height can otherwise move that link between pointer events.
+      await longBody();
       await fileActions();
       const coldOlder=await older();
       expect(coldOlder.rows.filter(row=>['user','assistant'].includes(row.role))).toHaveLength(100);
       const coldProcesses=await processPages();
       expect(coldProcesses.map(result=>result.rows.length)).toEqual([20,4]);
       await body();
-      expect(pages.filter(value=>value.mode==='body')).toHaveLength(2);
-
       await longBody();
+      const coldBodies=pages.filter(value=>value.mode==='body');
+      // Two tool chunks remain explicit; two reply chunks now arrive automatically.
+      expect(coldBodies).toHaveLength(4);
+      const requests=coldBodies.map(({response})=>{
+        const query=new URL(response.url()).searchParams;
+        return JSON.stringify(['key','version','offset'].map(key=>query.get(key)));
+      });
+      expect(new Set(requests).size).toBe(4);
       const coldBytes=await mappedBytes(pages);
       // Zero retransmission applies to committed records. Rendering is allowed
       // to finish before the independent persistence lane.
       await page.evaluate(async()=>{await Promise.all(BridgeChatSyncCache.pending.values());});
+      const cacheEpoch=await page.evaluate(()=>BridgeChatSyncCache.epoch);
       await page.goto(origin+'/?round=warm');
       await selectProvider();
       await expect(entry).toBeVisible();
       const saved=await readCommittedSession(page,provider,await entry.getAttribute('data-id'),true);
+      // An ordinary document replacement must not become a network failure
+      // that revokes the same authenticated tab's saved-preview permission.
+      expect(await page.evaluate(()=>BridgeChatSyncCache.epoch)).toBe(cacheEpoch);
       expect(saved.recent.some(row=>row.text==='Answer 89')).toBe(true);
       expect(saved.process).toHaveLength(24);
       pages.length=0;
@@ -422,7 +458,7 @@ for(const name of ['codex','claude','deepseek','zcode','antigravity','legacy-cod
         recent:{cold:cold.page.rows.length,warm:warm.page.rows.length},
         older:{cold:coldOlder.rows.length,warm:warmOlder.rows.length},
         process:{cold:coldProcesses.map(result=>result.rows.length),warm:warmProcesses.map(result=>result.rows.length)},
-        bodyRequests:{cold:4,warm:0},
+        bodyRequests:{cold:coldBodies.length,warm:pages.filter(value=>value.mode==='body').length},
       })});
       await page.evaluate(async()=>{
         await Promise.all(BridgeChatSyncCache.pending.values());
@@ -684,6 +720,8 @@ test('a reopened running turn reuses 100 committed steps with deterministic cach
       return rows.filter(row=>/^Step \d{3}$/.test(row?.text||'')).length;
     });
     expect(diskCount).toBe(100);
+    const processKey=await page.evaluate(turn=>[...chatTimeline.sync.processes.values()].find(group=>group.turnId===turn)?.cursor,turn);
+    expect(processKey).toBeTruthy();
     await open('Other transfer fixture');await expect(page.locator('#messages')).toContainText('Other session answer');
     let offset=payloads.length;
     await append(appendSteps(101,120));
@@ -693,8 +731,9 @@ test('a reopened running turn reuses 100 committed steps with deterministic cach
     expect(saved.process.filter(row=>/^Step \d{3}$/.test(row.text||''))).toHaveLength(100);
     await open('Transfer HTTP fixture');
     await expect(contents).toHaveText(steps(1,120));
-    const onePage=await Promise.all(payloads.slice(offset));
-    const bodyText=onePage.flatMap(({mode,body})=>mode==='body'?[body.text]:body.rows.map(row=>row.text));
+    const reopenedPages=await Promise.all(payloads.slice(offset));
+    const onePage=reopenedPages.filter(({url})=>url.get('key')===processKey);
+    const bodyText=reopenedPages.flatMap(({mode,body})=>mode==='body'?[body.text]:body.rows.map(row=>row.text));
     expect(bodyText).toEqual(steps(101,120));
     expect(onePage).toHaveLength(1);
     expect(onePage[0].url.has('before')).toBe(false);
@@ -753,9 +792,10 @@ test('a reopened running turn reuses 100 committed steps with deterministic cach
         requestAnimationFrame(()=>{
           const answer=[...messages.querySelectorAll('.message.assistant')].find(node=>node.textContent.includes(finalText));
           const samples=[...messages.querySelectorAll('.chat-turn-completion')].filter(node=>/^用时 /.test(node.getAttribute('aria-label')||''));
-          const control=samples[0],firstStep=control?.nextElementSibling;
+          const control=samples[0],firstGroup=control?.nextElementSibling;
+          const firstStep=firstGroup?.querySelector('[data-key^="process-earlier:"]');
           window.firstAnswerFrame={running:control?.__chatTurn?.status==='inProgress',count:samples.length,
-            beforeSteps:firstStep?.classList.contains('chat-process-page')&&firstStep.dataset.key.startsWith('process-earlier:'),
+            beforeSteps:!!firstGroup?.classList.contains('chat-process-group')&&!!firstStep?.classList.contains('chat-process-page'),
             clickable:!!answer&&!!control&&!control.disabled};
           window.answerDurationControl=control;
         });
@@ -793,7 +833,9 @@ test('a reopened running turn reuses 100 committed steps with deterministic cach
     await jump.click();
     await expect(final).toBeInViewport();
     await expect(finished).toHaveAttribute('aria-expanded','false');
-    await expect(contents).toHaveCount(0);
+    await expect(contents.first()).toBeHidden();
+    await expect(contents.last()).toBeHidden();
+    await expect(contents).toHaveText(steps(1,165));
     // Durability is asynchronous; zero retransmission applies to committed cache.
     await page.evaluate(async()=>{await BridgeChatSyncCache.pending.get(chatTimeline.syncTarget.scope);});
     offset=payloads.length;
@@ -834,7 +876,9 @@ test('a reopened running turn reuses 100 committed steps with deterministic cach
     await append([event('task_complete',3809000,follow)]);
     const followDone=page.getByRole('button',{name:'已完成，用时 9 秒',exact:true});
     await expect(followDone).toBeInViewport();
-    await expect(followDone).toHaveAttribute('aria-expanded','false');
+    const wide=info.project.name.endsWith('wide');
+    await expect(followDone).toHaveAttribute('aria-expanded',String(wide));
+    if(wide){await followDone.click();await expect(followContents.first()).toBeHidden();}
     await followDone.click();
     await expect(followContents).toHaveText(followSteps);
     await latest();

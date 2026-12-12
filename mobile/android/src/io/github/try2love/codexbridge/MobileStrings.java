@@ -3,6 +3,7 @@ import android.content.Context;
 final class MobileStrings {
  private static final java.util.Map<String,String> values=new java.util.HashMap<>();
  static {
+  values.put("使用密码登录","Sign in with password");values.put("需验证登录","Sign-in required");values.put("连接未完成","Connection incomplete");
   values.put("云服务","Cloud service");values.put("官方云服务","Official cloud");values.put("自建云服务","Self-hosted cloud");
   values.put("国内直连最佳","Best for direct access in China");
   values.put("更多选项","More options");
@@ -18,6 +19,7 @@ final class MobileStrings {
   values.put("密码","Password");values.put("已停用","Disabled");values.put("已登录","Signed in");values.put("已退出","Signed out");values.put("接入","Connection");
   values.put("正在登录…","Signing in…");values.put("正在读取…","Loading…");values.put("离线","Offline");values.put("账号","Account");values.put("重新登录","Sign in again");values.put("登录","Sign in");
   values.put("管理云服务","Manage cloud service");values.put("云服务配置","Cloud profiles");values.put("服务类型","Service");values.put("登录信息","Sign-in details");
+  values.put("仅移除此手机上的配对和电脑条目，保留缓存与草稿。云账号和电脑端不受影响。","Remove only this phone’s pairing and computer entry. Keep cached chats and drafts. The cloud account and computer are unchanged.");
   values.put("编辑登录配置","Edit sign-in");values.put("更新登录配置？","Update sign-in?");values.put("服务器地址","Server address");
   values.put("验证成功后替换此配置；更换服务器或账号需重新配对。","This profile is replaced after verification. Changing the server or account requires pairing again.");
   values.put("退出此账号下所有电脑，保留配置和设备别名。","Sign out from all computers in this account. The profile and computer names are kept.");
@@ -203,6 +205,12 @@ final class MobileStrings {
 
 
 values.put("应用更新","App updates");
+values.put("更新提醒","Update alerts");
+values.put("查看更新","View update");
+values.put("更新","Update");
+values.put("跳过","Skip");
+values.put("更新提醒频道已关闭","Update notification channel is off");
+values.put("正在接收提醒","Receiving alerts");
 values.put("手动检查更新，确认后下载并安装","Check manually, then download and install after confirmation");
 values.put("检查更新","Check for updates");
 values.put("正在检查更新…","Checking for updates\u2026");

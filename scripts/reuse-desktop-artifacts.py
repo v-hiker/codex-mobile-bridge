@@ -15,7 +15,7 @@ prepare = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(prepare)
 PLATFORMS = {
     'desktop-Windows-x64': ('package (windows-latest, x64)', ('Windows-x64-Setup.exe', 'Windows-x64.zip')),
-    'desktop-macOS-arm64': ('package (macos-15, arm64, mac-arm64)', ('macOS-arm64.dmg', 'macOS-arm64.zip')),
+    'desktop-macOS-arm64': ('package (macos-26, arm64, mac-arm64)', ('macOS-arm64.dmg', 'macOS-arm64.zip')),
     'desktop-macOS-x64': ('package (macos-15-intel, x64, mac)', ('macOS-x64.dmg', 'macOS-x64.zip')),
     'desktop-Linux-x64': ('linux (ubuntu-22.04, x64, amd64, x86_64)', ('Linux-amd64.deb', 'Linux-x86_64.AppImage')),
     'desktop-Linux-arm64': ('linux (ubuntu-22.04-arm, arm64, arm64, arm64)', ('Linux-arm64.deb', 'Linux-arm64.AppImage')),
@@ -30,7 +30,10 @@ def validate(run, source, jobs, artifacts, name, changed):
     if set(changed) - prepare.ACCEPTANCE_FILES:
         raise SystemExit('Reuse would include product changes: ' + repr(changed))
     job_name, _ = PLATFORMS[name]
-    matching = [job for job in jobs if job['name'] == job_name]
+    names = {job_name}
+    if name == 'desktop-macOS-arm64':
+        names.add('package (macos-15, arm64, mac-arm64)')
+    matching = [job for job in jobs if job['name'] in names]
     job = max(matching, key=lambda row: row['id']) if matching else {}
     if job.get('status') != 'completed' or job.get('conclusion') != 'success' or job.get('head_sha') != source:
         raise SystemExit('Upstream platform job did not succeed: ' + job_name)
@@ -107,18 +110,25 @@ def extract(archive, artifact, name, directory):
     return {filename: sha256(directory/filename) for filename in sorted(expected)}
 
 
-def reuse_source(name, run_id, source, mac_run='', mac_source=''):
-    if bool(mac_run) != bool(mac_source):
-        raise SystemExit('Mac ARM override requires both run and source')
-    if mac_run and not re.fullmatch('[0-9a-f]{40}', mac_source):
-        raise SystemExit('Mac ARM override source must be an exact commit SHA')
-    return (mac_run, mac_source) if name == 'desktop-macOS-arm64' and mac_run else (run_id, source)
+def reuse_source(name, run_id, source, mac_run='', mac_source='', intel_run='', intel_source='',
+                 windows_run='', windows_source=''):
+    overrides = {'desktop-macOS-arm64': (mac_run, mac_source), 'desktop-macOS-x64': (intel_run, intel_source),
+                 'desktop-Windows-x64': (windows_run, windows_source)}
+    for platform, (run, sha) in overrides.items():
+        if bool(run) != bool(sha):
+            raise SystemExit(platform + ' override requires both run and source')
+        if run and not re.fullmatch('[0-9a-f]{40}', sha):
+            raise SystemExit(platform + ' override source must be an exact commit SHA')
+    selected = overrides.get(name)
+    return selected if selected and selected[0] else (run_id, source)
 
 
 def main():
     name = os.environ['REUSE_ARTIFACT']
     selected_run, selected_source = reuse_source(name, os.environ['REUSE_RUN_ID'], os.environ['REUSE_SOURCE_REF'],
-        os.environ.get('REUSE_MAC_ARM_RUN_ID', ''), os.environ.get('REUSE_MAC_ARM_SOURCE_REF', ''))
+        os.environ.get('REUSE_MAC_ARM_RUN_ID', ''), os.environ.get('REUSE_MAC_ARM_SOURCE_REF', ''),
+        os.environ.get('REUSE_MAC_INTEL_RUN_ID', ''), os.environ.get('REUSE_MAC_INTEL_SOURCE_REF', ''),
+        os.environ.get('REUSE_WINDOWS_RUN_ID', ''), os.environ.get('REUSE_WINDOWS_SOURCE_REF', ''))
     source, checkout = selected_source, os.environ['SOURCE_REF']
     if not all(re.fullmatch('[0-9a-f]{40}', value) for value in (checkout, source)):
         raise SystemExit('Build and reuse sources must be exact commit SHAs')

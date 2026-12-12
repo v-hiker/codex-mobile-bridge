@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Run real Android event HTTP and polling code against isolated local fixtures."""
-import hashlib
+from build_dependencies import dependency, verify
 import os
 import urllib.request
 from pathlib import Path
@@ -31,6 +31,8 @@ public interface SharedPreferences {boolean getBoolean(String k,boolean d);Strin
 'io/github/try2love/codexbridge/GatewayChannels.java': 'package io.github.try2love.codexbridge;final class GatewayChannels {static boolean enabled(android.content.SharedPreferences p,String origin,String route){return true;}}',
 'io/github/try2love/codexbridge/CloudNative.java': 'package io.github.try2love.codexbridge;final class CloudNative {static org.json.JSONObject response;static boolean offline;static int calls;static void call(android.content.Context c,org.json.JSONObject command,java.util.function.Consumer<org.json.JSONObject> done,java.util.function.Consumer<String> failed){calls++;if(offline)failed.accept("offline fixture");else if(response!=null)done.accept(response);else throw new AssertionError("Native credential storage is outside this fixture");}}',
 'io/github/try2love/codexbridge/MonitorService.java': 'package io.github.try2love.codexbridge;final class MonitorService {static void bindingsChanged(){}}',
+'io/github/try2love/codexbridge/MobileIdentity.java': 'package io.github.try2love.codexbridge;final class MobileIdentity {static String userAgent(android.content.Context c){return "BridgeMobile/2.2.3-preview.4-Android BridgeBuild/137";}}',
+'io/github/try2love/codexbridge/AppUpdateNotifications.java': 'package io.github.try2love.codexbridge;final class AppUpdateNotifications {static final String ENABLED="appUpdateNotifications";static final java.util.List<org.json.JSONObject> received=new java.util.concurrent.CopyOnWriteArrayList<>();static void receive(android.content.Context c,org.json.JSONObject value){if(value!=null)received.add(value);}}',
 }
 stubs['io/github/try2love/codexbridge/TaskNotifications.java'] = r'''package io.github.try2love.codexbridge;
 final class TaskNotifications {static long fail=-1;static void show(android.content.Context context,String origin,String stream,org.json.JSONObject event,String channel)throws Exception {if(event.getLong("sequence")==fail)throw new java.io.IOException("Delivery unavailable");MobileEventTests.deliveredEvents.add(event);MobileEventTests.delivered.add(origin+":"+stream+":"+event.getLong("sequence"));}}
@@ -43,8 +45,8 @@ for name, source in stubs.items():
 jar = Path(os.environ.get('BRIDGE_MOBILE_JSON_JAR', ROOT / '.tmp/mobile-tools/json-20240303.jar'))
 jar.parent.mkdir(parents=True, exist_ok=True)
 if not jar.exists():
-    urllib.request.urlretrieve('https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar', jar)
-assert hashlib.sha256(jar.read_bytes()).hexdigest() == '3cf6cd6892e32e2b4c1c39e0f52f5248a2f5b37646fdfbb79a66b46b618414ed'
+    urllib.request.urlretrieve(dependency('android-test-json')['url'], jar)
+verify('android-test-json', jar)
 java_home = os.environ.get('JAVA_HOME')
 
 def java_tool(name):

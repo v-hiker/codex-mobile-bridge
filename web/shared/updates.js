@@ -5,7 +5,7 @@ window.BridgeUpdates=(()=>{
   const listeners=new Set(),path='/api/updates';
   const legacyTopics=['clients','notifications','activity','list','session','queue','agents','terminal'];
   let context,connection,timer,backoff=false,desired='',failures=0,hidden=false,preferStream=false,unsupported=false;
-  const visible=()=>context&&!hidden&&!document.hidden&&window.BridgeChatForeground!==false&&navigator.onLine!==false&&!window.OfflineChatReader?.enabled;
+  const visible=()=>context&&!hidden&&!document.hidden&&window.BridgeChatForeground!==false&&window.BridgePageLifecycle?.canRead()!==false&&navigator.onLine!==false&&!window.OfflineChatReader?.enabled;
   function stop(){
     clearTimeout(timer);timer=null;backoff=false;
     for(const listener of listeners){clearTimeout(listener.retry);listener.retry=null;}
@@ -26,8 +26,9 @@ window.BridgeUpdates=(()=>{
           try{retry=await listener.changed()===false;}catch(value){error=value;retry=![400,401,403,404,405,410,422].includes(value?.status);}
           if(context!==current||!listeners.has(listener))return;
           if(!visible()||!listener.active()){listener.dirty=true;return;}
-          if(error)listener.failed?.(error);
+          if(error&&!window.BridgePageLifecycle?.cancelled(error))listener.failed?.(error);
           if(retry){
+            if(listener.dirty)continue; // A newer revision arrived during this read.
             listener.dirty=true;
             listener.retry=setTimeout(()=>{listener.retry=null;if(context===current&&listeners.has(listener)&&visible()&&listener.active())dispatch(listener);},Math.min(30000,1000*2**Math.min(listener.failures||0,5)));
             listener.failures=(listener.failures||0)+1;break;
@@ -36,6 +37,12 @@ window.BridgeUpdates=(()=>{
         }
       }finally{listener.busy=false;if(context!==current&&listener.dirty&&listeners.has(listener)&&visible()&&listener.active())dispatch(listener);}
     })();
+  }
+  function invalidate(listener){
+    // A newer gateway revision is fresh evidence, not another retry of the
+    // failed read. Do not hold it behind an older exponential backoff.
+    clearTimeout(listener.retry);listener.retry=null;listener.failures=0;
+    dispatch(listener);
   }
   function listen(spec,changed,{active=()=>true,failed}={}){
     const listener={key:JSON.stringify(spec),changed,active,failed};
@@ -85,7 +92,7 @@ window.BridgeUpdates=(()=>{
       const {changed,unavailable}=event;
       if(!Array.isArray(changed)||!Array.isArray(unavailable))throw Error('Invalid update event');
       if(changed.length)failures=0;
-      for(const index of changed)visit(index,dispatch);
+      for(const index of changed)visit(index,invalidate);
       for(const index of unavailable)visit(index,item=>item.failed?.(Object.assign(Error('Update source unavailable'),{code:'source_unavailable'})));
       pollLegacy();
     };
@@ -262,7 +269,21 @@ window.BridgeUpdates=(()=>{
     if(event?.detail?.foreground===false||window.BridgeChatForeground===false)sync();
     else wake();
   });
-  window.addEventListener('bridge-channel-changed',()=>{failures=0;preferStream=false;desired='';stop();sync();});
+  window.addEventListener('bridge-channel-changed',()=>{
+    // The native peer has authenticated the new route. An old socket can stay
+    // silent after a network change; do not wait for its watchdog or backoff.
+    stop();failures=0;preferStream=false;desired='';
+    if(visible())for(const listener of listeners){
+      if(listener.active()&&!context.rejectedSpecs.has(listener.key))invalidate(listener);
+    }
+    sync();
+  });
+  window.addEventListener('bridge-page-read-state',()=>{
+    if(visible())for(const listener of listeners){
+      if(listener.active()&&!context.rejectedSpecs.has(listener.key))invalidate(listener);
+    }
+    sync();
+  });
   document.addEventListener('bridge-hot-offline',()=>{
     if(!document.hidden&&!window.OfflineChatReader?.enabled)wake();
     else sync();

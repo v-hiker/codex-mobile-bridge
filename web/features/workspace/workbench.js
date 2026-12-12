@@ -60,6 +60,7 @@ class Workbench {
   constructor({chat, request, csrf, notify, onUnauthorized, openChat, composer, onReference}) {
     Object.assign(this, {chat, request, csrf, notify, onUnauthorized, openChat, composer, onReference});
     window.BridgeFileActions?.register(chat,this);
+    chat.classList.add('conversation-surface');chat.__workbench=this;
     this.sessions = new Map();
     this.mermaidScope=window.BridgeMermaidCards?.createScope();
     this.scrollPositions = new WeakMap();
@@ -86,22 +87,29 @@ class Workbench {
     this.layout.append(this.mainPane,this.divider,this.sheetScrim,this.sheetChrome,this.panel,this.dropZone);
     const chatHead = chat.querySelector('.chat-head');
     chatHead.after(this.strip,this.layout);
-    this.mountHeaderTrigger(chatHead);
+    this.workspaceEntry=this.button('',()=>this.newTab(),'工作区');this.workspaceEntry.className='wb-workspace-entry';
+    if(window.BridgeUIIcons?.create)this.workspaceEntry.append(window.BridgeUIIcons.create('workspace'));
+    chatHead.append(this.workspaceEntry);
+    window.BridgeChatCustomization?.register(chat);
     this.splitButton=this.button('',()=>this.toggleSplit(),'在右侧分屏');
     this.splitButton.className='wb-split-button';this.toolStrip.append(this.splitButton);
     const splitIcon=(typeof ComposerIcons!=='undefined'&&ComposerIcons.createLucide('columns-2',{strokeWidth:'1.8'}))||document.createElementNS('http://www.w3.org/2000/svg','svg');
     if(!splitIcon.dataset?.lucide){splitIcon.setAttribute('viewBox','0 0 24 24');splitIcon.setAttribute('aria-hidden','true');splitIcon.innerHTML='<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M12 3v18"/>';}
     this.splitButton.append(splitIcon);
-    this.divider.onpointerdown=event=>{
-      if(event.button!==0||!this.splitMode)return;
-      event.preventDefault();this.divider.setPointerCapture(event.pointerId);this.layout.classList.add('wb-resizing');
-    };
-    this.divider.onpointermove=event=>{
-      if(this.divider.hasPointerCapture(event.pointerId)){const bounds=this.layout.getBoundingClientRect();this.setRatio((event.clientX-bounds.left)/bounds.width);}
-    };
-    this.divider.onpointerup=event=>{if(this.divider.hasPointerCapture(event.pointerId))this.divider.releasePointerCapture(event.pointerId);};
-    this.divider.onlostpointercapture=()=>this.layout.classList.remove('wb-resizing');
-    this.divider.onkeydown=event=>{if(['ArrowLeft','ArrowRight','Home'].includes(event.key)){event.preventDefault();this.setRatio(event.key==='Home'?.5:(this.current.splitRatio??.5)+(event.key==='ArrowLeft'?-.025:.025));}};
+    if(typeof BridgeSplitter!=='undefined'){
+      BridgeSplitter.bind({handle:this.divider,container:this.layout,enabled:()=>this.splitMode,getRatio:()=>this.current.splitRatio??.5,setRatio:value=>this.setRatio(value),onDrag:value=>this.layout.classList.toggle('wb-resizing',value)});
+    }else{
+      this.divider.onpointerdown=event=>{
+        if(event.button!==0||!this.splitMode)return;
+        event.preventDefault();this.divider.setPointerCapture(event.pointerId);this.layout.classList.add('wb-resizing');
+      };
+      this.divider.onpointermove=event=>{
+        if(this.divider.hasPointerCapture(event.pointerId)){const bounds=this.layout.getBoundingClientRect();this.setRatio((event.clientX-bounds.left)/bounds.width);}
+      };
+      this.divider.onpointerup=event=>{if(this.divider.hasPointerCapture(event.pointerId))this.divider.releasePointerCapture(event.pointerId);};
+      this.divider.onlostpointercapture=()=>this.layout.classList.remove('wb-resizing');
+      this.divider.onkeydown=event=>{if(['ArrowLeft','ArrowRight','Home'].includes(event.key)){event.preventDefault();this.setRatio(event.key==='Home'?.5:(this.current.splitRatio??.5)+(event.key==='ArrowLeft'?-.025:.025));}};
+    }
     this.dropZone.ondragover=event=>{if(this.dragTab&&this.canSplit()){event.preventDefault();event.dataTransfer.dropEffect='move';}};
     this.dropZone.ondrop=event=>{event.preventDefault();if(this.dragTab)this.split(this.dragTab);this.endDrag();};
     this.resizeObserver=new ResizeObserver(()=>{const eligible=this.canSplit();if(eligible!==this.splitEligible){this.rememberScroll();this.paint();}else if(this.splitMode)this.setRatio(this.current.splitRatio??.5,false);});
@@ -220,6 +228,15 @@ class Workbench {
       }
       if (this.sheetTabs) {
         this.sheetTabs.replaceChildren();
+        const chatTab = this.button('', () => {
+          window.BridgeHaptics?.trigger?.('selection');
+          this.select('chat');
+        }, '聊天');
+        chatTab.className = 'wb-sheet-tab';
+        chatTab.setAttribute('role', 'tab');
+        chatTab.setAttribute('aria-selected', 'false');
+        chatTab.append(this.node('span', 'wb-sheet-tab-label', '聊天'));
+        this.sheetTabs.append(chatTab);
         const ensurePreset = (id, label, openFn) => {
           const existing = session.files.find(t => t.id === id);
           const tabBtn = this.button('', () => {
@@ -409,8 +426,8 @@ class Workbench {
     if (this.previewFullscreen && (!provider || this.previewFullscreen.session.provider === provider)) this.closePreviewFullscreen();
     const visible=!provider||this.current?.provider===provider;
     if(visible){this.stopThumbnails();this.uploadController?.abort();}
-    for(const [key,session] of this.sessions)if(!provider||session.provider===provider){for(const tab of session.files){tab.controller?.abort();tab.pdf?.dispose();tab.html?.dispose();tab.markdown?.dispose();tab.fileFont?.dispose();tab.git?.dispose();tab.terminal?.dispose();tab.agents?.dispose();tab.sideChat?.dispose();}this.sessions.delete(key);}
-    if(visible){this.current=null;this.chat.classList.remove('workbench-active','wb-split','wb-mobile-sheet');delete this.chat.dataset.wbDetent;if(this.sheetScrim)this.sheetScrim.hidden=true;if(this.sheetChrome)this.sheetChrome.hidden=true;if(this.headerTrigger)this.headerTrigger.hidden=true;this.endDrag();this.panel.replaceChildren();this.panel.hidden=true;this.tabs.replaceChildren();}
+    for(const [key,session] of this.sessions)if(!provider||session.provider===provider){for(const tab of session.files){tab.controller?.abort();tab.pdf?.dispose();tab.html?.dispose();tab.markdown?.dispose();tab.fileFont?.dispose();tab.git?.dispose();tab.terminal?.dispose();tab.agents?.dispose();tab.sideChat?.dispose();tab.review?.dispose();}this.sessions.delete(key);}
+    if(visible){this.current=null;this.mainPane.inert=false;this.chat.classList.remove('workbench-active','wb-split','wb-mobile-sheet','chat-review-overlay');delete this.chat.dataset.wbDetent;this.panel.classList.remove('chat-review-sheet');if(this.sheetScrim)this.sheetScrim.hidden=true;if(this.sheetChrome)this.sheetChrome.hidden=true;if(this.headerTrigger)this.headerTrigger.hidden=true;this.endDrag();this.panel.replaceChildren();this.panel.hidden=true;this.tabs.replaceChildren();}
   }
   get isFileVisible() { return !!this.current && !this.splitMode && this.current.active !== 'chat' && !this.current.active.startsWith('child:'); }
   endpoint(session, action) {
@@ -438,6 +455,11 @@ class Workbench {
   }
   paint() {
     const session = this.current; if (!session) return;
+    const review=session.files.find(tab=>tab.id===session.active&&tab.review);
+    if(review)session.splitTab=this.canSplit()?review.id:null;
+    this.panel.classList.toggle('chat-review-sheet',!!review&&!this.canSplit());
+    this.chat.classList.toggle('chat-review-overlay',!!review&&!this.canSplit());
+    this.mainPane.inert=!!review&&!this.canSplit();
     const restoreMain=this.chat.classList.contains('workbench-active')&&!this.isFileVisible;
     for (const node of this.panel.querySelectorAll('.wb-file-list,.wb-preview-content,.wb-git-list,.wb-git-diff,.wb-branch-list,.wb-side-messages')) this.scrollPositions.set(node, node.scrollTop);
     for (const stage of this.panel.querySelectorAll('.wb-pdf-stage,.wb-source-body')) this.scrollPositions.set(stage, {top:stage.scrollTop, left:stage.scrollLeft});
@@ -455,7 +477,7 @@ class Workbench {
     }
     this.chat.classList.toggle('workbench-active', this.isFileVisible); this.panel.hidden = !this.isFileVisible&&!this.splitMode;
     this.chat.classList.toggle('wb-split',this.splitMode);this.splitButton.hidden=!this.splitEligible;this.splitButton.disabled=!this.splitEligible;
-    const compactSheetActive = this.isFileVisible && !this.splitEligible && typeof BridgeLayout !== 'undefined' && typeof matchMedia === 'function' && BridgeLayout.isCompactViewport();
+    const compactSheetActive = this.isFileVisible && !review && !this.splitEligible && typeof BridgeLayout !== 'undefined' && typeof matchMedia === 'function' && BridgeLayout.isCompactViewport();
     this.paintSheetChrome(session, compactSheetActive);
     const splitLabel=this.splitMode?'退出分屏':'在右侧分屏';this.splitButton.dataset.i18nTitle=splitLabel;this.splitButton.dataset.i18nAriaLabel=splitLabel;this.splitButton.title=BridgeI18n.t(splitLabel);this.splitButton.setAttribute('aria-label',BridgeI18n.t(splitLabel));this.splitButton.setAttribute('aria-pressed',String(this.splitMode));if(this.splitMode)this.setRatio(session.splitRatio??.5,false);
     const active = session.files.find(t => !t.chatId && t.id === (this.splitMode?session.splitTab:session.active));
@@ -467,10 +489,18 @@ class Workbench {
     }
     if(restoreMain)this.chat.querySelector('.timeline').scrollTop=session.scroll;
     this.refreshThumbnails();
+    this.updateNavigation();
     window.BridgeUpdates?.sync();
+  }
+  updateNavigation(){
+    const prefs=this.chat.__chatPreferences;
+    const collapsed=prefs?.workspaceMode==='auto'&&!this.isFileVisible&&!this.splitMode;
+    this.strip.classList.toggle('is-collapsed',collapsed);this.strip.inert=collapsed;this.strip.setAttribute('aria-hidden',String(collapsed));
   }
   back() {
     if (this.previewFullscreen) { this.closePreviewFullscreen(); return true; }
+    const review=this.current?.files.find(tab=>tab.id===this.current.active&&tab.review);
+    if(review){void this.close(review.id);return true;}
     const floating=this.panel.querySelector('.wb-float'); if(floating){floating.querySelector('.wb-float-close').click();return true;}
     const session=this.current,files=session?.files.find(tab=>tab.id==='files');
     const viewingFiles=files&&(this.splitMode?session.splitTab==='files':session.active==='files');
@@ -480,8 +510,15 @@ class Workbench {
     this.select('chat');return true;
   }
   async close(id) {
-    const session = this.current, index = session.files.findIndex(t => t.id === id);
+    const session = this.current;let index = session.files.findIndex(t => t.id === id);
     if (index < 0) return;
+    const review=session.files[index].review,returnState=session.files[index].returnState;
+    if(review){
+      if(review.closing)return;review.closing=true;review.tab.body.classList.add('is-closing');
+      if(!matchMedia('(prefers-reduced-motion: reduce)').matches)await new Promise(resolve=>setTimeout(resolve,180));
+      index=session.files.findIndex(tab=>tab.id===id);if(index<0)return;
+    }
+    review?.dispose();
     if (session.files[index].chatId) {
       const selected = session.chatId === session.files[index].chatId;
       session.files.splice(index, 1);
@@ -496,8 +533,10 @@ class Workbench {
     if(session.lastToolTab===id)session.lastToolTab=session.splitTab||session.files.find(t=>!t.chatId)?.id||null;
     const wasActive=session.active===id;
     if(wasActive)session.active=session.splitTab||(session.files.some(t=>t.id==='files')?'files':'chat');
+    if(wasActive&&review){session.active=returnState.active;session.splitTab=returnState.splitTab;}
     if (this.current !== session) return;
     if (wasActive) this.select(session.active); else this.paint();
+    if(wasActive&&review)requestAnimationFrame(()=>returnState.focus?.isConnected&&returnState.focus.focus({preventScroll:true}));
   }
   files(split = false) {
     const session = this.current; if (!session) return;
@@ -600,22 +639,28 @@ class Workbench {
     state.frame=requestAnimationFrame(tick);
   }
   newTab() {
-    if (!this.current) return;
-    const dialog = this.node('dialog', 'picker wb-new-tab'), head = this.node('div', 'picker-head');
-    head.append(this.node('h2', '', BridgeI18n.t('新标签页')), this.button('×', () => dialog.close(), BridgeI18n.t('关闭')));
-    const choices = this.node('div', 'wb-tab-choices');
-    for (const [name, description, action] of [[BridgeI18n.t('文件'), BridgeI18n.t('浏览项目文件、上传与下载'), () => this.files()], ['Git', BridgeI18n.t('历史、暂存、提交与分支管理'), () => this.git()], [BridgeI18n.t('终端'), BridgeI18n.t('运行项目命令、构建与查看输出'), () => this.terminal()], [BridgeI18n.t('侧边聊天'), BridgeI18n.t('新建或继续原生侧边聊天'), () => this.sideChat()], [BridgeI18n.t('子智能体'), BridgeI18n.t('查看派生任务关系与执行记录'), () => this.agents()]]) {
-      const button = this.button('', () => { dialog.close(); action(); }, name);
-      button.append(this.node('strong', '', name), this.node('span', '', description));
-      const capability=name===BridgeI18n.t('终端')?'terminal':name===BridgeI18n.t('侧边聊天')?'sideChat':null;
-      const unavailable=this.current.provider&&(name===BridgeI18n.t('侧边聊天')||name===BridgeI18n.t('子智能体')&&this.current.capabilities?.tasks!==true)
-        ||this.current.access?.canUseSideChat===false&&['侧边聊天','子智能体'].map(BridgeI18n.t).includes(name)
-        ||capability&&this.current.capabilities?.[capability]===false;
-      if(unavailable){button.disabled=true;button.lastChild.textContent=BridgeI18n.t('当前客户端尚未提供此能力');}
-      choices.append(button);
+    if(!this.current)return;
+    const dialog=this.node('dialog','picker wb-new-tab'),head=this.node('div','picker-head');
+    head.append(this.node('h2','',BridgeI18n.t('工作区')),this.button('×',()=>dialog.close(),BridgeI18n.t('关闭')));dialog.append(head);
+    const openPages=this.node('div','wb-open-pages');
+    for(const tab of [{id:'chat',name:BridgeI18n.t('聊天')},...this.current.files]){
+      const b=this.button(tab.name,()=>{dialog.close();this.select(tab.id);});b.setAttribute('aria-pressed',String(this.current.active===tab.id));openPages.append(b);
     }
-    dialog.append(head, choices); dialog.addEventListener('close', () => dialog.remove()); document.body.append(dialog); dialog.showModal();
+    dialog.append(openPages);
+    const choices=this.node('div','wb-tab-choices'),entries={files:['文件',()=>this.files()],git:['Git',()=>this.git()],terminal:['终端',()=>this.terminal()],sideChat:['侧边聊天',()=>this.sideChat()],agents:['子智能体',()=>this.agents()]};
+    for(const id of this.chat.__chatPreferences?.toolOrder||['files','terminal','git','sideChat','agents']){
+      const [label,action]=entries[id],b=this.button('',()=>{dialog.close();action();},label);b.dataset.workspaceTool=id;b.append(window.BridgeUIIcons.create(id),this.node('strong','',BridgeI18n.t(label)));
+      const capability=id==='terminal'?'terminal':id==='sideChat'?'sideChat':null;
+      const unavailable=this.current.provider&&(id==='sideChat'||id==='agents'&&this.current.capabilities?.tasks!==true)
+        ||this.current.access?.canUseSideChat===false&&['sideChat','agents'].includes(id)
+        ||capability&&this.current.capabilities?.[capability]===false;
+      if(unavailable){b.disabled=true;b.title=BridgeI18n.t('当前客户端尚未提供此能力');}choices.append(b);
+    }
+    dialog.append(choices);
+    const customize=this.button('自定义界面',()=>{dialog.close();window.BridgeChatCustomization?.open(this.chat);});customize.className='plain wb-customize-entry';dialog.append(customize);
+    dialog.addEventListener('close',()=>dialog.remove());document.body.append(dialog);dialog.showModal();
   }
+
   git() {
     const session = this.current; if (!session) return;
     if (!session.files.some(tab => tab.id === 'git')) {
@@ -631,6 +676,19 @@ class Workbench {
       session.files.push(tab);tab.agents=new AgentsPanel(this,session,tab);
     }
     this.select('agents');
+  }
+  reviewTurn(options){
+    const session=this.current;if(!session)return;
+    const id='review:'+(session.chatId||session.id)+':'+(options.agent?'agent:'+options.agent.id:options.row.key+':'+options.row.version);
+    let tab=session.files.find(tab=>tab.id===id);
+    if(!tab){
+      this.rememberScroll();
+      tab={id,name:BridgeI18n.t(options.agent?'子智能体':'本轮文件变更'),body:this.node('div','chat-review'),
+        returnState:{active:session.active,splitTab:session.splitTab,focus:document.activeElement}};
+      session.files.push(tab);tab.review=new ChatTurnReview(this,session,tab,options);
+    }
+    this.select(id);if(options.index!==undefined)tab.review.select(options.index);
+    requestAnimationFrame(()=>tab.body.querySelector('button')?.focus({preventScroll:true}));
   }
   sideChat() {
     const session=this.current;if(!session||session.access?.canUseSideChat===false)return;

@@ -2,13 +2,19 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const source=fs.readFileSync('web/shell/app.js','utf8');
 const apiSource=source.slice(source.indexOf('async function api('),source.indexOf('const workbench='));
-function fixture(response,extra={}){
- const window=new EventTarget(),state={invalidations:0,calls:0};let reject;
+function fixture(){
+ const window=new EventTarget(),document=new EventTarget(),frames=new Map(),state={invalidations:0,calls:0,authLost:0};let reject,resolve,serial=0;
+ document.hidden=false;
+ window.requestAnimationFrame=run=>{frames.set(++serial,run);return serial;};
+ window.cancelAnimationFrame=id=>frames.delete(id);
  window.BridgeChatSyncCache={requireValidation(){state.invalidations++;}};
- const context=vm.createContext({window,AbortController,Error,TypeError,csrf:'fixture',hostUrl:value=>value,t:value=>value,authLost(){},
-  fetch:(_url,options)=>{state.calls++;state.signal=options.signal;return response||new Promise((_resolve,no)=>{reject=no;});},...extra});
+ const context=vm.createContext({window,document,Event,AbortController,Error,TypeError,csrf:'fixture',hostUrl:value=>value,t:value=>value,authLost(){state.authLost++;},
+  fetch:(_url,options)=>{state.calls++;state.signal=options.signal;return new Promise((yes,no)=>{resolve=yes;reject=no;});}});
+ vm.runInContext(fs.readFileSync('web/shared/page-lifecycle.js','utf8'),context);
  vm.runInContext(apiSource+'\nwindow.fixtureApi=api;',context);
- return {window,state,api:window.fixtureApi,fail(){reject(new TypeError('navigation cancelled'));}};
+ return {window,document,state,api:window.fixtureApi,fail(){reject(new TypeError('navigation cancelled'));},
+  respond(value={},status=200){resolve({ok:status<400,status,json:()=>Promise.resolve(value)});},
+  frame(){const pending=[...frames.values()];frames.clear();for(const run of pending)run();}};
 }
 for(const event of ['beforeunload','pagehide'])test(event+' cancels an owned read without invalidating saved preview',async()=>{
  const f=fixture(),pending=f.api('/api/sessions/fixture/sync');
@@ -35,18 +41,6 @@ test('caller cancellation is forwarded into the read controller',async()=>{
  upstream.abort();f.fail();await assert.rejects(pending);
  assert.equal(f.state.signal.aborted,true);assert.equal(f.state.invalidations,0);
 });
-test('leaving a chat can cancel the response body after its headers arrive',async()=>{
- let reading,finish;
- const bodyStarted=new Promise(resolve=>{reading=resolve;});
- const body=new Promise(resolve=>{finish=resolve;});
- const f=fixture({status:200,ok:true,json(){reading();return body;}});
- const upstream=new AbortController(),pending=f.api('/api/sessions/fixture/sync',undefined,upstream.signal);
- await bodyStarted;
- upstream.abort();
- assert.equal(f.state.signal.aborted,true);
- assert.equal(f.state.invalidations,0);
- finish({});await pending;
-});
 
 test('the read-only activity POST is cancelled during navigation without revoking preview',async()=>{
  const f=fixture(),pending=f.api('/api/activity',{hosts:{local:['fixture']}});
@@ -72,49 +66,55 @@ test('a write after beforeunload retains its result and is never replayed',async
  f.fail();await assert.rejects(pending);assert.equal(f.state.calls,1);
 });
 
-test('cancelled beforeunload automatically unlocks visible reads and pagehide cancels the timer',async()=>{
- const document=new EventTarget();document.hidden=false;
- const timers=new Map();let nextId=0;
- const setTimeout=(fn,ms)=>{const id=++nextId;timers.set(id,{fn,ms});return id;};
- const clearTimeout=id=>{timers.delete(id);};
- const f=fixture(undefined,{document,setTimeout,clearTimeout});
- f.window.dispatchEvent(new Event('beforeunload'));
- await assert.rejects(f.api('/api/clients'),{name:'AbortError'});
- const timerEntry=[...timers.entries()].find(([,entry])=>entry.ms===1500);
- assert.ok(timerEntry);
- timers.delete(timerEntry[0]);
- document.hidden=true;
- timerEntry[1].fn();
- await assert.rejects(f.api('/api/clients'),{name:'AbortError'});
- document.hidden=false;
- timerEntry[1].fn();
- const pending=f.api('/api/clients');assert.equal(f.state.calls,1);f.fail();await assert.rejects(pending);
- f.window.dispatchEvent(new Event('beforeunload'));
- assert.equal(timers.size,1);
- f.window.dispatchEvent(new Event('pagehide'));
- assert.equal(timers.size,0);
- await assert.rejects(f.api('/api/clients'),{name:'AbortError'});
+test('a surviving visible document restores auth and chat reads without pageshow',async()=>{
+ const f=fixture();f.window.dispatchEvent(new Event('beforeunload'));
+ await assert.rejects(f.api('/api/auth'),{name:'AbortError'});
+ f.frame();
+ for(const path of ['/api/auth','/api/sessions/fixture/sync']){
+  const read=f.api(path);f.respond({authenticated:true});assert.equal((await read).authenticated,true);
+ }
+ assert.equal(f.state.calls,2);assert.equal(f.state.invalidations,0);
 });
 
-test('pagehide recovers on foreground, focus, visibilitychange, and visible user gesture without pageshow',async()=>{
- for(const recover of [
-  (window,document)=>{document.hidden=false;document.dispatchEvent(new Event('visibilitychange'));},
-  (window,document)=>{document.hidden=false;window.dispatchEvent(new Event('focus'));},
-  (window)=>{window.dispatchEvent(Object.assign(new Event('bridge-chat-foreground'),{detail:{foreground:true}}));},
-  (window,document)=>{document.hidden=false;window.dispatchEvent(new Event('pointerdown'));},
-  (window,document)=>{document.hidden=false;window.dispatchEvent(new Event('keydown'));},
- ]){
-  const document=new EventTarget();document.hidden=true;
-  const f=fixture(undefined,{document});
-  f.window.dispatchEvent(new Event('pagehide'));
-  await assert.rejects(f.api('/api/clients'),{name:'AbortError'});
-  // Hidden focus/gesture events must not prematurely clear leaving.
-  f.window.dispatchEvent(new Event('focus'));
-  f.window.dispatchEvent(new Event('pointerdown'));
-  f.window.dispatchEvent(Object.assign(new Event('bridge-chat-foreground'),{detail:{foreground:false}}));
-  await assert.rejects(f.api('/api/clients'),{name:'AbortError'});
-  recover(f.window,document);
-  const pending=f.api('/api/clients');assert.equal(f.state.calls,1);
-  f.fail();await assert.rejects(pending);
- }
+test('a pending navigation only resumes while the native page is foreground',async()=>{
+ const f=fixture();f.window.dispatchEvent(new Event('beforeunload'));
+ f.window.BridgeChatForeground=false;f.frame();
+ await assert.rejects(f.api('/api/auth'),{name:'AbortError'});
+ f.window.BridgeChatForeground=true;f.window.dispatchEvent(new Event('bridge-chat-foreground'));f.frame();
+ const read=f.api('/api/auth');f.respond({authenticated:true});await read;
+ assert.equal(f.state.calls,1);
+});
+
+test('actual pagehide prevents a queued frame and late route events from reviving reads',async()=>{
+ const f=fixture();f.window.dispatchEvent(new Event('beforeunload'));f.window.dispatchEvent(new Event('pagehide'));
+ f.window.dispatchEvent(new Event('bridge-channel-changed'));f.window.dispatchEvent(new Event('bridge-chat-foreground'));f.frame();
+ await assert.rejects(f.api('/api/auth'),{name:'AbortError'});assert.equal(f.state.calls,0);
+ f.window.dispatchEvent(new Event('pageshow'));
+ const read=f.api('/api/auth');f.respond({authenticated:true});await read;assert.equal(f.state.calls,1);
+});
+
+for(const status of [200,401])test(`navigation cancels pending response body ${status} and rejects its late result`,async()=>{
+ const f=fixture(),upstream=new AbortController();let finish,started=false;
+ const read=f.api('/api/sessions/fixture/sync',undefined,upstream.signal);
+ const rejected=assert.rejects(read,{name:'AbortError',code:'page_read_cancelled'});
+ f.respond(new Promise(resolve=>{started=true;finish=resolve;}),status);
+ await new Promise(setImmediate);assert.equal(started,true);
+ f.window.dispatchEvent(new Event('pagehide'));assert.equal(f.state.signal.aborted,true);assert.equal(upstream.signal.aborted,false);
+ finish({error:'expired',authStatus:'revoked'});await rejected;
+ assert.equal(f.state.authLost,0);assert.equal(f.state.invalidations,0);
+});
+
+test('caller timeout still reaches a pending body and is not a lifecycle cancellation',async()=>{
+ const f=fixture(),upstream=new AbortController(),timeout=Object.assign(Error('read timeout'),{name:'TimeoutError'});let finish;
+ const read=f.api('/api/clients',undefined,upstream.signal),rejected=assert.rejects(read,error=>error===timeout);
+ f.respond(new Promise(resolve=>{finish=resolve;}));await new Promise(setImmediate);
+ upstream.abort(timeout);assert.equal(f.state.signal.aborted,true);finish({});await rejected;
+});
+
+test('send acceptance survives pagehide while a later read is cancelled without replay',async()=>{
+ const f=fixture(),send=f.api('/api/sessions/fixture/send',{id:'same-id',text:'fixture'});
+ f.window.dispatchEvent(new Event('pagehide'));f.respond({status:'accepted'});
+ assert.equal((await send).status,'accepted');
+ await assert.rejects(f.api('/api/sessions/fixture/sync'),{name:'AbortError'});
+ assert.equal(f.state.calls,1);assert.equal(f.state.invalidations,0);
 });

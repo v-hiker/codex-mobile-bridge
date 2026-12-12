@@ -38,6 +38,33 @@ async function switchClient(page, name) {
   await page.locator('.client-picker-options button').filter({hasText: name}).first().click();
 }
 
+test('dismissed navigation recovers reads without pageshow or a document replacement',async({page})=>{
+  await ready(page,'session-menu');
+  await page.evaluate(()=>{
+    window.navigationEvidence={beforeunload:0,pagehide:0,pageshow:0};
+    for(const name of Object.keys(navigationEvidence))addEventListener(name,()=>navigationEvidence[name]++);
+    addEventListener('beforeunload',event=>{event.preventDefault();event.returnValue='';});
+    const link=document.createElement('a');link.id='test-leave';link.href='/?case=success';link.textContent='Navigate';
+    link.style.cssText='position:fixed;top:8px;right:8px;z-index:99999';document.body.append(link);
+    document.getElementById('message').value='Keep this unsent draft';
+  });
+  let dialogs=0;
+  page.on('dialog',async dialog=>{expect(dialog.type()).toBe('beforeunload');dialogs++;await dialog.dismiss();});
+  await page.locator('#test-leave').click();
+  await expect.poll(()=>page.evaluate(()=>window.BridgePageLifecycle.canRead())).toBe(true);
+  expect(dialogs).toBe(1);expect(await page.evaluate(()=>navigationEvidence)).toEqual({beforeunload:1,pagehide:0,pageshow:0});
+  expect(await page.locator('#message').inputValue()).toBe('Keep this unsent draft');
+  expect(await page.evaluate(async()=>!!(await api('/api/auth')).authenticated)).toBe(true);
+});
+
+test('approval language switch preserves answers and drafts without requests',async({page})=>{
+  await ready(page);
+  await page.evaluate(async()=>{BridgeUpdates.suspend();await BridgeI18n.ensureEnglish?.();});
+  await page.evaluate(readFileSync(path.join(__dirname,'i18n.browser.js'),'utf8'));
+  const result=await page.evaluate(()=>runI18nTests());
+  expect(result.passed).toBe(11);
+});
+
 test('select choices retain focus without a residual outline in every host',async({browser,baseURL})=>{
   const results=[];
   for(const [host,userAgent] of [['browser',undefined],['ios','BridgeMobile/1.0-iOS'],['android','BridgeMobile/1.0-Android'],['harmony','BridgeMobile/1.0-HarmonyOS']]){
@@ -135,15 +162,17 @@ test('native connection shows persistent registration failures and next-launch r
       const value={accounts:[],canManageDesktop:true,switch:{operation:'desktopRuntime',phase:'complete'},desktopRuntime:{supported:true,configured:true,preparation:{state:'ready'},launchRegistration:{state:'failed',error:'fixture conflict'}}};
       panel.accept(value);
       checks.push(!panel.runtimeRegistration.hidden&&panel.runtimeRegistration.textContent.includes('fixture conflict')&&panel.runtimeRegistration.textContent.includes('当前连接可用'));
-      panel.accept({...value,desktopRuntime:{...value.desktopRuntime,preparation:{state:'waiting',taskStateUnavailable:true},launchRegistration:{state:'ready'}}});
-      checks.push(panel.runtimeRegistration.textContent.includes('下次启动 Codex 时生效')&&!panel.forceInitializeRuntime.hidden);
+      panel.accept({...value,desktopRuntime:{...value.desktopRuntime,preparation:{state:'waiting',taskStateUnavailable:true},launchRegistration:{state:'ready'},currentLaunch:{state:'not-loaded'}}});
+      checks.push(panel.runtimeRegistration.textContent.includes('组件尚未加载')&&!panel.forceInitializeRuntime.hidden);
+      panel.accept({...value,desktopRuntime:{...value.desktopRuntime,preparation:{state:'waiting',taskStateUnavailable:true},launchRegistration:{state:'ready'},currentLaunch:{state:'loaded'}}});
+      checks.push(panel.runtimeRegistration.textContent.includes('本次 Codex 已加载'));
       panel.accept({...value,desktopRuntime:{...value.desktopRuntime,disabled:true,preparation:{state:'disabled'},launchRegistration:{state:'ready'}}});
       checks.push(panel.runtimeRegistration.hidden&&panel.runtimeRegistration.textContent===''&&panel.initializeRuntime.textContent==='重新启用原生连接');
       checks.push(writes===0);panel.clear();root.remove();
     }
     return checks;
   });
-  expect(result).toEqual([true,true,true,true,true,true,true,true]);
+  expect(result).toEqual([true,true,true,true,true,true,true,true,true,true]);
 });
 
 test('Git diff reading controls change rendered text and persist in historical diffs',async({page})=>{
@@ -639,6 +668,7 @@ for (const [name, file, invoke] of [
   ['shared chat reading state across refreshes', 'chat-reading-state', 'runChatReadingStateChecks'],
   ['native turn process folding experiment', 'turn-fold', 'runTurnFoldBrowserChecks'],
   ['account-scoped drafts and late send acknowledgement', 'persistent-drafts', 'runPersistentDraftTests'],
+  ['page read recovery preserves accepted sends and drafts', 'page-read-recovery', 'runPageReadRecoveryChecks'],
   ['API form labels, layout and upstream model selection', 'api-form', 'runApiFormBrowserChecks'],
   ['shared session menu on desktop and mobile', 'session-menu', 'runSessionMenuBrowserChecks'],
   ['composer quotes retain draft and layout', 'composer-quotes', 'runComposerQuoteLayoutChecks'],
@@ -1254,7 +1284,9 @@ test('inline account connection methods confirm switches and keep normal lists q
  await page.route('**/api/clients',route=>{if(route.request().method()==='POST'){const body=route.request().postDataJSON();writes.push(body);client={...client,connectionMode:body.connectionMode};}return route.fulfill({json:{clients:clients(),gatewayRunning:true}});});
  await page.route('**/api/desktop-sessions/zcode/list',route=>route.fulfill({json:{sessions:[{id:'sess_fixture',title:'独立布局验收聊天',cwd:'/fixture',backend:'desktop'}],connected:false,readOnly:true,sessionAccess:true}}));
  await page.route('**/api/desktop-sessions/zcode/accounts',route=>route.fulfill({json:{accounts:[],activeIds:[],current:{name:'官方账号'},capabilities:{quota:false,addApi:false}}}));
- await ready(page,'session-menu');await page.evaluate(()=>clientNavigation.choose('zcode'));
+ await ready(page,'session-menu');
+ await page.locator('.client-picker').click();
+ await page.locator('.client-picker-options [data-client-id="zcode"]').click();
  await expect(page.locator('.ds-list-status')).toHaveText('');await expect(page.locator('.ds-list-status')).toBeHidden();
  await openAccounts(page);
  const options=page.locator('.accounts-management-action .client-connection-options'),local=options.locator('[data-connection-mode="private-pipe"]'),official=options.locator('[data-connection-mode="official-remote"]');
@@ -1482,6 +1514,18 @@ test.beforeEach(async({page})=>{
   wb.open('parent','local');
   document.getElementById('message').value='Unsent parent draft';
  });
+});
+
+test('shared divider supports mouse and keyboard without changing the chat draft',async({page})=>{
+ test.skip(!await page.evaluate(()=>BridgeWorkbench.canSplit()),'Requires two wide panes');
+ await page.locator('#chat .wb-split-button').click();await expect(page.locator('#chat')).toHaveClass(/wb-split/);
+ const divider=page.locator('#chat .wb-divider'),left=page.locator('#chat .wb-main-pane');
+ const initial=(await left.boundingBox()).width,box=await divider.boundingBox();
+ await page.mouse.move(box.x+box.width/2,box.y+box.height/2);await page.mouse.down();await page.mouse.move(box.x+box.width/2+40,box.y+box.height/2,{steps:6});await page.mouse.up();
+ expect((await left.boundingBox()).width).toBeGreaterThan(initial+30);await expect(divider).toBeFocused();
+ await divider.press('Home');expect((await left.boundingBox()).width).toBeCloseTo(initial,0);
+ await divider.press('ArrowLeft');expect((await left.boundingBox()).width).toBeLessThan(initial);
+ await expect(page.locator('#message')).toHaveValue('Unsent parent draft');await expect(page.locator('#chat .wb-layout')).not.toHaveClass(/wb-resizing/);
 });
 
 test('split opens files directly from main and child chats and restores the last tool',async({page},testInfo)=>{

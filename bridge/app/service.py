@@ -110,6 +110,7 @@ class LiveSession:
         self.saved_title = None
         self.next_title_read = 0
         self.saved_file_changes = {}
+        self.native_file_changes = {}
         self.history_limit = 2
         self.sync_history_lock = threading.Lock()
         self.sync_history_revision = None
@@ -225,7 +226,7 @@ class LiveSession:
         self.saved_file_changes = {
             turn.get('turnId'): (turn['_nativeFileChanges'], turn.get('_nativeFileChangesBasis', 'recorded'))
             for turn in ordered_turns(state) if turn.get('status') == 'completed' and turn.get('_nativeFileChanges')}
-        for turn in self.saved_view['turns']:
+        for turn in [*self.saved_metadata.get('turns', []), *self.saved_view['turns']]:
             if turn.get('status') == 'completed' and turn.get('fileChanges'):
                 self.saved_file_changes.setdefault(turn['id'], (turn['fileChanges'], turn.get('fileChangesBasis', 'recorded')))
         self.changed()
@@ -257,10 +258,22 @@ class LiveSession:
                 result['status'] = 'notLoaded'
             if self.runtime == 'cli' and self.connected:
                 result['permissionMode'] = linux_permissions.current_mode(self.state)
+            if self.connected:
+                present = {turn.get('turnId') for turn in ordered_turns(source)}
+                if result['historyComplete']:
+                    self.native_file_changes = {key: value for key, value in self.native_file_changes.items() if key in present}
             for turn in result['turns']:
-                saved_changes = self.saved_file_changes.get(turn['id'])
-                if turn.get('status') == 'completed' and not turn.get('fileChanges') and saved_changes:
-                    turn['fileChanges'], turn['fileChangesBasis'] = saved_changes
+                complete = turn.pop('_fileChangesComplete', False)
+                if turn.get('status') != 'completed':
+                    self.native_file_changes.pop(turn['id'], None)
+                elif self.connected and complete:
+                    # A complete native empty result is evidence too. Keep it
+                    # ahead of an older saved patch when a reconnect pages again.
+                    self.native_file_changes[turn['id']] = (turn['fileChanges'], turn['fileChangesBasis'])
+                elif not complete:
+                    saved_changes = self.native_file_changes.get(turn['id'], self.saved_file_changes.get(turn['id']))
+                    if saved_changes is not None:
+                        turn['fileChanges'], turn['fileChangesBasis'] = saved_changes
             usage = result['contextUsage']
             if self.connected and self.recorded_context_usage and (usage is None or usage['cached']):
                 result['contextUsage'] = dict(self.recorded_context_usage)
@@ -302,6 +315,13 @@ class LiveSession:
                     result['turns'] = saved[:first] + turns if turns else saved
                     result['historyComplete'] = saved_prefix['historyComplete']
             result["savedHistoryMore"] = bool(self.saved_view and not result["historyComplete"] and not self.saved_view["historyComplete"])
+            for index, turn in enumerate(result['turns']):
+                turn.pop('_fileChangesComplete', None)
+                if self.connected and turn['id'] not in present and turn['id'] in self.native_file_changes:
+                    # A sparse native tail may need a saved prefix, but that
+                    # prefix cannot replace newer native file evidence.
+                    changes, basis = self.native_file_changes[turn['id']]
+                    result['turns'][index] = {**turn, 'fileChanges': changes, 'fileChangesBasis': basis}
             result["sequence"] = self.sequence
             result["connectionError"] = self.error
             result['attachedParent'] = self.attached_parent
@@ -3634,11 +3654,11 @@ class Bridge:
         uuid.UUID(thread_id)
         with self.lock:
             session = self.live.get(thread_id)
-        if session is None:
-            with self.lock:
-                session = self.live.setdefault(thread_id, LiveSession(thread_id, question_skips=self.question_skips))
+            if session is None:
+                session = self.live[thread_id] = LiveSession(thread_id, question_skips=self.question_skips)
+            # Mark the lookup before idle eviction can retire this same object.
+            session.touched = time.monotonic()
         self._load_session_origin(session)
-        session.touched = time.monotonic()
         if background:
             if attach:
                 self._refresh_async(session, force)
@@ -4157,9 +4177,9 @@ class Bridge:
             endpoint_changed = not _transport_rebuilt and session.runtime == 'desktop' and self.ipc.endpoint_changed()
             replace_transport = endpoint_changed or (not _transport_rebuilt and session.runtime == 'desktop' and
                 not self.ipc.hosted and not session.connected and session.rebuild_recommended)
-            if session.connected and not replace_transport:
-                return session
             with session.condition:
+                if session.connected and not replace_transport:
+                    return session
                 session.activating = True
                 session.changed()
             try:
@@ -4478,14 +4498,19 @@ class Bridge:
                 self._refresh_async(session)
         elif session.viewers == 0 and not queued and not session.watched and time.monotonic() - session.touched > 300:
             with self.lock:
-                if session.viewers != 0 or session.watched:
+                if (session.viewers != 0 or session.watched or time.monotonic() - session.touched <= 300
+                        or self.live.get(session.id) is not session):
                     return
+                # A follow is a socket-level subscription, not a LiveSession
+                # generation. Release it before another lookup can create and
+                # subscribe the replacement; otherwise this old unfollow would
+                # revoke the new, already connected session's native authority.
+                if (session.connected or session.discovering) and session.runtime != "cli":
+                    try:
+                        self.ipc.follow(session.id, session.owner, False, host=self.native_host)
+                    except IPCError:
+                        pass
                 self.live.pop(session.id, None)
-            if (session.connected or session.discovering) and session.runtime != "cli":
-                try:
-                    self.ipc.follow(session.id, session.owner, False, host=self.native_host)
-                except IPCError:
-                    pass
 
     def _maintain(self):
         delay = 3
@@ -4549,7 +4574,9 @@ class Bridge:
         try:
             return self.ipc.request(method, {"conversationId": session.id, **params}, target=session.owner, host=self.native_host, timeout=timeout)["result"]
         except IPCError as exc:
-            if str(exc) in ('no-client-found', 'client-disconnected', 'server-closed', 'request-timeout') or str(exc).startswith(('桌面连接已断开', '桌面响应超时')):
+            unverified_owner = (getattr(exc, 'not_sent', False) and
+                                str(exc) in ('原生桌面 owner 尚未核验', '原生桌面 owner 已变化'))
+            if unverified_owner or str(exc) in ('no-client-found', 'client-disconnected', 'server-closed', 'request-timeout') or str(exc).startswith(('桌面连接已断开', '桌面响应超时')):
                 self._invalidate(session, '桌面执行连接不可用，可点击“重建连接”恢复；未确认操作不会自动重发。',
                                  runtime='desktop', reason='desktop_owner_unavailable')
             raise
@@ -4819,16 +4846,26 @@ class Bridge:
     @operation(entry_only=True)
     def terminal(self, thread_id, owner, action, params):
         uuid.UUID(thread_id)
+        from bridge.features.terminals.manager import directory_root
+        directory = params.get('directory', 'project')
+        if directory not in ('project', 'home') or ('directory' in params and action not in ('info', 'open')):
+            raise ValueError('无效终端目录范围')
+        def root():
+            project = self.store.get(thread_id).get('cwd')
+            if isinstance(self.store, RemoteStore):
+                return directory_root(project, directory, reader=lambda source: ssh_read(self.store.alias, source))
+            if not self.local:
+                raise ValueError('此接入暂不支持手机终端')
+            return directory_root(project, directory)
         if action == 'info':
-            root = self.store.get(thread_id).get('cwd')
             from bridge.platforms.posix.terminal import default_shell
-            return {'cwd': root, 'host': self.host, 'mode': 'pty',
+            return {'cwd': root(), 'host': self.host, 'mode': 'pty', 'directory': directory,
                     'shell': default_shell() if self.local else None}
         identifier = params.get('id', '')
         if action == 'open':
-            root = self.store.get(thread_id).get('cwd')
-            return self.terminals.open_session(owner, thread_id, identifier, root, params.get('cols'), params.get('rows'),
-                                                self.store.alias if isinstance(self.store, RemoteStore) else None)
+            result = self.terminals.open_session(owner, thread_id, identifier, root, params.get('cols'), params.get('rows'),
+                                                 self.store.alias if isinstance(self.store, RemoteStore) else None)
+            return {**result, 'host': self.host, 'mode': 'pty'}
         if action in ('input', 'resize', 'close', 'poll', 'complete'):
             session = self.terminals.session(owner, thread_id, identifier)
             if action == 'input': return session.write(params.get('inputId'), params.get('data'))
@@ -4842,7 +4879,7 @@ class Bridge:
             if type(after) is not int or not 0 <= after <= 10**12: raise ValueError('无效输出游标')
             wait_ms = params.get('waitMs', 0)
             if type(wait_ms) is not int or not 0 <= wait_ms <= 1000: raise ValueError('无效等待时间')
-            return session.read(after, wait_ms)
+            return {**session.read(after, wait_ms), 'host': self.host, 'mode': 'pty'}
         if action == 'start':
             root = self.store.get(thread_id).get('cwd')
             return self.terminals.start(owner, thread_id, identifier, root, params.get('command'),
@@ -5011,8 +5048,12 @@ class Bridge:
                 session.touched = time.monotonic()
 
         def probe():
-            with session.condition:
-                session.touched = time.monotonic()
+            # Shared update streams replace the old per-chat polling viewers.
+            # Only their live source renews this lease; releasing the source
+            # stops renewal and leaves ordinary idle reclamation unchanged.
+            with self.lock:
+                if self.live.get(thread_id) is session:
+                    session.touched = time.monotonic()
             try:
                 revision = self.store.history_revision(thread_id)
             except (OSError, RemoteUnavailable, StoreUnavailable):
@@ -5161,6 +5202,8 @@ class Bridge:
                 return {**projection.process(**options), 'files': []}
             if sync_mode:
                 result = history_sync.read(projection, sync_mode, **options)
+                if sync_mode == 'body' and options.get('fileIndex') is not None:
+                    return {**result, 'files': []}
                 if sync_mode == 'watch' or sync_mode == 'body' and result.get('notModified'):
                     return result
             detail = mode == 'detail' or sync_mode == 'body'

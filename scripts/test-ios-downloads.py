@@ -17,7 +17,10 @@ scratch = WORK/'files'
 scratch.mkdir(exist_ok=True)
 content = bytes(range(251)) * ((3 * 1024 * 1024 + 301)//251 + 1)
 content = content[:3 * 1024 * 1024 + 301]
+# Include one full cycle beyond a write so any Range offset preserves its bytes.
+chunk_pattern = bytes(range(251)) * ((16384 + 250)//251 + 1)
 requests, redirected, cloud_requests = [], [], []
+transfer_timings = []
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -80,6 +83,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(200); self.send_header('Connection', 'close'); self.end_headers()
             self.wfile.write(content[:30000]); self.close_connection = True; return
         payload_size = 55 * 1024 * 1024 if scenario == "large" else len(content)
+        timing = {'scenario': scenario, 'cloud': cloud, 'started': time.monotonic(), 'offset': start,
+                  'bytes': 0, 'generationSeconds': 0.0, 'writeSeconds': 0.0, 'sleepSeconds': 0.0}
+        transfer_timings.append(timing)
         end = min(end, payload_size - 1)
         changed = scenario in ('changed', 'etag') and start > 0
         self.send_response(200 if scenario in ('changed', 'ignored-range') and start else 206)
@@ -90,11 +96,25 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Length', str(end - start + 1))
         self.send_header('Content-Disposition', 'attachment; filename="fixture.bin"')
         self.end_headers()
+        next_chunk = time.monotonic()
         try:
             for offset in range(start, end + 1, 16384):
-                chunk = bytes(index % 251 for index in range(offset, min(offset + 16384, end + 1))) if scenario == "large" else content[offset:min(offset + 16384, end + 1)]
+                generated_at = time.monotonic()
+                count = min(16384, end + 1 - offset)
+                chunk = chunk_pattern[offset % 251:offset % 251 + count] if scenario == "large" else content[offset:offset + count]
+                written_at = time.monotonic()
                 self.wfile.write(chunk); self.wfile.flush()
-                if scenario != "large": time.sleep(.014)
+                timing['bytes'] += len(chunk)
+                timing['generationSeconds'] += written_at - generated_at
+                timing['writeSeconds'] += time.monotonic() - written_at
+                timing['finished'] = time.monotonic()
+                if scenario != "large":
+                    # Pace the stream, without accumulating hosted-runner wakeup delays.
+                    next_chunk += .014
+                    sleeping_at = time.monotonic()
+                    delay = next_chunk - sleeping_at
+                    if delay > 0: time.sleep(delay)
+                    timing['sleepSeconds'] += time.monotonic() - sleeping_at
         except (BrokenPipeError, ConnectionResetError): pass
 
 
@@ -112,6 +132,7 @@ start = app_source.index('            WKWebsiteDataStore.default().httpCookieSto
 end = app_source.index('            if self.origin == target', start)
 cookie_cleanup = app_source[start:end]
 fixture = r'''import Foundation
+enum MobileClientIdentity { static let userAgent = "BridgeMobile/2.2.3-preview.4-iOS" }
 CLOUD_TYPE
 final class Document { var url: URL? }
 final class WKWebsiteDataStore {
@@ -211,16 +232,24 @@ try:
                     str(ROOT/'mobile/tests/DownloadManagerTests.swift'), str(WORK/'CloudCredentialController.swift'), '-o', str(WORK/'download-tests')], check=True)
     subprocess.run([str(WORK/'download-tests'), f'http://127.0.0.1:{server.server_port}', str(scratch)], check=True, timeout=60)
     assert not redirected, 'Downloader leaked a request to the redirect target'
-    assert all(agent == 'BridgeMobile/0.1-iOS' for _, _, _, _, agent in requests)
+    assert all(agent == 'BridgeMobile/2.2.3-preview.4-iOS' for _, _, _, _, agent in requests)
     resumed = [row for row in requests if row[0] == 'pause' and row[1] > 0]
     assert resumed and all(row[2] == '"fixture"' and row[3] == 'codex_mobile_session=renewed' for row in resumed)
     assert sum(row[0] == 'revoked' for row in requests) == 1, 'Resume sent a request without current credentials'
     assert not any(row[0] == 'cancel-before-auth' for row in requests), 'Delayed credentials started a cancelled task'
-    assert all(row[4] == 'BridgeMobile/0.1-iOS' for row in cloud_requests)
+    assert all(row[4] == 'BridgeMobile/2.2.3-preview.4-iOS' for row in cloud_requests)
     cloud_resumed = [row for row in cloud_requests if row[0] == 'pause' and row[1] > 0]
     assert cloud_resumed and all(row[2] == '"fixture"' and row[3] == 'bridge_dev_web_client=renewed' for row in cloud_resumed)
     assert sum(row[0] == 'revoked' for row in cloud_requests) == 1
     assert not any(row[0] == 'cancel-before-auth' for row in cloud_requests)
     print('HTTP request range, refreshed credentials, UA and redirect assertions passed')
 finally:
+    for scenario, cloud in sorted({(row['scenario'], row['cloud']) for row in transfer_timings}):
+        rows = [row for row in transfer_timings if row['scenario'] == scenario and row['cloud'] == cloud]
+        print('Download fixture timing:', json.dumps({
+            'scenario': scenario, 'cloud': cloud, 'requests': len(rows), 'lastOffset': rows[-1]['offset'],
+            **{field: round(sum(row[field] for row in rows), 3)
+               for field in ('bytes', 'generationSeconds', 'writeSeconds', 'sleepSeconds')},
+            'elapsedSeconds': round(rows[-1].get('finished', time.monotonic()) - rows[0]['started'], 3),
+        }), flush=True)
     server.shutdown(); server.server_close()
