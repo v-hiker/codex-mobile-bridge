@@ -3332,6 +3332,11 @@ class Bridge:
                            if isinstance(source.store, RemoteStore) else
                            source.store.notification_changes(source.notification_cursor))
                 cursor = max([source.notification_cursor] + [r['changed_at'] for r in changes])
+                with source.lock:
+                    for row in changes:
+                        origin = row.get('origin')
+                        if origin in ('desktop', 'cli', 'ide'):
+                            source.origins.setdefault(row['id'], origin)
                 for row in changes:
                     if row['changed_at'] > source.notification_cursor or row['id'] not in source.notification_boundary:
                         rows.append({'id': row['id'], 'host': source.host})
@@ -3373,13 +3378,16 @@ class Bridge:
 
     def release_notification_session(self, session):
         if session.runtime == 'cli-observer':
-            with session.condition:
-                session.watched = False
-                session.connection_epoch += 1
-                session.connected = False
-                session.state = None
-                session.retry_at = 0
-                session.changed()
+            with self.lock:
+                with session.condition:
+                    session.watched = False
+                    session.connection_epoch += 1
+                    session.connected = False
+                    session.state = None
+                    session.retry_at = 0
+                    if not session.notification_connecting and self.cli_notifications.get(session.id) is session:
+                        self.cli_notifications.pop(session.id, None)
+                    session.changed()
             return True
         # A follow may be waiting for a snapshot. Never invert its lock order
         # against the notification worker holding session.condition.
@@ -3389,17 +3397,20 @@ class Bridge:
             session.watched = False
             with self.submit_lock:
                 queued = any(k.startswith(session.id + ':') and v['status'] == 'queued' for k, v in self.submissions.items())
-            with session.condition:
-                if session.viewers or queued or not session.activity_only:
-                    return True
-                if (session.connected or session.discovering) and session.runtime != "cli":
-                    try:
-                        self.ipc.follow(session.id, session.owner, False, host=self.native_host)
-                    except IPCError:
-                        pass
-                session.connected = False
-                session.discovering = False
-                session.revision = None
+                with self.lock:
+                    with session.condition:
+                        if session.viewers or queued or not session.activity_only:
+                            return True
+                        if (session.connected or session.discovering) and session.runtime != "cli":
+                            try:
+                                self.ipc.follow(session.id, session.owner, False, host=self.native_host)
+                            except IPCError:
+                                pass
+                        session.connected = False
+                        session.discovering = False
+                        session.revision = None
+                        if not session.watched and not session.notification_connecting and self.live.get(session.id) is session:
+                            self.live.pop(session.id, None)
             return True
         finally:
             session.attach_lock.release()
@@ -3412,6 +3423,8 @@ class Bridge:
             current = self.live.get(thread_id)
             origin = current.origin if current and current.origin_verified else self.origins.get(thread_id)
         if origin == 'cli':
+            if current is not None and current.activity_only:
+                self.release_notification_session(current)
             return self._cli_notification_session(thread_id)
         with self.lock:
             session = self.live.get(thread_id)
@@ -3438,9 +3451,24 @@ class Bridge:
                     except (OSError, ValueError, KeyError, IPCError, RemoteUnavailable, StoreUnavailable):
                         pass  # An unavailable passive probe must never activate a chat.
                     finally:
+                        evict = False
                         with session.condition:
                             session.notification_connecting = False
                             session.condition.notify_all()
+                            evict = (session.activity_only and not session.watched and not session.viewers
+                                     and not session.connected and not session.discovering)
+                        if evict:
+                            with self.submit_lock:
+                                queued = any(k.startswith(session.id + ':') and v['status'] == 'queued'
+                                             for k, v in self.submissions.items())
+                                if not queued:
+                                    with self.lock:
+                                        with session.condition:
+                                            if (session.activity_only and not session.watched
+                                                    and not session.notification_connecting and not session.viewers
+                                                    and not session.connected and not session.discovering
+                                                    and self.live.get(session.id) is session):
+                                                self.live.pop(session.id, None)
                         self.notification_slots.release()
                         self.notification_event.set()
                         logging.debug('notification stage=probe source=%s work_ms=%.1f',
@@ -3452,7 +3480,10 @@ class Bridge:
         # Keep observer state out of live execution sessions: a read-only native
         # status must never grant write capabilities or satisfy activate().
         with self.lock:
-            session = self.cli_notifications.setdefault(thread_id, LiveSession(thread_id))
+            session = self.cli_notifications.get(thread_id)
+            if session is None:
+                session = LiveSession(thread_id)
+                self.cli_notifications[thread_id] = session
         with session.condition:
             session.runtime, session.origin = 'cli-observer', 'cli'
             session.access = {'source': 'cli', 'runtime': None, 'readOnly': True,
@@ -3496,9 +3527,17 @@ class Bridge:
                         session.retry_at = time.monotonic() + 15
                         session.changed()
             finally:
+                evict = False
                 with session.condition:
                     session.notification_connecting = False
                     session.condition.notify_all()
+                    evict = not session.watched and not session.connected
+                if evict:
+                    with self.lock:
+                        with session.condition:
+                            if (not session.watched and not session.notification_connecting
+                                    and not session.connected and self.cli_notifications.get(thread_id) is session):
+                                self.cli_notifications.pop(thread_id, None)
                 self.notification_slots.release()
                 self.notification_event.set()
         threading.Thread(target=observe, daemon=True, name='cli-notification-read').start()

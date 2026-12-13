@@ -489,12 +489,18 @@ def _serve(config, app, arguments, initialize, env, native, *, dispatcher=None):
         with contextlib.suppress(OSError, ValueError, KeyError):
             if native.read_record(rpc_record).get('token') == token: rpc_record.unlink()
         if child is not None:
-            with contextlib.suppress(OSError): child.stdin.close()
+            with contextlib.suppress(OSError, ValueError):
+                if child.stdin is not None:
+                    child.stdin.close()
             try:
                 child.wait(timeout=25)
             except subprocess.TimeoutExpired:
                 print('原生运行时仍在正常退出，保留连接记录供下次核验', file=sys.stderr)
                 return 1
+            finally:
+                with contextlib.suppress(OSError, ValueError):
+                    if child.stdout is not None:
+                        child.stdout.close()
         if child is not None and active.exists() and _read(active) == record:
             active.unlink()
     return child.returncode if child is not None else 1

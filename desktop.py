@@ -18,6 +18,22 @@ PRIVATE_ACTIONS = [
     'codex-desktop-launch', 'codex-desktop-runtime', '--terminal-child',
     'zcode-pipe-host', 'local-service-host', 'antigravity-hook',
 ]
+def _exit_wrapper(code):
+    code = 0 if code is None else int(code)
+    if __name__ == '__main__' and sys.platform == 'win32':
+        import logging
+        logging.shutdown()
+        for stream in (sys.stdout, sys.stderr):
+            if stream is None:
+                continue
+            try:
+                stream.flush()
+            except Exception:
+                pass
+        os._exit(code)
+    raise SystemExit(code)
+
+
 if sys.argv[1:2] == ['codex-desktop-launch']:
     parser = argparse.ArgumentParser()
     parser.add_argument('--configuration', required=True)
@@ -25,10 +41,10 @@ if sys.argv[1:2] == ['codex-desktop-launch']:
     options = parser.parse_args(sys.argv[2:])
     from bridge.clients.codex.desktop_runtime_windows import ordinary_run
     arguments = options.arguments[1:] if options.arguments[:1] == ['--'] else options.arguments
-    raise SystemExit(ordinary_run(options.configuration, arguments))
+    _exit_wrapper(ordinary_run(options.configuration, arguments))
 if sys.platform == 'win32' and os.environ.get('CMB_CODEX_DESKTOP_CONFIGURATION'):
     from bridge.clients.codex.desktop_runtime_windows import run as windows_runtime_main
-    raise SystemExit(windows_runtime_main(os.environ['CMB_CODEX_DESKTOP_CONFIGURATION'], sys.argv[1:]))
+    _exit_wrapper(windows_runtime_main(os.environ['CMB_CODEX_DESKTOP_CONFIGURATION'], sys.argv[1:]))
 gateway_arguments = sys.argv[1:]
 if '--' in gateway_arguments:
     gateway_arguments = gateway_arguments[:gateway_arguments.index('--')]

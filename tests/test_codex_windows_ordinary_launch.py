@@ -365,6 +365,25 @@ class WindowsOrdinaryLaunchTests(unittest.TestCase):
                 with self.assertRaises(runtime.AppServerUnavailable):
                     runtime.connect(priv_home, foreign_cli)
 
+    def test_desktop_wrapper_exit_uses_os_exit_only_as_windows_main(self):
+        import desktop
+
+        with patch.object(desktop, '__name__', 'desktop'), \
+                patch.object(desktop.sys, 'platform', 'win32'), \
+                patch.object(desktop.os, '_exit') as os_exit:
+            with self.assertRaises(SystemExit) as ctx:
+                desktop._exit_wrapper(7)
+            self.assertEqual(ctx.exception.code, 7)
+            os_exit.assert_not_called()
+
+        with patch.object(desktop, '__name__', '__main__'), \
+                patch.object(desktop.sys, 'platform', 'win32'), \
+                patch.object(desktop.os, '_exit', side_effect=SystemExit(7)) as os_exit:
+            with self.assertRaises(SystemExit) as ctx:
+                desktop._exit_wrapper(7)
+            self.assertEqual(ctx.exception.code, 7)
+            os_exit.assert_called_once_with(7)
+
 
 if __name__ == '__main__':
     unittest.main()

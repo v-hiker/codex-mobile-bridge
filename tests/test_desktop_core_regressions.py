@@ -555,6 +555,29 @@ class WindowsMountPointTraversalTests(unittest.TestCase):
                 patch.object(Path, 'resolve', guarded_resolve):
             self.assertEqual(win_claude.main_pids(app), [22])
 
+    def test_windows_desktop_rows_uses_native_snapshot_without_commands(self):
+        import sys
+        from bridge.platforms.windows import desktop as win_desktop
+
+        fake_rows = [{'ProcessId': 123, 'ExecutablePath': r'C:\App\Codex.exe'}]
+        completed = SimpleNamespace(stdout=json.dumps([{'ProcessId': 123, 'ExecutablePath': r'C:\App\Codex.exe', 'CommandLine': 'Codex.exe'}]))
+        with patch.object(win_desktop.sys, 'platform', 'win32'), \
+                patch.object(win_desktop.os, 'name', 'nt'), \
+                patch.object(win_desktop, '_native_rows', return_value=fake_rows) as native_rows, \
+                patch.object(win_desktop.subprocess, 'run', return_value=completed) as run:
+            self.assertEqual(win_desktop._rows(commands=False), fake_rows)
+            native_rows.assert_called_once()
+            run.assert_not_called()
+            rows_with_cmd = win_desktop._rows(commands=True)
+            self.assertEqual(rows_with_cmd[0]['CommandLine'], 'Codex.exe')
+            run.assert_called_once()
+
+        if os.name == 'nt' and sys.platform == 'win32':
+            live_rows = win_desktop._native_rows()
+            by_pid = {row['ProcessId']: row['ExecutablePath'] for row in live_rows}
+            self.assertIn(os.getpid(), by_pid)
+            self.assertTrue(by_pid[os.getpid()])
+
 
 if __name__ == '__main__':
     unittest.main()

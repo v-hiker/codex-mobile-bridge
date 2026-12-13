@@ -238,3 +238,54 @@ class DiscoveryTests(unittest.TestCase):
                 for session in sessions:
                     with session.condition:
                         self.assertTrue(session.condition.wait_for(lambda: not session.notification_connecting, timeout=2))
+
+    def test_cli_transition_and_release_evict_unused_notification_sessions(self):
+        placeholder = LiveSession(support.THREAD)
+        placeholder.activity_only = True
+        placeholder.origin = 'cli'
+        placeholder.origin_verified = True
+        placeholder.watched = True
+        with self.bridge.lock:
+            self.bridge.live[support.THREAD] = placeholder
+        with patch.object(self.bridge.cli_sessions, 'observe', return_value=None):
+            cli_session = self.bridge.notification_session(support.THREAD)
+            self.assertNotIn(support.THREAD, self.bridge.live)
+            self.assertIn(support.THREAD, self.bridge.cli_notifications)
+            with cli_session.condition:
+                self.assertTrue(cli_session.condition.wait_for(lambda: not cli_session.notification_connecting, timeout=2))
+            self.assertTrue(self.bridge.release_notification_session(cli_session))
+            self.assertNotIn(support.THREAD, self.bridge.cli_notifications)
+
+        desktop_session = LiveSession('desktop-idle')
+        desktop_session.activity_only = True
+        desktop_session.watched = True
+        with self.bridge.lock:
+            self.bridge.live['desktop-idle'] = desktop_session
+        self.assertTrue(self.bridge.release_notification_session(desktop_session))
+        self.assertNotIn('desktop-idle', self.bridge.live)
+
+    def test_notification_scan_caps_unconnected_probe_batch(self):
+        candidates = [{'host': 'local', 'id': f'hist-{i}'} for i in range(24)]
+        attached_ids = []
+        class BoundedSource:
+            def notification_candidates(self):
+                return list(candidates)
+            def for_host(self, host):
+                return self
+            def notification_session(self, identifier):
+                attached_ids.append(identifier)
+                session = LiveSession(identifier)
+                session.activity_only = True
+                session.notification_probe_until = time.monotonic() + 30
+                return session
+            def release_notification_session(self, session):
+                session.watched = False
+                return True
+        with tempfile.TemporaryDirectory(dir=ROOT / '.tmp') as tmpdir:
+            source = BoundedSource()
+            save_settings(Path(tmpdir), {'enabled': True, 'topic': 'test'})
+            manager = Notifications(source, Path(tmpdir))
+            manager.defaults({'requests': True, 'completion': True})
+            manager.scan(deliver=False)
+            self.assertEqual(len(manager.attached), Notifications.MAX_PROBE_BATCH)
+            self.assertEqual(attached_ids, [f'hist-{i}' for i in range(Notifications.MAX_PROBE_BATCH)])

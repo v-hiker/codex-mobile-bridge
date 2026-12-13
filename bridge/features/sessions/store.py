@@ -631,8 +631,15 @@ class SessionStore:
                 filters.append("COALESCE(thread_source, '') != 'subagent'")
             if 'source' in columns:
                 filters.append("COALESCE(source, '') NOT LIKE '%\"subagent\"%'")
-            return [dict(row) for row in conn.execute('SELECT id, ' + clock +
-                    ' AS changed_at FROM threads WHERE ' + ' AND '.join(filters), (since,))]
+            origin_cols = [c for c in ('originator', 'source', 'thread_source') if c in columns]
+            select_cols = ['id', clock + ' AS changed_at'] + origin_cols
+            sql = ('SELECT ' + ', '.join(select_cols) +
+                   ' FROM threads WHERE ' + ' AND '.join(filters) + ' ORDER BY changed_at DESC')
+            rows = []
+            for raw in conn.execute(sql, (since,)):
+                item = dict(raw)
+                rows.append({'id': item['id'], 'changed_at': item['changed_at'], 'origin': self._origin(item)})
+            return rows
 
     def lifecycle_threads(self, root_id=None):
         """Desktop roots and complete attached/agent subtree, using metadata only."""

@@ -622,6 +622,8 @@ def _desktop_detail_reader(selected):
 
 
 class Notifications:
+    MAX_PROBE_BATCH = 16
+
     def __init__(self, bridge, data_dir, origins=lambda: [], public_url=lambda: '', *, desktop_sessions=None):
         self.bridge, self.data_dir, self.origins = bridge, Path(data_dir), origins
         self.public_url = public_url
@@ -1284,14 +1286,28 @@ class Notifications:
         self._status(error='')
         for channel, target in targets.items():
             self._status(channel, target=target)
+        unconnected_probes = sum(
+            1 for s in self.attached.values()
+            if (getattr(s, 'activity_only', False) or getattr(s, 'runtime', None) == 'cli-observer')
+            and not getattr(s, 'connected', False)
+        )
+        probe_budget = max(0, self.MAX_PROBE_BATCH - unconnected_probes)
         for row in watches:
             if self.closed.is_set():
                 break
+            key = (row['host'], row['id'])
+            previous = self.attached.get(key)
+            if previous is None and probe_budget <= 0:
+                continue
             try:
                 source = self.bridge.for_host(row['host'])
                 session = source.notification_session(row['id']) if hasattr(source, 'notification_session') else source.session(row['id'], background=True)
+                if previous is not None and previous is not session and hasattr(source, 'release_notification_session'):
+                    source.release_notification_session(previous)
                 session.watched = True
-                self.attached[(row['host'], row['id'])] = session
+                self.attached[key] = session
+                if previous is None:
+                    probe_budget -= 1
                 with self.lock:
                     with session.condition:
                         metadata = {k: session.state[k] for k in ('title', 'cwd') if (session.state or {}).get(k)}

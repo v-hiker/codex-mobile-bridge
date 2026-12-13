@@ -3,6 +3,7 @@
 The upstream stream is never reinitialized or resumed by a passive follower.
 Bridge snapshots use its existing internal IPC representation, not App broadcasts.
 """
+import contextlib
 import copy
 import hmac
 import io
@@ -754,11 +755,17 @@ def serve(config, app, host, arguments, initialize, env=None, dispatcher=None, *
         if listener is not None:
             listener.close()
         if child is not None:
-            child.stdin.close()
+            with contextlib.suppress(OSError, ValueError):
+                if child.stdin is not None:
+                    child.stdin.close()
             try:
                 child.wait(timeout=25)
             except subprocess.TimeoutExpired:
                 return 1  # Preserve the record while this writer still exists.
+            finally:
+                with contextlib.suppress(OSError, ValueError):
+                    if child.stdout is not None:
+                        child.stdout.close()
         if active.exists() and runtime._read(active) == record:
             active.unlink()
         if os.name != 'nt':

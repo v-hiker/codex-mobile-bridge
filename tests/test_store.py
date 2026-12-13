@@ -273,6 +273,20 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(len(self.store.list(source='desktop', limit=100, offset=100)), 22)
         self.assertIn('legacy-desktop', {row['id'] for row in self.store.list(source='desktop', offset=100)})
 
+    def test_notification_changes_includes_origin_and_orders_newest_first(self):
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.executemany('INSERT INTO threads VALUES (?,?,?,?,?,?,?)', [
+                ('old-desktop', 'Old Desktop', '/fixture', 10, 0, 'Codex Desktop', 'vscode'),
+                ('new-cli', 'New CLI', '/fixture', 30, 0, 'codex_cli_rs', 'cli'),
+                ('mid-ide', 'Mid IDE', '/fixture', 20, 0, 'codex_vscode', 'vscode'),
+            ])
+        rows = self.store.notification_changes(10000)
+        self.assertEqual([(row['id'], row['origin']) for row in rows], [
+            ('new-cli', 'cli'),
+            ('mid-ide', 'ide'),
+            ('old-desktop', 'desktop'),
+        ])
+
 
 class RecentHistoryTests(unittest.TestCase):
     def setUp(self):
