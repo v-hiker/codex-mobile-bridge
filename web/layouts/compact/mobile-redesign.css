@@ -758,6 +758,76 @@
   }
 }
 
+@media(max-width:640px){
+  :is(#model-dialog,.ds-model-dialog).picker{
+    inset:auto 0 0;
+    left:0;
+    right:0;
+    width:100%;
+    max-width:100%;
+    margin:0;
+  }
+  :is(#model-dialog,.ds-model-dialog) .picker-head{
+    gap:8px;
+    margin-bottom:14px;
+  }
+  :is(#model-dialog,.ds-model-dialog) .picker-head>h2{
+    min-width:0;
+    font-size:18px;
+  }
+  :is(#model-dialog,.ds-model-dialog) .picker-head-actions{
+    gap:6px;
+  }
+  :is(#model-dialog,.ds-model-dialog) :is(#model-refresh,.ds-model-refresh){
+    min-height:36px;
+    padding:6px 12px;
+    border-radius:999px;
+    font-size:12px;
+  }
+  :is(#model-dialog,.ds-model-dialog) .picker-head .icon-button{
+    min-width:40px;
+    min-height:40px;
+  }
+  :is(#model-dialog,.ds-model-dialog) .model-choice{
+    gap:6px;
+    padding:8px 10px;
+  }
+  :is(#model-dialog,.ds-model-dialog) .model-choice-check{
+    width:14px;
+    text-align:center;
+    font-size:14px;
+  }
+  .ds-model-form .ds-model-actions{
+    gap:10px;
+    padding-top:12px;
+    border-top:1px solid var(--line);
+  }
+  .ds-model-form .ds-model-actions .plain{
+    padding:0 18px;
+    border:1px solid var(--line);
+    background:var(--surface);
+    color:var(--text);
+    font-weight:500;
+  }
+}
+@media(max-width:420px){
+  :is(#model-dialog,.ds-model-dialog) .quota-badges,
+  .quota-pool-heading .quota-badges{
+    grid-template-columns:repeat(var(--quota-columns,2),62px);
+    gap:4px;
+  }
+  :is(#model-dialog,.ds-model-dialog) .quota-chip,
+  .quota-pool-heading .quota-chip{
+    min-width:0;
+  }
+  .quota-pool-heading{
+    gap:4px 8px;
+  }
+  .quota-pool-name{
+    font-size:12.5px;
+  }
+}
+
 /* Mobile terminal developer quick-keys bar (for compact or coarse touch devices) */
 @media(max-width:720px),(pointer:coarse){
   .wb-pty .wb-terminal-keys{display:none}

@@ -84,6 +84,7 @@ class CreationModelPicker {
   }
   changed(){
     this.manualModel.hidden=this.model.value!=='__manual__';this.manualEffort.hidden=this.effort.value!=='__manual__';
+    this.root?.classList?.toggle('is-loading',!!this.loading);
     this.refresh.disabled=this.busy||this.loading||!this.read;for(const control of [this.model,this.effort,this.manualModel,this.manualEffort])control.disabled=this.busy||!this.catalog;
     this.onChange();
   }

@@ -31,7 +31,14 @@
 :is(#model-dialog,.ds-model-dialog) .model-choice input[type=radio],:is(#model-dialog,.ds-model-dialog) .effort-choice input[type=radio]{position:absolute;width:1px;height:1px;margin:0;padding:0;opacity:0;pointer-events:none}
 :is(#model-dialog,.ds-model-dialog) .model-choice:has(input:disabled),:is(#model-dialog,.ds-model-dialog) .effort-choice:has(input:disabled){opacity:.55;cursor:default}
 :is(#model-dialog,.ds-model-dialog) #custom-model-label{margin:0}
-:is(#model-dialog,.ds-model-dialog) #custom-model{margin-top:8px}
+:is(#model-dialog,.ds-model-dialog) :is(#custom-model,.ds-manual-model,.ds-manual-effort){margin-top:8px}
+:is(#model-dialog,.ds-model-dialog) .model-progress-bar{height:2px;margin:-10px 0 10px;border-radius:999px;background:linear-gradient(90deg,transparent 0%,var(--accent,#14161a) 50%,transparent 100%);background-size:200% 100%;animation:bridge-head-sweep 1.05s linear infinite}
+:is(#model-dialog,.ds-model-dialog) .model-progress-bar[hidden],:is(#model-dialog,.ds-model-dialog) .model-sync-banner[hidden]{display:none}
+:is(#model-dialog,.ds-model-dialog) :is(#model-refresh,.ds-model-refresh).is-loading{opacity:1;color:var(--accent);border-color:color-mix(in srgb,var(--accent) 32%,var(--line));background:var(--soft)}
+:is(#model-dialog,.ds-model-dialog) :is(#model-refresh,.ds-model-refresh).is-loading svg{animation:bridge-head-spin .75s linear infinite}
+:is(#model-dialog,.ds-model-dialog) .model-loading-state{display:flex;align-items:center;gap:8px;padding:12px 10px;color:var(--muted);font-size:13px}
+:is(#model-dialog,.ds-model-dialog) .model-loading-spinner,:is(#model-dialog,.ds-model-dialog) .model-sync-banner::before{content:"";width:13px;height:13px;border-radius:50%;flex:none;border:2px solid color-mix(in srgb,var(--accent,#14161a) 24%,transparent);border-top-color:var(--accent,#14161a);animation:bridge-head-spin .75s linear infinite}
+:is(#model-dialog,.ds-model-dialog) .model-sync-banner{display:flex;align-items:center;gap:8px;padding:7px 11px;border:1px solid color-mix(in srgb,var(--accent) 22%,var(--line));border-radius:10px;background:var(--soft);color:var(--green);font-size:12px;font-weight:500}
 :is(#model-dialog,.ds-model-dialog) .effort-options{display:grid;grid-template-columns:repeat(var(--effort-columns,4),minmax(0,1fr));gap:4px;padding:4px;border:1px solid var(--line);border-radius:12px;background:var(--surface)}
 :is(#model-dialog,.ds-model-dialog) .effort-choice{position:relative;display:grid;place-items:center;min-width:0;min-height:38px;margin:0;padding:6px 3px;border-radius:9px;cursor:pointer;text-align:center;font-size:12px;line-height:1.2}
 :is(#model-dialog,.ds-model-dialog) .effort-choice:has(input:checked){background:var(--raised);box-shadow:0 1px 5px #00000014;color:var(--green);font-weight:650}
@@ -44,7 +51,7 @@
 :is(#model-dialog,.ds-model-dialog) #fast-mode-enabled:disabled{opacity:.45;cursor:default}
 :is(#model-dialog,.ds-model-dialog) #model-error{margin:0}
 :is(#model-dialog,.ds-model-dialog) #model-save{min-height:44px;border-radius:11px}
-@media(prefers-reduced-motion:reduce){:is(#model-dialog,.ds-model-dialog) #model-list-field::after,:is(#model-dialog,.ds-model-dialog) .model-choice,:is(#model-dialog,.ds-model-dialog) #fast-mode-enabled,:is(#model-dialog,.ds-model-dialog) #fast-mode-enabled::before{transition:none}}
+@media(prefers-reduced-motion:reduce){:is(#model-dialog,.ds-model-dialog) #model-list-field::after,:is(#model-dialog,.ds-model-dialog) .model-choice,:is(#model-dialog,.ds-model-dialog) #fast-mode-enabled,:is(#model-dialog,.ds-model-dialog) #fast-mode-enabled::before{transition:none}:is(#model-dialog,.ds-model-dialog) .model-progress-bar,:is(#model-dialog,.ds-model-dialog) :is(#model-refresh,.ds-model-refresh).is-loading svg,:is(#model-dialog,.ds-model-dialog) .model-loading-spinner,:is(#model-dialog,.ds-model-dialog) .model-sync-banner::before{animation:none}}
 @media(max-height:700px){:is(#model-dialog,.ds-model-dialog) .picker-head{margin-bottom:12px}:is(#model-form,.ds-model-form){gap:14px}:is(#model-dialog,.ds-model-dialog) .model-options{max-height:min(173px,24dvh)}}
 @media(max-width:350px){:is(#model-dialog,.ds-model-dialog) #model-refresh{justify-content:center;width:34px;padding:6px}:is(#model-dialog,.ds-model-dialog) #model-refresh span{display:none}}
 

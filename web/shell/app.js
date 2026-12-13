@@ -2261,7 +2261,18 @@ async function openModelDialog(forceRefresh=false){
     renderModelChoices();fastModeControl.open(catalog,state,$('model-select').value);renderEfforts({effort:retained?retained.effort:state?.effort});
   };
   renderCodexQuota();codexQuota.refresh();
-  $('model-error').textContent='';if(cached?.models?.length)showCatalog(cached);else{$('model-updated').textContent='';$('model-select').replaceChildren(new Option(t('读取模型列表…'),''));$('model-options').textContent=t('读取模型列表…');$('effort-options').replaceChildren();$('model-save').disabled=true;}if(!$('model-dialog').open)$('model-dialog').showModal();
+  const setModelLoading=busy=>{
+    $('model-refresh').disabled=busy;
+    $('model-refresh').classList?.toggle('is-loading',busy);
+    $('model-dialog').classList?.toggle('is-loading',busy);
+    if($('model-progress-bar'))$('model-progress-bar').hidden=!busy;
+    if($('model-sync-banner')){
+      const text=busy&&catalogData?.models?.length?t('正在核对模型目录…'):'';
+      $('model-sync-banner').textContent=text;
+      $('model-sync-banner').hidden=!text;
+    }
+  };
+  $('model-error').textContent='';if(cached?.models?.length)showCatalog(cached);else{$('model-updated').textContent='';$('model-select').replaceChildren(new Option(t('读取模型列表…'),''));if(typeof document?.createElement==='function'){const loadRow=document.createElement('div');loadRow.className='model-loading-state';const spin=document.createElement('span');spin.className='model-loading-spinner';spin.setAttribute('aria-hidden','true');const label=document.createElement('span');label.textContent=t('读取模型列表…');loadRow.append(spin,label);$('model-options').replaceChildren(loadRow);}else $('model-options').textContent=t('读取模型列表…');$('effort-options').replaceChildren();$('model-save').disabled=true;}setModelLoading(true);if(!$('model-dialog').open)$('model-dialog').showModal();
   try{
     const catalog=await loadCatalogKind('models',forceRefresh);
     if(!active()){if(request===modelRequest)$('model-dialog').close();return;}
@@ -2271,7 +2282,7 @@ async function openModelDialog(forceRefresh=false){
     if(!cached?.models?.length)showCatalog({models:[],fastMode:{allowed:false}});
     $('model-updated').textContent=t(e.message)+' · '+t('可手动填写模型');
   }}
-  finally{if(request===modelRequest)$('model-refresh').disabled=false;}
+  finally{if(request===modelRequest)setModelLoading(false);}
 }
 $('model-button').onclick=()=>openModelDialog();
 $('model-refresh').onclick=()=>openModelDialog(true);
