@@ -1,11 +1,14 @@
 """Tests for Antigravity 2.38.0 model catalog, quota pools, and transcript tool formatting."""
 import json
+from pathlib import Path
+import tempfile
 import unittest
 from unittest import mock
 
 from bridge.clients.antigravity.cli_session import AntigravityCli
-from bridge.clients.antigravity.model import format_tool_call, normalize_steps, summarize_tool_title
+from bridge.clients.antigravity.model import extract_live_progress, format_tool_call, normalize_steps, summarize_tool_title
 from bridge.clients.antigravity.quota import overlay as overlay_quota, quota_groups
+from bridge.clients.antigravity.store import AntigravityStore
 
 
 class Antigravity238ToolFormattingTests(unittest.TestCase):
@@ -153,6 +156,40 @@ class Antigravity238ToolFormattingTests(unittest.TestCase):
         tc_mcp = {'name': 'mcp_chrome_devtools_list_pages', 'args': {'toolSummary': '"List open browser pages"'}}
         self.assertEqual(summarize_tool_title(tc_mcp), 'Ran List open browser pages')
 
+        tc_mcp_plain = {'name': 'mcp_context7_query-docs', 'args': {'libraryId': '"/org/pkg"'}}
+        self.assertEqual(summarize_tool_title(tc_mcp_plain), 'MCP context7 query-docs')
+
+        tc_find = {'name': 'find_by_name', 'args': {'SearchDirectory': '"e:/repo/web"', 'Pattern': '"*.css"'}}
+        self.assertEqual(summarize_tool_title(tc_find), 'Find files: *.css')
+        self.assertEqual(format_tool_call(tc_find), '目录：e:/repo/web\n匹配：*.css')
+
+        tc_grep = {'name': 'grep_search', 'args': {'Query': '"chatSetDisclosure"', 'SearchPath': '"web"'}}
+        self.assertEqual(summarize_tool_title(tc_grep), 'Searched: chatSetDisclosure')
+        self.assertEqual(format_tool_call(tc_grep), '搜索：chatSetDisclosure\n路径：web')
+
+        tc_dir = {'name': 'list_dir', 'args': {'DirectoryPath': '"e:/repo/bridge/clients"'}}
+        self.assertEqual(summarize_tool_title(tc_dir), 'Listed clients')
+        self.assertEqual(format_tool_call(tc_dir), '目录：e:/repo/bridge/clients')
+
+        tc_url = {'name': 'read_url_content', 'args': {'Url': '"https://example.com/docs"'}}
+        self.assertEqual(summarize_tool_title(tc_url), 'Read URL: https://example.com/docs')
+        self.assertEqual(format_tool_call(tc_url), 'https://example.com/docs')
+
+        tc_browser = {'name': 'browser_subagent', 'args': {'TaskName': '"Verify login"', 'Task': '"Open /login"'}}
+        self.assertEqual(summarize_tool_title(tc_browser), 'Browser: Verify login')
+        self.assertEqual(format_tool_call(tc_browser), 'Verify login\n\nOpen /login')
+
+        tc_call_mcp = {'name': 'call_mcp_tool', 'args': {'ServerName': '"github"', 'ToolName': '"list_issues"', 'Arguments': {'state': 'open'}}}
+        self.assertEqual(summarize_tool_title(tc_call_mcp), 'MCP github: list_issues')
+        self.assertIn('github · list_issues', format_tool_call(tc_call_mcp))
+        self.assertIn('"state": "open"', format_tool_call(tc_call_mcp))
+
+        self.assertEqual(summarize_tool_title({'name': 'command_status', 'args': {}}), 'Checked command status')
+        self.assertEqual(summarize_tool_title({'name': 'read_terminal', 'args': {}}), 'Read terminal')
+        self.assertEqual(summarize_tool_title({'name': 'send_command_input', 'args': {'Terminate': True}}), 'Terminated command')
+        self.assertEqual(summarize_tool_title({'name': 'manage_subagents', 'args': {'Action': '"list"'}}), 'Subagents: list')
+        self.assertEqual(summarize_tool_title({'name': 'define_subagent', 'args': {'Name': '"auditor"'}}), 'Defined subagent: auditor')
+
     def test_normalize_steps_handles_all_238_step_types(self):
         steps = [
             {'step_index': 0, 'type': 'USER_INPUT', 'content': '<USER_REQUEST>\nCheck 2.38\n</USER_REQUEST>'},
@@ -180,6 +217,83 @@ class Antigravity238ToolFormattingTests(unittest.TestCase):
         self.assertEqual(messages[5]['title'], '系统消息')
         self.assertEqual(messages[6]['role'], 'assistant')
         self.assertEqual(messages[6]['phase'], 'final_answer')
+
+    def test_extract_live_progress_and_store_hydration(self):
+        old_turn = [
+            {'step_index': 0, 'type': 'USER_INPUT', 'content': 'Previous turn'},
+            {'step_index': 1, 'type': 'PLANNER_RESPONSE', 'tool_calls': [
+                {'name': 'update_focus', 'args': {'focus': '"Old focus"'}},
+                {'name': 'update_steps', 'args': {'steps': json.dumps([{'title': 'Old phase', 'status': 'done'}])}},
+            ]},
+            {'step_index': 2, 'type': 'USER_INPUT', 'content': 'Current turn'},
+            {'step_index': 3, 'type': 'PLANNER_RESPONSE', 'tool_calls': [
+                {'name': 'update_focus', 'args': {'focus': '"Reading codebase"'}},
+                {'name': 'update_steps', 'args': json.dumps([{'title': 'ignored'}]) if False else {
+                    'steps': json.dumps([
+                        {'title': 'Inspect backend', 'status': 'done'},
+                        {'title': 'Patch frontend', 'status': 'in_progress'},
+                        {'title': 'Rebuild binary', 'status': 'UNKNOWN'},
+                    ]),
+                }},
+                {'name': 'update_focus', 'args': {'focus': '"Patching frontend"'}},
+            ]},
+        ]
+        self.assertEqual(extract_live_progress(old_turn), {
+            'focus': 'Patching frontend',
+            'steps': [
+                {'title': 'Inspect backend', 'status': 'done'},
+                {'title': 'Patch frontend', 'status': 'in_progress'},
+                {'title': 'Rebuild binary', 'status': 'pending'},
+            ],
+        })
+
+        # Verify AntigravityStore hydrates truncated update_steps in an active turn
+        root_tmp = Path(__file__).resolve().parents[1] / '.tmp'
+        root_tmp.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=root_tmp) as tmp:
+            surface_root = Path(tmp)
+            cid = '12345678-1234-4234-8234-1234567890ab'
+            logs = surface_root / 'brain' / cid / '.system_generated' / 'logs'
+            logs.mkdir(parents=True)
+            steps_payload = [
+                {'title': 'Stage 1', 'status': 'done'},
+                {'title': 'Stage 2', 'status': 'in_progress'},
+            ]
+            compact_rows = [
+                {'step_index': 0, 'type': 'USER_INPUT', 'content': 'Run task'},
+                {
+                    'step_index': 1,
+                    'type': 'PLANNER_RESPONSE',
+                    'truncated_fields': ['tool_calls'],
+                    'tool_calls': [{'name': 'update_steps', 'args': {'steps': '[{"title":"Stage 1...'}}],
+                },
+            ]
+            full_rows = [
+                {'step_index': 0, 'type': 'USER_INPUT', 'content': 'Run task'},
+                {
+                    'step_index': 1,
+                    'type': 'PLANNER_RESPONSE',
+                    'tool_calls': [
+                        {'name': 'update_steps', 'args': {'steps': json.dumps(steps_payload)}},
+                        {'name': 'update_focus', 'args': {'focus': '"Executing Stage 2"'}},
+                    ],
+                },
+            ]
+            for i in range(2, 130):
+                row = {'step_index': i, 'type': 'GENERIC', 'content': f'step {i}'}
+                compact_rows.append(row)
+                full_rows.append(row)
+            (logs / 'transcript.jsonl').write_text('\n'.join(json.dumps(r) for r in compact_rows), encoding='utf-8')
+            (logs / 'transcript_full.jsonl').write_text('\n'.join(json.dumps(r) for r in full_rows), encoding='utf-8')
+
+            store = AntigravityStore(surface_root / 'scratch', home=surface_root)
+            active_page = store.read_transcript_page(surface_root, cid, limit=40, session_active=True)
+            self.assertEqual(active_page.get('liveProgress'), {
+                'focus': 'Executing Stage 2',
+                'steps': steps_payload,
+            })
+            idle_page = store.read_transcript_page(surface_root, cid, limit=40, session_active=False)
+            self.assertNotIn('liveProgress', idle_page)
 
 
 class Antigravity238CatalogAndQuotaTests(unittest.TestCase):

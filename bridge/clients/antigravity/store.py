@@ -15,8 +15,9 @@ from urllib.parse import unquote, urlsplit
 
 from bridge.features.workspace.uploads import MAX_FILE, image_type
 from .model import (
-    SURFACE_LABELS, advance_turn_completion_known, advance_turn_status, compute_turn_fork_points, extract_user_text, gateway_id,
-    is_user_turn_step, normalize_steps, revert_message_id,
+    SURFACE_LABELS, advance_turn_completion_known, advance_turn_status, compute_turn_fork_points,
+    extract_live_progress, extract_user_text, gateway_id, is_user_turn_step, normalize_steps,
+    revert_message_id,
 )
 
 SURFACE_DIRS = (
@@ -1460,6 +1461,21 @@ class AntigravityStore:
             for step in page
             if isinstance(step.get('truncated_fields'), list) and step['truncated_fields']
         }
+        live_turn_steps = None
+        if before_index is None and session_active:
+            live_start = user_positions[-1] if user_positions else 0
+            live_turn_steps = list(steps[live_start:])
+            for step in steps[live_start:start_pos]:
+                t_fields = step.get('truncated_fields')
+                if not isinstance(t_fields, list) or not t_fields:
+                    continue
+                tcs = step.get('tool_calls') or []
+                if 'tool_calls' in t_fields or any(
+                    isinstance(tc, dict) and tc.get('name') in ('update_steps', 'update_focus')
+                    for tc in tcs
+                ):
+                    truncated_indices.add(step['step_index'])
+        hydrated = {}
         if truncated_indices and full_path.is_file() and not full_path.is_symlink():
             reconciled_full = []
             with full_path.open('r', encoding='utf-8', errors='replace') as stream:
@@ -1485,6 +1501,7 @@ class AntigravityStore:
             if hydrated:
                 page = [hydrated.get(step['step_index'], step) for step in page]
 
+        tail = []
         if before_index is None and extra_tail_steps:
             tail = [
                 dict(step) for step in extra_tail_steps
@@ -1504,13 +1521,19 @@ class AntigravityStore:
             initial_turn_status=initial_turn_status,
             initial_turn_completion_known=initial_turn_completion_known,
         )
-        return {
+        result = {
             'messages': messages,
             'turns': turns,
             'history': {'hasMore': has_more, 'before': next_before},
             'contextUsage': usage,
             '_lastStepIndex': last_step_index,
         }
+        if live_turn_steps is not None:
+            hydrated_live = [hydrated.get(step['step_index'], step) for step in live_turn_steps] + tail
+            live_progress = extract_live_progress(hydrated_live)
+            if live_progress:
+                result['liveProgress'] = live_progress
+        return result
 
     @staticmethod
     def _extract_image_uri(jsonl_path, target_step, target_media):

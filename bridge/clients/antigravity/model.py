@@ -253,9 +253,67 @@ def summarize_tool_title(tool_call):
         return f'Searched web: {query[:50]}' if query else 'Searched web'
     if name == 'ask_question':
         return 'Asked question'
+    if name == 'find_by_name':
+        pattern = str(args.get('Pattern') or '').strip()
+        directory = str(args.get('SearchDirectory') or '').strip()
+        if pattern:
+            return f'Find files: {pattern[:50]}'
+        if directory:
+            base = Path(directory).name or directory
+            return f'Find files in {base[:40]}'
+        return 'Find files'
+    if name == 'grep_search':
+        query = str(args.get('Query') or '').strip()
+        return f'Searched: {query[:50]}' if query else 'Searched code'
+    if name == 'list_dir':
+        directory = str(args.get('DirectoryPath') or '').strip()
+        base = Path(directory).name or directory if directory else ''
+        return f'Listed {base[:50]}' if base else 'Listed directory'
+    if name in ('view_file_outline', 'view_code_item'):
+        raw_path = str(args.get('AbsolutePath') or args.get('File') or '').strip()
+        base = Path(raw_path).name if raw_path else 'file'
+        return f'Outlined {base}' if name == 'view_file_outline' else f'Viewed {base}'
+    if name == 'read_url_content':
+        url = str(args.get('Url') or '').strip()
+        return f'Read URL: {url[:50]}' if url else 'Read URL'
+    if name == 'browser_subagent':
+        task = str(args.get('TaskName') or args.get('Task') or '').strip()
+        return f'Browser: {task[:50]}' if task else 'Browser task'
+    if name == 'generate_image':
+        label = str(args.get('ImageName') or args.get('Prompt') or '').strip()
+        return f'Generated image: {label[:40]}' if label else 'Generated image'
+    if name == 'command_status':
+        return 'Checked command status'
+    if name == 'read_terminal':
+        return 'Read terminal'
+    if name == 'send_command_input':
+        terminate = args.get('Terminate') in (True, 'true', 'True')
+        return 'Terminated command' if terminate else 'Sent terminal input'
+    if name == 'manage_subagents':
+        action = str(args.get('Action') or '').strip()
+        return f'Subagents: {action[:40]}' if action else 'Managed subagents'
+    if name == 'define_subagent':
+        agent_name = str(args.get('Name') or '').strip()
+        return f'Defined subagent: {agent_name[:40]}' if agent_name else 'Defined subagent'
+    if name == 'call_mcp_tool':
+        server = str(args.get('ServerName') or '').strip()
+        tool = str(args.get('ToolName') or '').strip()
+        if server and tool:
+            return f'MCP {server}: {tool}'[:64]
+        if tool:
+            return f'MCP: {tool[:50]}'
+        return 'MCP tool'
+    if name == 'list_resources':
+        server = str(args.get('ServerName') or '').strip()
+        return f'MCP resources: {server[:40]}' if server else 'MCP resources'
+    if name == 'read_resource':
+        server = str(args.get('ServerName') or '').strip()
+        return f'Read MCP resource: {server[:40]}' if server else 'Read MCP resource'
     summary = str(args.get('toolSummary') or '').strip()
     if summary:
         return f'Ran {summary[:60]}'
+    if name.startswith('mcp_'):
+        return f"MCP {name[4:].replace('_', ' ')[:50]}"
     return f'Ran {name}'
 
 
@@ -399,6 +457,47 @@ def format_tool_call(tool_call):
         domain = str(args.get('domain') or '').strip()
         if query:
             return f'{query}\nDomain: {domain}'.strip() if domain else query
+    if name == 'find_by_name':
+        directory = str(args.get('SearchDirectory') or '').strip()
+        pattern = str(args.get('Pattern') or '').strip()
+        parts = [f'目录：{directory}' if directory else '', f'匹配：{pattern}' if pattern else '']
+        if any(parts):
+            return '\n'.join(part for part in parts if part)
+    if name == 'grep_search':
+        query = str(args.get('Query') or '').strip()
+        search_path = str(args.get('SearchPath') or '').strip()
+        parts = [f'搜索：{query}' if query else '', f'路径：{search_path}' if search_path else '']
+        if any(parts):
+            return '\n'.join(part for part in parts if part)
+    if name == 'list_dir':
+        directory = str(args.get('DirectoryPath') or '').strip()
+        if directory:
+            return f'目录：{directory}'
+    if name == 'read_url_content':
+        url = str(args.get('Url') or '').strip()
+        if url:
+            return url
+    if name == 'browser_subagent':
+        task_name = str(args.get('TaskName') or '').strip()
+        task = str(args.get('Task') or '').strip()
+        parts = [task_name, _preview_lines(task, 40) if task else '']
+        if any(parts):
+            return '\n\n'.join(part for part in parts if part)
+    if name == 'call_mcp_tool':
+        server = str(args.get('ServerName') or '').strip()
+        tool = str(args.get('ToolName') or '').strip()
+        header = f'{server} · {tool}' if server and tool else (tool or server)
+        raw_args = _parse_structured_arg(args.get('Arguments'))
+        if isinstance(raw_args, (dict, list)):
+            try:
+                args_text = _preview_lines(json.dumps(raw_args, ensure_ascii=False, indent=2), 40)
+            except (TypeError, ValueError):
+                args_text = _preview_lines(str(raw_args), 40)
+        else:
+            args_text = _preview_lines(str(raw_args or ''), 40)
+        parts = [header, args_text]
+        if any(parts):
+            return '\n\n'.join(part for part in parts if part)
     try:
         return json.dumps(args, ensure_ascii=False, indent=2)
     except (TypeError, ValueError):
@@ -787,3 +886,59 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
             final_assistant['forkMessageId'] = str(fork_step)
 
     return messages, turns, last_usage
+
+
+_PROGRESS_STEP_STATUSES = ('done', 'in_progress', 'pending', 'skipped', 'failed')
+
+
+def extract_live_progress(steps):
+    """Return latest focus and phased checklist from the last turn's update_focus/update_steps."""
+    if not isinstance(steps, list) or not steps:
+        return None
+    start_pos = 0
+    for idx in range(len(steps) - 1, -1, -1):
+        if is_user_turn_step(steps[idx]):
+            start_pos = idx
+            break
+    focus = ''
+    progress_steps = []
+    for step in steps[start_pos:]:
+        if not isinstance(step, dict) or str(step.get('type') or '') != 'PLANNER_RESPONSE':
+            continue
+        tool_calls = step.get('tool_calls')
+        if not isinstance(tool_calls, list):
+            continue
+        for tc in tool_calls:
+            if not isinstance(tc, dict):
+                continue
+            name = str(tc.get('name') or '')
+            if name == 'update_focus':
+                args = _clean_args(tc.get('args'))
+                val = str(args.get('focus') or '').strip()
+                if val:
+                    focus = val[:200]
+            elif name == 'update_steps':
+                args = _clean_args(tc.get('args'))
+                raw_steps = _parse_structured_arg(args.get('steps'))
+                if isinstance(raw_steps, list):
+                    parsed = []
+                    for item in raw_steps[:50]:
+                        if not isinstance(item, dict):
+                            continue
+                        title = str(item.get('title') or '').strip()
+                        if not title:
+                            continue
+                        status = str(item.get('status') or 'pending').strip().lower()
+                        if status not in _PROGRESS_STEP_STATUSES:
+                            status = 'pending'
+                        parsed.append({'title': title[:200], 'status': status})
+                    if parsed:
+                        progress_steps = parsed
+    if not focus and not progress_steps:
+        return None
+    result = {}
+    if focus:
+        result['focus'] = focus
+    if progress_steps:
+        result['steps'] = progress_steps
+    return result

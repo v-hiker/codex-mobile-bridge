@@ -41,3 +41,15 @@ test('ZCode maps confirmed native metadata and leaves unverified aliases unknown
  for(const [toolName,icon] of Object.entries({Read:'file-read',Agent:'agent',TodoRead:'plan',TodoWrite:'plan',Skill:'skill',Bash:'command',AskUserQuestion:'question'}))assert.equal(classify({toolName},'zcode'),icon);
  assert.equal(classify({toolName:'Task'},'zcode'),'tool');
 });
+
+test('Antigravity maps search, browser, terminal, subagent and mcp_ identities safely',()=>{
+ for(const [toolName,icon] of Object.entries({
+   find_by_name:'file-search',grep_search:'text-search',list_dir:'directory',
+   view_file_outline:'file-read',view_code_item:'file-read',read_url_content:'web-read',
+   browser_subagent:'browser',generate_image:'image-generate',command_status:'tool-output',
+   read_terminal:'tool-output',send_command_input:'terminal-input',manage_subagents:'agent',
+   define_subagent:'agent',call_mcp_tool:'extension',list_resources:'extension',read_resource:'extension',
+   mcp_context7_query_docs:'extension'
+ }))assert.equal(classify({toolName},'antigravity'),icon);
+ assert.equal(classify({toolName:'mcp_untrusted_single'},'claude'),'tool');
+});

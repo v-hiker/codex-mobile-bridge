@@ -4988,7 +4988,11 @@ const en={
 "已检查布局、键盘操作和阅读位置，未发现阻塞问题。":"Checked the layout, keyboard navigation, and reading position. No blocking issues found.",
 "回复…":"Reply…",
 "优先检查哪一种布局？":"Which layout should be checked first?",
-"等待回复":"Awaiting reply"
+"等待回复":"Awaiting reply",
+"系统上下文与状态更新":"System context and status updates",
+"显示系统注入消息、检查点与实时焦点更新":"Show injected system messages, checkpoints, and live focus updates",
+"当前进度":"Current progress",
+"已完成步骤":"Completed steps"
 };
 globalThis.__BRIDGE_I18N_EN__=en;
 if(globalThis.BridgeI18n&&globalThis.BridgeI18n.registerEnglish)globalThis.BridgeI18n.registerEnglish(en);

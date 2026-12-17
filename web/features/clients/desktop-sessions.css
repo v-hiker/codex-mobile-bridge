@@ -16,6 +16,31 @@
 .ds-model-form .error:empty,.ds-model-form .muted:empty{display:none}
 
 .ds-send-feedback{margin:8px 0;font-size:12px}.ds-send-feedback p{max-height:4.5em;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;margin:5px 0 0}
+.ds-live-progress{flex:none;margin:6px max(24px,calc((100% - 790px)/2)) 4px;border:1px solid var(--line);border-radius:12px;background:color-mix(in srgb,var(--surface) 88%,var(--page));box-shadow:var(--shadow-xs);font-size:12.5px;color:var(--text);overflow:hidden}
+.ds-live-progress[hidden]{display:none}
+.ds-live-progress-head{display:flex;align-items:center;gap:8px;min-height:36px;padding:6px 11px;list-style:none;min-width:0}
+summary.ds-live-progress-head{cursor:pointer;transition:background-color .14s ease}
+summary.ds-live-progress-head:active{background:color-mix(in srgb,var(--text) 5%,transparent)}
+.ds-live-progress-head::-webkit-details-marker{display:none}
+.ds-live-progress-dot{width:7px;height:7px;border-radius:999px;background:var(--signal-live,#15803d);box-shadow:0 0 0 2.5px color-mix(in srgb,var(--signal-live,#15803d) 18%,transparent);flex:none}
+.ds-live-progress-focus{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:550;color:var(--text)}
+.ds-live-progress-count{flex:none;padding:1px 7px;border:1px solid var(--line);border-radius:999px;background:var(--raised);color:var(--muted);font-size:11px;font-weight:500;font-variant-numeric:tabular-nums}
+.ds-live-progress-chevron{flex:none;width:14px;height:14px;color:var(--muted);background:currentColor;-webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='m6 4 4 4-4 4' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/contain no-repeat;mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='m6 4 4 4-4 4' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/contain no-repeat;transition:transform .2s ease}
+.ds-live-progress-details[open] .ds-live-progress-chevron{transform:rotate(90deg)}
+.ds-live-progress-track{height:2.5px;background:color-mix(in srgb,var(--line) 85%,transparent);overflow:hidden}
+.ds-live-progress-fill{height:100%;background:var(--signal-live,#15803d);transition:width .24s ease}
+.ds-live-progress-steps{margin:0;padding:6px 11px 8px;border-top:1px solid color-mix(in srgb,var(--line) 75%,transparent);background:color-mix(in srgb,var(--page) 70%,var(--surface));list-style:none;display:grid;gap:5px;max-height:28dvh;overflow:auto;overscroll-behavior:contain}
+.ds-live-progress-step{display:flex;align-items:flex-start;gap:7px;line-height:1.4;color:var(--muted);font-size:12px}
+.ds-live-progress-step.is-done{color:var(--muted)}
+.ds-live-progress-step.is-done .ds-live-progress-mark{color:var(--signal-live,#15803d);font-weight:700}
+.ds-live-progress-step.is-in_progress{color:var(--text);font-weight:600}
+.ds-live-progress-step.is-in_progress .ds-live-progress-mark{color:var(--signal-info,#1d4ed8)}
+.ds-live-progress-step.is-skipped .ds-live-progress-title{text-decoration:line-through;opacity:.72}
+.ds-live-progress-step.is-failed{color:var(--error,#b91c1c)}
+.ds-live-progress-mark{flex:none;width:13px;text-align:center;font-variant-numeric:tabular-nums}
+@media(max-width:720px){.ds-live-progress{margin:4px max(10px,env(safe-area-inset-right)) 2px max(10px,env(safe-area-inset-left))}}
+@media(pointer:coarse){.ds-live-progress-head{min-height:40px}}
+@media(prefers-reduced-motion:reduce){summary.ds-live-progress-head,.ds-live-progress-chevron,.ds-live-progress-fill{transition:none}}
 .ds-queued-strip{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:8px 0;font-size:12px}.ds-queued-strip[hidden]{display:none}.ds-queued-info{display:grid;gap:2px;min-width:0;flex:1}.ds-queued-preview{color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ds-queued-strip>button{flex:none;white-space:nowrap}
 .model-choice-badge{font-size:11px;padding:1px 7px;border-radius:10px;border:1px solid var(--line);color:var(--muted);margin-left:auto;margin-right:6px;white-space:nowrap}
 .model-choice-badge.badge-warning{color:#b45309;border-color:color-mix(in srgb,#d97706 40%,transparent)}

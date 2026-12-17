@@ -17,6 +17,9 @@ test('invalid or older saved appearance values keep the page readable',()=>{
   assert.equal(normalize({}).showToolImages,true);
   assert.equal(normalize({showToolImages:'false'}).showToolImages,true);
   assert.equal(normalize({showToolImages:false}).showToolImages,false);
+  assert.equal(normalize({}).showSystemActivity,false);
+  assert.equal(normalize({showSystemActivity:'true'}).showSystemActivity,false);
+  assert.equal(normalize({showSystemActivity:true}).showSystemActivity,true);
 });
 
 function luminance(hex){

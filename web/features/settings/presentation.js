@@ -3,7 +3,7 @@
 // across entry URLs without changing native client or account settings.
 const ChatLayoutPreferences=typeof ChatPreferences==='undefined'?require('./chat-preferences.js'):ChatPreferences;
 const ChatAppearance=(()=>{
-  const defaults={theme:'system',accent:'#14161a',fontSize:16,codeSize:13,density:'standard',listFontSize:null,listDensity:'standard',listSessionGap:null,listHeaderGap:0,showReasoning:true,showProcess:true,showToolImages:true,showActivity:true,showComputer:true,showPushplus:true,showAccounts:true,showFileThumbnails:true,chatLayouts:ChatLayoutPreferences.layouts()};
+  const defaults={theme:'system',accent:'#14161a',fontSize:16,codeSize:13,density:'standard',listFontSize:null,listDensity:'standard',listSessionGap:null,listHeaderGap:0,showReasoning:true,showProcess:true,showToolImages:true,showSystemActivity:false,showActivity:true,showComputer:true,showPushplus:true,showAccounts:true,showFileThumbnails:true,chatLayouts:ChatLayoutPreferences.layouts()};
   function normalize(value={}){
     if(!value||typeof value!=='object')value={};
     return {chatLayouts:ChatLayoutPreferences.layouts(value.chatLayouts),theme:['system','light','dark'].includes(value.theme)?value.theme:defaults.theme,
@@ -18,6 +18,7 @@ const ChatAppearance=(()=>{
       showReasoning:typeof value.showReasoning==='boolean'?value.showReasoning:defaults.showReasoning,
       showProcess:typeof value.showProcess==='boolean'?value.showProcess:defaults.showProcess,
       showToolImages:typeof value.showToolImages==='boolean'?value.showToolImages:defaults.showToolImages,
+      showSystemActivity:typeof value.showSystemActivity==='boolean'?value.showSystemActivity:defaults.showSystemActivity,
       showPushplus:typeof value.showPushplus==='boolean'?value.showPushplus:defaults.showPushplus,
       showAccounts:typeof value.showAccounts==='boolean'?value.showAccounts:defaults.showAccounts,
       showFileThumbnails:typeof value.showFileThumbnails==='boolean'?value.showFileThumbnails:defaults.showFileThumbnails,
@@ -104,6 +105,8 @@ if(typeof document!=='undefined')(()=>{
     root.dataset.showReasoning=String(settings.showReasoning);root.dataset.showProcess=String(settings.showProcess);
     root.dataset.showToolImages=String(settings.showToolImages);
     get('appearance-tool-images').checked=settings.showToolImages;
+    root.dataset.showSystemActivity=String(settings.showSystemActivity);
+    const sysActivity=get('appearance-system-activity');if(sysActivity)sysActivity.checked=settings.showSystemActivity;
     if(typeof chatTimeline!=='undefined')chatTimeline?.setVisibility(settings);
     root.style.setProperty('--accent',colors.accent);
     root.style.setProperty('--accent-ink',colors.ink);
@@ -179,6 +182,7 @@ if(typeof document!=='undefined')(()=>{
   get('appearance-file-thumbnails').onchange=()=>change({showFileThumbnails:get('appearance-file-thumbnails').checked});
   get('appearance-process').onchange=()=>change({showProcess:get('appearance-process').checked});
   get('appearance-tool-images').onchange=()=>change({showToolImages:get('appearance-tool-images').checked});
+  const sysActivityInput=get('appearance-system-activity');if(sysActivityInput)sysActivityInput.onchange=()=>change({showSystemActivity:sysActivityInput.checked});
   document.querySelectorAll('[data-accent]').forEach(button=>button.onclick=()=>change({accent:button.dataset.accent}));
   get('appearance-pushplus').onchange=()=>change({showPushplus:get('appearance-pushplus').checked});
   get('appearance-accounts').onchange=()=>change({showAccounts:get('appearance-accounts').checked});

@@ -16,7 +16,7 @@ function chatActivityParts(text,meta){
   const chars=Array.from(text);return {input:chars.slice(0,length).join(''),output:chars.slice(offset).join('')};
 }
 function renderChatActivityBody(node,text,meta,readFull,presentationRoot=node){
-  const parts=chatActivityParts(text,meta),split=parts.input!==undefined;
+  const parts=chatActivityParts(text,meta),split=parts.input!==undefined,isReasoning=typeof chatActivityKind==='function'&&chatActivityKind(meta)==='reasoning';
   if(node.__split!==split){node.replaceChildren();node.__split=split;}
   const sections=split?[...(meta.activityInputLength>0?[['input',meta.kind==='commandExecution'?'命令':'输入']]:[]),['output','输出']]:[['body','内容']];
   for(const card of node.querySelectorAll('.chat-activity-card'))if(!sections.some(([key])=>key===card.dataset.part))card.remove();
@@ -24,6 +24,7 @@ function renderChatActivityBody(node,text,meta,readFull,presentationRoot=node){
     let card=node.querySelector('[data-part="'+key+'"]');
     if(!card){
       card=document.createElement(split?'details':'section');card.className='chat-activity-card';card.dataset.part=key;
+      if(isReasoning)card.dataset.reasoning='true';
       const preferences=window.BridgeChatCustomization?.preferences(presentationRoot);
       if(split){card.open=key==='input'?preferences?.inputOpen!==false:preferences?.outputOpen!==false;}
       const head=document.createElement(split?'summary':'div');head.className='chat-activity-card-head';
@@ -65,19 +66,42 @@ function chainChatProcessScroll(body){
   body.addEventListener('touchend',()=>{touch=null;},{passive:true});
 }
 
+function revealChatDisclosure(details,summary){
+  const body=details?.closest?.('.chat-process-group-body');
+  if(!body||body.scrollHeight<=body.clientHeight)return;
+  const bodyRect=body.getBoundingClientRect(),box=details.getBoundingClientRect(),head=summary?.getBoundingClientRect();
+  if(!bodyRect.height||!head||head.height<=0)return;
+  const overflow=box.bottom-bodyRect.bottom;
+  if(overflow<=2)return;
+  const maxShift=Math.max(0,head.top-bodyRect.top);
+  if(maxShift>0)body.scrollTop+=Math.min(overflow,maxShift);
+}
 function chatSetDisclosure(details,open){
-  details.__disclosureTarget=open;details.__disclosureAnimation?.cancel();
+  if(!open&&!details.open&&!details.__disclosureAnimation){details.style.overflow='';return;}
   const from=details.getBoundingClientRect().height;
+  details.__disclosureTarget=open;details.__disclosureAnimation?.cancel();
   details.open=true;
-  const to=open?details.scrollHeight:details.querySelector('summary').getBoundingClientRect().height;
-  if(!details.animate||matchMedia('(prefers-reduced-motion: reduce)').matches){details.open=open;return;}
+  if(open)details.__loadActivityBody?.();
+  const summary=details.querySelector(':scope > summary')||details.querySelector('summary');
+  const to=open?details.scrollHeight:(summary?summary.getBoundingClientRect().height:0);
+  if(!details.animate||matchMedia('(prefers-reduced-motion: reduce)').matches||Math.abs(to-from)<1){
+    details.open=open;details.style.overflow='';details.__disclosureAnimation=null;
+    if(open)revealChatDisclosure(details,summary);
+    return;
+  }
   details.style.overflow='hidden';
-  const animation=details.animate([{height:from+'px'},{height:to+'px'}],{duration:200,easing:'ease-out'});
+  const animation=details.animate([{height:from+'px'},{height:to+'px'}],{duration:open?200:170,easing:'cubic-bezier(.2,0,0,1)'});
   details.__disclosureAnimation=animation;
-  animation.onfinish=()=>{if(details.__disclosureAnimation===animation){details.open=open;details.style.overflow='';details.__disclosureAnimation=null;}};
+  animation.onfinish=()=>{
+    if(details.__disclosureAnimation===animation){
+      details.open=open;details.style.overflow='';details.__disclosureAnimation=null;
+      if(open)revealChatDisclosure(details,summary);
+    }
+  };
 }
 function animateChatDisclosure(details){
-  details.querySelector('summary')?.addEventListener('click',event=>{
+  const summary=details.querySelector(':scope > summary')||details.querySelector('summary');
+  summary?.addEventListener('click',event=>{
     if(event.defaultPrevented||event.target.closest('button,a'))return;
     event.preventDefault();chatSetDisclosure(details,!(details.__disclosureAnimation?details.__disclosureTarget:details.open));
   });
@@ -135,6 +159,7 @@ function createChatMessagePresentation(row,{open=false,agentName='',provider='co
   node.className=toolImages?'tool-images timeline-row':activity?'activity timeline-row':'message timeline-row '+row.role;
   const content=toolImages?document.createElement('details'):node;
   if(toolImages){content.className='activity';node.append(content);}
+  if(activity&&!row.fileSummary)content.dataset.activityKind=chatActivityKind(row)||'tool';
   const heading=document.createElement(activity?'summary':'span');heading.className=activity?'':'who';
   heading.textContent=activity?chatActivityLabel(row):chatMessageHeading(row,agentName);content.append(heading);
   if(activity&&!row.fileSummary)renderChatActivityLabel(heading,row,provider);
@@ -187,7 +212,7 @@ function groupChatProcessNodes(container,nodes,{compact}){
       chainChatProcessScroll(body);
       Object.assign(group,{__body:body,__toggle:toggle,__region:region,__open:true});
       group.__setOpen=open=>{group.__open=open;group.__paint();};
-      toggle.onclick=()=>group.__setOpen(!group.__open);
+      toggle.onclick=()=>{group.__userToggled=true;group.__setOpen(!group.__open);};
     }
     group.dataset.key=key;group.__prose=prose;
     if(group.__compact&&!compact)group.__compactScroll=group.__body.scrollTop;
@@ -199,6 +224,7 @@ function groupChatProcessNodes(container,nodes,{compact}){
       const label=document.createElement('span');label.textContent=BridgeI18n.t('思考与执行')+' '+group.__count;group.__toggle.replaceChildren(chatProcessIcon('process'),label);
     };
     group.__count=run.filter(node=>!node.hidden&&node.__chatMessage?.kind!=='syncProcessPage').length;
+    group.hidden=!prose&&group.__count===0&&run.every(node=>node.hidden);
     group.classList.toggle('is-prose',prose);group.classList.toggle('is-single',group.__count<2);
     group.__toggle.hidden=prose||group.__count<2;
     const closed=run.some(node=>node.classList.contains('chat-process-collapsed'));
@@ -206,12 +232,16 @@ function groupChatProcessNodes(container,nodes,{compact}){
     const status=control?.__chatTurn?.status;
     // Only initialize at the completion boundary or for a newly loaded group.
     // Routine history refreshes must retain independent manual group choices.
-    if(status==='completed'&&!control.__chatRetained&&(group.__turnStatus!==status||group.__chatTurnControl!==control))group.__open=control.__chatGroupOpen??(window.BridgeChatCustomization?.preferences(container)?.expandProcessGroups===true);
+    if(status==='completed'&&!control.__chatRetained&&(group.__turnStatus!==status||group.__chatTurnControl!==control)){group.__open=control.__chatGroupOpen??(window.BridgeChatCustomization?.preferences(container)?.expandProcessGroups===true);group.__supersededCollapsed=false;}
     group.__turnStatus=status;
     for(const node of run){node.__chatProcessGroup=group;node.classList.remove('chat-process-collapsed');node.inert=false;node.removeAttribute('aria-hidden');}
     group.__chatTurnControl=control;
+    const prevCount=group.__body.children.length;
+    const wasAtBottom=group.__body.scrollHeight-group.__body.scrollTop-group.__body.clientHeight<=24;
     const top=group.__body.scrollTop,left=group.__body.scrollLeft;
-    syncChatMessageNodes(group.__body,run);group.__body.scrollTop=top;group.__body.scrollLeft=left;
+    syncChatMessageNodes(group.__body,run);
+    group.__body.scrollTop=status==='inProgress'&&compact&&group.__open&&prevCount>0&&run.length>prevCount&&wasAtBottom?group.__body.scrollHeight:top;
+    group.__body.scrollLeft=left;
     group.__paint();if(resized&&compact)group.__body.scrollTop=group.__compactScroll||0;setChatProcessVisibility([group],control?.__chatOpen??!closed);
     next.set(key,group);result.push(group);run=[];
   };
@@ -224,5 +254,26 @@ function groupChatProcessNodes(container,nodes,{compact}){
       else{if(run.length&&run[0].__chatMessage.turnId!==row.turnId)flush();run.push(node);}
     }else{flush();result.push(node);}
   }
-  flush();container.__chatGroups=next;return result;
+  flush();
+  if(compact){
+    const expandAll=window.BridgeChatCustomization?.preferences(container)?.expandProcessGroups===true;
+    const runningByTurn=new Map();
+    for(const group of result){
+      if(group.classList?.contains('chat-process-group')&&group.__turnStatus==='inProgress'&&!group.__prose&&!group.hidden&&group.__count>=2){
+        const key=group.__chatTurnControl||group.dataset.key;
+        if(!runningByTurn.has(key))runningByTurn.set(key,[]);
+        runningByTurn.get(key).push(group);
+      }
+    }
+    for(const list of runningByTurn.values()){
+      for(const group of list.slice(0,-1)){
+        if(expandAll){
+          if(group.__supersededCollapsed&&!group.__userToggled){group.__supersededCollapsed=false;group.__open=true;group.__paint();}
+        }else if(!group.__userToggled&&!group.__supersededCollapsed){
+          group.__supersededCollapsed=true;group.__open=false;group.__paint();
+        }
+      }
+    }
+  }
+  container.__chatGroups=next;return result;
 }

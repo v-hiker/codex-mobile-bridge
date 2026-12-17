@@ -311,7 +311,8 @@ function captureChatActivityState(node){
   const details=node?.tagName==='DETAILS'?node:node?.querySelector('details.activity');
   if(!details)return null;
   const body=details.querySelector('.activity-body');
-  return {open:details.open,top:body?.scrollTop||0,left:body?.scrollLeft||0,cards:[...details.querySelectorAll('.chat-activity-card')].map(card=>({part:card.dataset.part,open:card.open,wrap:card.dataset.wrap,top:card.querySelector('pre').scrollTop,left:card.querySelector('pre').scrollLeft}))};
+  const open=details.__disclosureAnimation?!!details.__disclosureTarget:details.open;
+  return {open,top:body?.scrollTop||0,left:body?.scrollLeft||0,cards:[...details.querySelectorAll('.chat-activity-card')].map(card=>({part:card.dataset.part,open:card.__disclosureAnimation?!!card.__disclosureTarget:card.open,wrap:card.dataset.wrap,top:card.querySelector('pre').scrollTop,left:card.querySelector('pre').scrollLeft}))};
 }
 function restoreChatActivityState(node,state){
   if(!state)return;
@@ -359,6 +360,32 @@ function chatActivityKind(row){
   if(row.role==='reasoning'||row.kind==='reasoning')return 'reasoning';
   return row.role==='activity'?'tool':'';
 }
+function chatIsInternalActivity(row){
+  if(!row||row.role!=='activity')return false;
+  if(row.activityType==='context'||row.activityType==='checkpoint'||row.activityType==='focus')return true;
+  if(row.kind==='context'&&row.title==='系统消息')return true;
+  return row.toolName==='update_focus'||row.toolName==='update_steps';
+}
+function chatReasoningPreview(text){
+  if(typeof text!=='string'||!text)return '';
+  for(const raw of text.split(/\r?\n/)){
+    const line=raw.trim().replace(/^(?:[#>*-]+|\d+[.)])\s+/,'').replace(/[*_`]/g,'').trim();
+    if(!line)continue;
+    const chars=Array.from(line);
+    return chars.length>72?chars.slice(0,72).join('')+'…':line;
+  }
+  return '';
+}
+function chatActivityFirstLine(text){
+  if(typeof text!=='string'||!text)return '';
+  for(const raw of text.split(/\r?\n/)){
+    const line=raw.trim();
+    if(!line||/^The following is a <SYSTEM_MESSAGE>/i.test(line)||/^<\/?SYSTEM_MESSAGE>$/i.test(line))continue;
+    if(/^[{\[]/.test(line))return '';
+    return line;
+  }
+  return '';
+}
 function chatActivityLabel(row){
   const t=source=>typeof BridgeI18n==='undefined'?source:BridgeI18n.t(source);
   if(row.interaction==='response')return t('已回答问题');
@@ -367,13 +394,27 @@ function chatActivityLabel(row){
   if(row.activityFiles?.length)return t('已编辑')+' '+row.activityFiles.map(file=>file.path).join('、');
   if(row.kind==='commandExecution'&&text)return t('已运行')+' '+text;
   if(['fileChange','FileChange'].includes(row.kind)&&text)return t('已编辑')+' '+text;
-  return t(row.title||'执行过程')+(text?' '+text:'');
+  const rawTitle=row.title||'';
+  const generic=!rawTitle||rawTitle===row.toolName||['执行过程','工具调用','工具输出','Command','Tool','系统消息','检查点'].includes(rawTitle);
+  const line=generic?chatActivityFirstLine(row.text):'';
+  return t(rawTitle||'执行过程')+(line?' '+line:'');
 }
 function renderChatActivityLabel(heading,row,provider='codex'){
   heading.replaceChildren();
   if(typeof chatProcessIcon==='function')heading.append(chatProcessIcon(chatActivityIconKind(row,provider)));
   const label=document.createElement('span');label.className='chat-activity-text';
-  label.textContent=chatActivityLabel(row);label.title=label.textContent;
+  if(chatActivityKind(row)==='reasoning'){
+    const t=source=>typeof BridgeI18n==='undefined'?source:BridgeI18n.t(source);
+    const preview=chatReasoningPreview(row.text);
+    label.append(document.createTextNode(t('思考摘要')));
+    if(preview){
+      const hint=document.createElement('span');hint.className='chat-activity-hint';hint.textContent=' · '+preview;
+      label.append(hint);
+    }
+    label.title=label.textContent;
+  }else{
+    label.textContent=chatActivityLabel(row);label.title=label.textContent;
+  }
   if(row.activityFiles?.length){
     label.replaceChildren(typeof BridgeI18n==='undefined'?'已编辑 ':BridgeI18n.t('已编辑')+' ');
     for(const [index,file] of row.activityFiles.entries()){

@@ -93,6 +93,7 @@ class ChatTimeline {
     this.showReasoning=document.documentElement.dataset.showReasoning!=='false';
     this.showProcess=document.documentElement.dataset.showProcess!=='false';
     this.showToolImages=document.documentElement.dataset.showToolImages!=='false';
+    this.showSystemActivity=document.documentElement.dataset.showSystemActivity==='true';
     this.lastViewportHeight=this.viewport.clientHeight;
     this.onScroll=()=>{
       if(this.suppress||!this.viewport.clientHeight)return;
@@ -109,9 +110,10 @@ class ChatTimeline {
     this.viewport.addEventListener('scroll',this.onScroll,{passive:true});
     this.onActivityClick=event=>{
       const control=event.target?.closest?.('.chat-turn-completion:not(:disabled)');
+      const groupToggle=event.target?.closest?.('.chat-process-group-toggle');
       const activity=event.target?.closest?.('summary')?.closest?.('.activity');
-      const row=control||activity?.closest?.('[data-key]');
-      if(!row||this.findNode(row.dataset.key)!==row)return;
+      const row=control||groupToggle?.closest?.('.chat-process-group')||activity?.closest?.('[data-key]');
+      if(!row||(groupToggle?!this.container.contains(row):this.findNode(row.dataset.key)!==row))return;
       this.following=false;
       this.anchor={key:row.dataset.key,offset:row.getBoundingClientRect().top-this.viewport.getBoundingClientRect().top};
       if(control)this.syncNotice();
@@ -159,6 +161,7 @@ class ChatTimeline {
     if(row.role==='user')return row.interaction!=='response'||this.showProcess;
     if(row.role==='error')return true;
     if(chatActivityKind(row)==='reasoning')return this.showReasoning;
+    if(row.role==='activity'&&typeof chatIsInternalActivity==='function'&&chatIsInternalActivity(row)&&!this.showSystemActivity)return false;
     if(row.role==='activity'||row.phase==='commentary')return this.showProcess;
     return true;
   }
@@ -169,11 +172,11 @@ class ChatTimeline {
   rowHasProcessImages(row){
     return this.rowAttachments(row)?.some(item=>item.type==='toolImage'||(row.role==='activity'||row.kind==='imageGeneration')&&['localImage','image'].includes(item.type));
   }
-  setVisibility({showReasoning=this.showReasoning,showProcess=this.showProcess,showToolImages=this.showToolImages}){
-    if(this.showReasoning===showReasoning&&this.showProcess===showProcess&&this.showToolImages===showToolImages)return;
+  setVisibility({showReasoning=this.showReasoning,showProcess=this.showProcess,showToolImages=this.showToolImages,showSystemActivity=this.showSystemActivity}){
+    if(this.showReasoning===showReasoning&&this.showProcess===showProcess&&this.showToolImages===showToolImages&&this.showSystemActivity===showSystemActivity)return;
     const imagesChanged=this.showToolImages!==showToolImages;
     this.showToolImages=showToolImages;
-    this.showReasoning=showReasoning;this.showProcess=showProcess;
+    this.showReasoning=showReasoning;this.showProcess=showProcess;this.showSystemActivity=showSystemActivity;
     const anchor=this.capture(node=>this.rowVisible(this.rows.get(node.dataset.key)?.row||{})),bottom=this.following;
     for(const [key,entry] of this.nodes){
       const row=this.rows.get(key).row;
