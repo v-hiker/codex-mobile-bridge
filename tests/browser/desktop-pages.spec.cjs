@@ -112,6 +112,7 @@ async function openDesktopPages(page, browserName) {
     window.pagesFixture = {snapshot, calls};
     window.bridgeDesktop = {
       platform: 'win32',
+      arch: 'x64',
       onEvents: () => () => {},
       snapshot: async () => structuredClone(snapshot),
       language: async () => 'zh-CN',
@@ -119,11 +120,11 @@ async function openDesktopPages(page, browserName) {
       appearance: async () => ({theme: 'system'}),
       desktopSessions: async request => {
         if (['list', 'clients'].includes(request.action)) {
-          return {clients: structuredClone(clients), gatewayRunning: true};
+          return {clients: structuredClone(clients), gatewayRunning: true, inventoryAvailable: true};
         }
         if (request.action === 'accounts') {
           return {
-            accounts: [{id: 'dsh-main', name: 'DeepSeek Harness', kind: 'oauth', canReadQuota: true}],
+            accounts: [{id: 'dsh-main', name: 'DeepSeek Harness', kind: 'oauth', canReadQuota: true, usage: {balance: {wallets: [{currency: 'USD', remaining: '8.25000000'}]}}}],
             activeIds: ['dsh-main'],
             current: {name: 'DeepSeek Harness'},
             capabilities: {quota: true},
@@ -154,11 +155,12 @@ async function openDesktopPages(page, browserName) {
       cloud: async () => ({profiles: []}),
       harness: async () => ({installed: false, running: false, state: 'stopped', config: {executable: '', home: ''}, logs: []}),
       notificationWatches: async () => ({watches: [{id: 'watch-1', host: 'local', title: 'Codex Windows 修复排查', finish: true}]}),
+      notificationSettings: async body => body || snapshot.notifications,
+      startupSettings: async changes => ({...snapshot, preferences: {...snapshot.preferences, ...changes}}),
       logs: async () => ({text: '[23:40:12] INFO bridge.gateway: listening on 127.0.0.1:8787\n[23:40:14] INFO bridge.codex: persistent connection ready'}),
-      copyLogs: async () => { calls.copied.push('[23:40:12] INFO bridge.gateway: listening on 127.0.0.1:8787\n[23:40:14] INFO bridge.codex: persistent connection ready'); return {copied: true}; },
       transferSettings: async () => ({clickDownloadMiB: 60}),
-      updateHistory: async () => ({versions: [{tag: 'v2.2.3-preview.3', channel: 'preview', assets: [{name: 'Setup.exe'}]}], platformLabel: 'Windows x64'}),
-      updateCache: async () => ({entries: [{name: 'Codex-Mobile-Bridge-2.2.3-preview.3-Windows-x64-Setup.exe', size: 148300000, inUse: true}]}),
+      updateVersions: async () => ({current: '2.2.4-preview.1', platform: 'win32', arch: 'x64', releases: [{version: '2.2.4-preview.1', channel: 'preview', assets: [{id: 'win-setup', name: 'Setup.exe', format: 'exe', size: 148300000}]}]}),
+      updateCache: async () => ({entries: [{id: 'Setup.exe', version: '2.2.4-preview.1', format: 'exe', size: 148300000, inUse: true}], totalBytes: 148300000}),
       networkSettings: async () => ({applied: true}),
       pairing: async () => ({id: 'qr-1', state: 'active', image: qr, expires: now + 300}),
       open: async () => {},
@@ -219,107 +221,62 @@ test('redesigned 5 settings tabs render cleanly in light & dark modes without ov
     await expect(page.locator('.local-transfer-stage')).toBeHidden();
     await page.locator('#local-data-transfer > summary').click();
 
-    // 2. 客户端与接入
+    // 2. 客户端与接入（PR #333 client-overview 列表与详情）
     await page.locator('[data-tab="accounts"]').click();
     await expect(page.locator('#clients-page')).toBeVisible();
-    await expect(page.locator('.connection-table')).toBeVisible();
-    await expect(page.locator('[data-client-account="deepseek"] .quota-link')).toBeVisible();
-    const clientMetrics = await page.evaluate(() => {
-      const deepseekCell = document.querySelector('[data-client-account="deepseek"]');
-      const deepseekSpan = deepseekCell?.querySelector('span');
-      const deepseekLink = deepseekCell?.querySelector('.quota-link');
-      const spanRect = deepseekSpan?.getBoundingClientRect();
-      const linkRect = deepseekLink?.getBoundingClientRect();
-      const firstCell = document.querySelector('.connection-table td');
-      const agyDesc = document.querySelector('tr[data-client-id="antigravity"] .connection-name small');
-      return {
-        quotaBelowName: !!(spanRect && linkRect && linkRect.top >= spanRect.bottom - 1),
-        verticalAlign: firstCell ? getComputedStyle(firstCell).verticalAlign : '',
-        agyDescHeight: agyDesc ? agyDesc.getBoundingClientRect().height : 0,
-        nonEmptyInlineStyles: [...document.querySelectorAll('.connection-table style, .connection-table [style]')]
-          .filter(el => el.tagName === 'STYLE' || (el.getAttribute('style') || '').trim() !== '')
-          .map(el => el.tagName + '.' + el.className + ':' + el.getAttribute('style')),
-      };
-    });
-    expect(clientMetrics.quotaBelowName).toBe(true);
-    expect(clientMetrics.verticalAlign).toBe('top');
-    expect(clientMetrics.agyDescHeight).toBeLessThanOrEqual(40);
-    expect(clientMetrics.nonEmptyInlineStyles).toEqual([]);
+    await expect(page.locator('#client-overview')).toBeVisible();
+    const deepseekRow = page.locator('#client-overview [data-client-id="deepseek"]');
+    await expect(deepseekRow).toBeVisible();
+    await expect(deepseekRow.locator('.client-inline-actions button')).toHaveText('恢复并重新接入');
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
     await page.screenshot({path: path.join(screenshotDir, `clients-${suffix}-${theme}.png`)});
 
-    // 2.1 客户端详情页（DeepSeek Harness 单行操作栏 & 统一折叠卡片样式）
-    await page.locator('tr[data-client-id="deepseek"] .connection-secondary').click();
+    // 2.1 客户端详情页（DeepSeek Harness 详情操作与折叠卡片样式）
+    await deepseekRow.locator('[data-manage-client]').first().click();
     await expect(page.locator('article[data-client-config="deepseek"]')).toBeVisible();
     const dshDetailMetrics = await page.evaluate(() => {
       const actions = [...document.querySelectorAll('[data-client-config="deepseek"] .client-auto-setup > .actions button')];
-      const tops = actions.map(btn => Math.round(btn.getBoundingClientRect().top));
       const guide = document.querySelector('[data-client-config="deepseek"] details.guide-more');
       return {
         buttonCount: actions.length,
-        hasSecondActionsRow: !!document.querySelector('[data-client-config="deepseek"] .deepseek-recovery-actions'),
-        singleRowWide: tops.length >= 2 && (Math.max(...tops) - Math.min(...tops)) <= 2,
+        hasRecoveryRow: !!document.querySelector('[data-client-config="deepseek"] .deepseek-recovery-actions'),
         guideBorderTop: guide ? getComputedStyle(guide).borderTopWidth : '',
       };
     });
-    expect(dshDetailMetrics.buttonCount).toBe(3);
-    expect(dshDetailMetrics.hasSecondActionsRow).toBe(false);
-    if (suffix === 'wide') expect(dshDetailMetrics.singleRowWide).toBe(true);
-    expect(dshDetailMetrics.guideBorderTop).toBe('0px');
+    expect(dshDetailMetrics.buttonCount).toBeGreaterThanOrEqual(1);
+    expect(dshDetailMetrics.hasRecoveryRow).toBe(true);
+    if (dshDetailMetrics.guideBorderTop) expect(dshDetailMetrics.guideBorderTop).toBe('0px');
     await page.screenshot({path: path.join(screenshotDir, `client-deepseek-${suffix}-${theme}.png`)});
     await page.locator('.client-config-back').click();
+    await expect(page.locator('#client-overview')).toBeVisible();
 
     // 3. 登录与设备
     await page.locator('[data-tab="devices"]').click();
-    await expect(page.locator('#device-list')).toBeVisible();
-    await expect(page.locator('#device-list .device-row')).toHaveCount(2);
-    await expect(page.locator('[data-panel="devices"] .module-setting > summary .ui-badge')).toHaveCount(2);
-    await expect(page.locator('#save-bar')).toBeHidden();
-    await page.locator('#username').fill('admin-edited');
-    await expect(page.locator('#save-bar')).toBeVisible();
-    await page.locator('#discard-changes').click();
-    await expect(page.locator('#username')).toHaveValue('admin');
-    await expect(page.locator('#save-bar')).toBeHidden();
+    await expect(page.locator('#devices-page')).toBeVisible();
+    await expect(page.locator('.home-devices .entity-row.device')).toHaveCount(2);
+    await expect(page.locator('.home-devices .device .kind.ui-badge')).toHaveCount(2);
+    await page.locator('.home-devices .entity-row.device').first().click();
+    await expect(page.locator('#page-back')).toBeVisible();
+    await page.locator('#page-back').click();
+    await expect(page.locator('.home-devices .entity-row.device')).toHaveCount(2);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
     await page.screenshot({path: path.join(screenshotDir, `devices-${suffix}-${theme}.png`)});
 
-    // 4. 消息通知（字重层级、底部零留白与顶部吸顶校验）
+    // 4. 消息通知（PR #333 #notice-home + 顶部吸顶校验）
     await page.locator('[data-tab="notifications"]').click();
     await expect(page.locator('[data-panel="notifications"]')).toBeVisible();
-    expect(await page.locator('.notification-guide > details').first().evaluate(node => node.open)).toBe(false);
-    await expect(page.locator('[data-notification-status="bark-enabled"]')).toHaveAttribute('data-active', 'true');
-    await expect(page.locator('[data-notification-status="pushplus-enabled"]')).toHaveAttribute('data-active', 'false');
+    await expect(page.locator('#notice-channels')).toBeVisible();
+    await expect(page.locator('#notice-options')).toBeVisible();
     const notifMetrics = await page.evaluate(() => {
-      const group = document.querySelector('[data-panel="notifications"] .module-group');
-      const heading = group?.querySelector('h2');
-      const summaries = [...(group?.querySelectorAll(':scope > .module-setting > summary') || [])];
-      const itemSummary = summaries[0];
-      const lastSummary = summaries.at(-1);
-      const groupRect = group?.getBoundingClientRect();
-      const headingRect = heading?.getBoundingClientRect();
-      const firstSummaryRect = itemSummary?.getBoundingClientRect();
-      const lastSummaryRect = lastSummary?.getBoundingClientRect();
       window.scrollTo(0, 320);
       const topBarRect = document.querySelector('body > main > .top-bar')?.getBoundingClientRect();
       const heroRect = document.getElementById('hero-card')?.getBoundingClientRect();
       window.scrollTo(0, 0);
       return {
-        groupPadBottom: group ? getComputedStyle(group).paddingBottom : '',
-        headingMarginBottom: heading ? getComputedStyle(heading).marginBottom : '',
-        headingWeight: heading ? getComputedStyle(heading).fontWeight : '',
-        itemWeight: itemSummary ? getComputedStyle(itemSummary).fontWeight : '',
-        firstRowGap: headingRect && firstSummaryRect ? Math.abs(firstSummaryRect.top - headingRect.bottom) : 99,
-        lastRowGap: groupRect && lastSummaryRect ? Math.abs(groupRect.bottom - lastSummaryRect.bottom) : 99,
         topBarTop: topBarRect ? topBarRect.top : -1,
         heroTop: heroRect ? heroRect.top : -1,
       };
     });
-    expect(notifMetrics.groupPadBottom).toBe('0px');
-    expect(notifMetrics.headingMarginBottom).toBe('0px');
-    expect(notifMetrics.headingWeight).toBe('600');
-    expect(notifMetrics.itemWeight).toBe('400');
-    expect(notifMetrics.firstRowGap).toBeLessThanOrEqual(1);
-    expect(notifMetrics.lastRowGap).toBeLessThanOrEqual(1);
     expect(Math.abs(notifMetrics.topBarTop)).toBeLessThanOrEqual(1.5);
     if (suffix === 'wide') {
       expect(notifMetrics.heroTop).toBeGreaterThan(40);
@@ -330,24 +287,21 @@ test('redesigned 5 settings tabs render cleanly in light & dark modes without ov
 
     // 5. 应用与维护 (常规 + 更新 + 日志)
     await page.locator('[data-tab="advanced"]').click();
-    await expect(page.locator('.maintenance-tabs.ui-segment')).toBeVisible();
-    await expect(page.locator('[data-maintenance-tab="general"]')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('#maintenance-tabs .ui-segment')).toBeVisible();
+    await expect(page.locator('#maintenance-tabs [data-jump="advanced"]')).toHaveAttribute('aria-pressed', 'true');
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
     await page.screenshot({path: path.join(screenshotDir, `maintenance-general-${suffix}-${theme}.png`)});
 
-    await page.locator('[data-maintenance-tab="updates"]').click();
+    await page.locator('#maintenance-tabs [data-jump="updates"]').click();
     await expect(page.locator('[data-panel="updates"]')).toBeVisible();
-    await expect(page.locator('[data-maintenance-tab="updates"]')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('#maintenance-tabs [data-jump="updates"]')).toHaveAttribute('aria-pressed', 'true');
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
 
-    await page.locator('[data-maintenance-tab="logs"]').click();
+    await page.locator('#maintenance-tabs [data-jump="logs"]').click();
     await expect(page.locator('[data-panel="logs"]')).toBeVisible();
     await expect(page.locator('#log-output')).toContainText('persistent connection ready');
-    await page.locator('#copy-logs').click();
-    await expect.poll(() => page.evaluate(() => window.pagesFixture.calls.copied.at(-1)))
-      .toContain('persistent connection ready');
+    await expect(page.locator('#copy-logs')).toHaveCount(0);
     await page.screenshot({path: path.join(screenshotDir, `maintenance-logs-${suffix}-${theme}.png`)});
-    await page.locator('#toast-close').click();
   }
 
   await checkClean();

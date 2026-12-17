@@ -632,6 +632,7 @@ class Claude:
         elif not self.discovery:
             result.update(setupState='not-scanned', reason='请扫描本机客户端')
         result.update(self.cli.status())
+        result['localCliAvailable'] = result['cliAvailable']
         result['cliAvailable'] = result['cliAvailable'] or self.remote_cli.available()
         return result
 
@@ -916,8 +917,9 @@ class Claude:
             # 而 None 会直接抛出 TypeError（HTTP 500），而非适配器统一的“不支持的数据结构”错误。
             row['lastPromptContextUsage'] = context_fields(model.rows(raw))['contextUsage']
             capabilities = self.session_capabilities(kind)
-            capabilities['compact'] = (capabilities['compact'] and row['runtimeKnown'] and
-                                       row['status'] == 'idle' and not row['requests'] and not row['archived'])
+            capabilities['compactSupported'] = capabilities['compact'] and not row['archived']
+            capabilities['compact'] = (capabilities['compactSupported'] and row['runtimeKnown'] and
+                                       row['status'] == 'idle' and not row['requests'])
             if row['contextUsage'] is not None:
                 capabilities = {**capabilities, 'contextUsage': True}
             history = detail.get('history', {}) if detail is not None else {}

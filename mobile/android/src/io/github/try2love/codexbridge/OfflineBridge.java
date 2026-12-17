@@ -59,10 +59,10 @@ final class OfflineBridge {
   final CloudDownloadGrant grant;
   final BooleanSupplier current;
   boolean ready;
-  String verifiedCookie="",legacyLogin="";
+  String verifiedCookie="",legacyLogin="",activeAddress;
   OfflineArchive.Account account;
   Link(WebMessagePort port,String address,String name,String archiveAddress,CloudDownloadGrant grant,BooleanSupplier current){
-   this.port=port;this.address=address;this.name=name;this.archiveAddress=archiveAddress;this.grant=grant;this.current=current;
+   this.port=port;this.address=address;this.name=name;this.archiveAddress=archiveAddress;this.activeAddress=archiveAddress;this.grant=grant;this.current=current;
   }
  }
  OfflineBridge(MainActivity owner){this.owner=owner;archive=new OfflineArchive(owner.getApplicationContext());}
@@ -131,7 +131,7 @@ final class OfflineBridge {
  private JSONObject state(OfflineArchive.Account account,String session)throws Exception {
   JSONObject result=new JSONObject().put("recordPages",1).put("foreground",foreground).put("allowPrefetch",eligible&&foreground).put("networkAvailable",networkAvailable).put("allowTransfer",transferAllowed).put("networkEpoch",networkEpoch);
   if(account!=null){
-   result.put("clearRevision",Long.toString(account.clearRevision)).put("tombstones",archive.tombstones(account,session));
+   result.put("sessionCatalog",1).put("clearRevision",Long.toString(account.clearRevision)).put("tombstones",archive.tombstones(account,session));
    if(!session.isEmpty())result.put("hasCachedSession",archive.hasCachedSession(account,session));
   }
   return result;
@@ -167,7 +167,7 @@ final class OfflineBridge {
     local.verifiedCookie="";local.account=null;result=state(null,"");
    }else{
     if(gateway.isEmpty()||identity.isEmpty()||gateway.length()>256||identity.length()>256)throw new IllegalArgumentException();
-    if(!TRANSFER_COMMANDS.contains(type)&&!OfflineArchive.composerAction(type)&&!"auth".equals(type)&&!"state".equals(type)&&!"merge".equals(type)&&!"read".equals(type)&&!"list".equals(type)&&!"session".equals(type)&&!"appearance".equals(type))throw new IllegalArgumentException();
+    if(!TRANSFER_COMMANDS.contains(type)&&!OfflineArchive.composerAction(type)&&!"auth".equals(type)&&!"state".equals(type)&&!"merge".equals(type)&&!"catalog".equals(type)&&!"read".equals(type)&&!"list".equals(type)&&!"session".equals(type)&&!"appearance".equals(type))throw new IllegalArgumentException();
     OfflineArchive.Account account=preview?previewAccount(local,gateway,identity):authorize(local,gateway,identity,"auth".equals(type));
     if(link!=local||!foreground)return;
     if(account==null)throw new IllegalStateException("Login required");
@@ -197,6 +197,7 @@ final class OfflineBridge {
      archive.merge(account,command,"manual".equals(source),legacyScope(local,command));
     }
     if(TRANSFER_COMMANDS.contains(type))result=transferResult(account,type,command);
+    else if("catalog".equals(type)){archive.catalog(account,command);result=new JSONObject().put("saved",true);}
     else if("appearance".equals(type))result=new JSONObject().put("saved",true);
     else if("list".equals(type)){
     org.json.JSONArray sessions=new org.json.JSONArray();
@@ -360,7 +361,7 @@ final class OfflineBridge {
    throw new IllegalStateException("Login rejected");
   }
   if(scope==null||scope.optInt("version")!=1||!gateway.equals(scope.optString("gatewayId"))||!identity.equals(scope.optString("identity")))throw new IllegalStateException("Wrong login scope");
-  local.account=archive.bind(local.address,local.name,gateway,identity);
+  local.account=archive.bind(local.address,local.name,gateway,identity,local.activeAddress);
   local.verifiedCookie=after;
   local.legacyLogin=auth.optString("listCacheIdentity");
   return local.account;
@@ -427,7 +428,12 @@ final class OfflineBridge {
   archive.status(account,status);
   if(account!=null&&!"valid".equals(status))owner.runOnUiThread(()->owner.closeOfflineReader(account.id));
  }
- void linkRoute(String from,String to){work.execute(()->archive.linkRoute(from,to));}
+ void linkRoute(String from,String to){
+  Link page=link;
+  work.execute(()->{
+   if(archive.linkRoute(from,to)&&page!=null&&page==link&&from.equals(page.activeAddress))page.activeAddress=to;
+  });
+ }
  void unlink(String address,boolean erase,Runnable done) {
   work.execute(()->{
    final boolean retained;

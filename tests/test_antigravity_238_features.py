@@ -181,7 +181,7 @@ class Antigravity238ToolFormattingTests(unittest.TestCase):
 
         tc_call_mcp = {'name': 'call_mcp_tool', 'args': {'ServerName': '"github"', 'ToolName': '"list_issues"', 'Arguments': {'state': 'open'}}}
         self.assertEqual(summarize_tool_title(tc_call_mcp), 'MCP github: list_issues')
-        self.assertIn('github · list_issues', format_tool_call(tc_call_mcp))
+        self.assertIn('MCP：github.list_issues', format_tool_call(tc_call_mcp))
         self.assertIn('"state": "open"', format_tool_call(tc_call_mcp))
 
         self.assertEqual(summarize_tool_title({'name': 'command_status', 'args': {}}), 'Checked command status')

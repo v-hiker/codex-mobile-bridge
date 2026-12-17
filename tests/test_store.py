@@ -62,6 +62,21 @@ class StoreTests(unittest.TestCase):
             conn.execute('UPDATE threads SET project_id=NULL')
         self.assertIsNone(self.store.list()[0]['_nativeProject'])
 
+    def test_ssh_cli_identity_is_limited_to_the_selected_home_and_excludes_chat_content(self):
+        path = self.root / 'sessions' / 'test.jsonl'
+        path.parent.mkdir()
+        path.touch()
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute('ALTER TABLE threads ADD COLUMN thread_source TEXT')
+            db.execute('ALTER TABLE threads ADD COLUMN rollout_path TEXT')
+            db.execute("UPDATE threads SET thread_source='cli', rollout_path=?", (str(path),))
+        saved = self.store.cli_identity('test')
+        self.assertEqual((saved['origin'],saved['home'],saved['rollout_path']), ('cli',str(self.root.resolve()),str(path)))
+        self.assertNotIn('title',saved)
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("UPDATE threads SET rollout_path=?", (str(self.path),))
+        self.assertFalse(self.store.cli_identity('test'))
+
     def test_native_cli_metadata_controls_read_list_and_source_filters(self):
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute('ALTER TABLE threads ADD COLUMN thread_source TEXT')
@@ -289,6 +304,14 @@ class StoreTests(unittest.TestCase):
 
 
 class RecentHistoryTests(unittest.TestCase):
+    def test_backward_reader_preserves_multiblock_image_and_exact_boundary(self):
+        start = b'{"type":"event_msg","payload":{"type":"task_started"}}\n'
+        for length in (3 * 65536 - 1, 3 * 65536, 3 * 65536 + 1):
+            turn = start + b'x' * length + b'\n'
+            self.path.write_bytes(start + turn + start)
+            raw, complete, starts = self.store._recent_lines(self.path, 1, len(start + turn))
+            self.assertEqual((raw, complete, starts), (turn, False, 1))
+
     def setUp(self):
         import json
         self.temp = tempfile.TemporaryDirectory(dir=ROOT/'.tmp')

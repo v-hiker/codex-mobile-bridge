@@ -65,6 +65,7 @@ final class OfflineArchive {
         PRAGMA secure_delete=ON;
         CREATE TABLE IF NOT EXISTS accounts(id INTEGER PRIMARY KEY, gateway TEXT NOT NULL, identity TEXT NOT NULL, name TEXT NOT NULL, status TEXT NOT NULL, retained INTEGER NOT NULL DEFAULT 0, epoch INTEGER NOT NULL DEFAULT 0, clear_revision INTEGER NOT NULL DEFAULT 0, UNIQUE(gateway,identity));
         CREATE TABLE IF NOT EXISTS routes(address TEXT PRIMARY KEY, account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE);
+        CREATE TABLE IF NOT EXISTS archive_channels(account INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE, label TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS sessions(account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, id TEXT NOT NULL, title TEXT NOT NULL, synced INTEGER NOT NULL, complete INTEGER NOT NULL, epoch INTEGER NOT NULL, PRIMARY KEY(account,id));
         CREATE TABLE IF NOT EXISTS legacy_scopes(account INTEGER NOT NULL,session TEXT NOT NULL,scope TEXT NOT NULL,PRIMARY KEY(account,session,scope),FOREIGN KEY(account,session) REFERENCES sessions(account,id) ON DELETE CASCADE);
         CREATE TABLE IF NOT EXISTS transfer_clears(account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, revision INTEGER NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL, PRIMARY KEY(account,revision));
@@ -154,26 +155,54 @@ final class OfflineArchive {
     func account(id: Int64) throws -> Account? {
         try rows("SELECT * FROM accounts WHERE id=?", [id], readAccount).first
     }
-    func bind(address: String, name: String, gateway: String, identity: String) throws -> Account {
+    // A display label survives unlinking, but can never supply a route or an identity.
+    private func channelHost(_ address: String) -> String? {
+        guard let url = URLComponents(string: address), let host = url.host, !host.isEmpty else { return nil }
+        return host + (url.port.map { ":" + String($0) } ?? "")
+    }
+    private func rememberChannel(_ address: String, for account: Account) throws {
+        guard !account.gateway.hasPrefix("cloud:"), let label = channelHost(address) else { return }
+        try run("INSERT OR REPLACE INTO archive_channels(account,label) VALUES(?,?)", [account.id, label])
+    }
+    private func channelLabel(_ account: Account) throws -> String? {
+        try rows("SELECT label FROM archive_channels WHERE account=?", [account.id]) { self.text($0, 0) }.first
+    }
+    func bind(address: String, name: String, gateway: String, identity: String, activeAddress: String? = nil) throws -> Account {
         try transaction {
             if let previous = try account(address: address), !previous.matches(gateway, identity) {
                 try run("UPDATE accounts SET retained=1, status=CASE WHEN status='valid' THEN 'loggedOut' ELSE status END WHERE id=?", [previous.id])
             }
             try run("INSERT OR IGNORE INTO accounts(gateway,identity,name,status) VALUES(?,?,?,'valid')", [gateway, identity, name])
+            // A routine renewal invalidates old requests, but keeps exactly the previously readable sessions.
+            try run("""
+                UPDATE sessions SET epoch=epoch+1 WHERE (account,epoch) IN
+                (SELECT id,epoch FROM accounts WHERE gateway=? AND identity=? AND status='expired')
+                """, [gateway, identity])
             try run("UPDATE accounts SET name=?,epoch=epoch+CASE WHEN status IN ('loggedOut','expired','unlinked') THEN 1 ELSE 0 END,status='valid',retained=0 WHERE gateway=? AND identity=?", [name, gateway, identity])
             try run("INSERT OR REPLACE INTO routes(address,account) SELECT ?,id FROM accounts WHERE gateway=? AND identity=?", [address, gateway, identity])
             guard let account = try account(address: address) else { throw Failure.database }
+            if let activeAddress, activeAddress != address, try self.account(address: activeAddress)?.id == account.id {
+                try rememberChannel(activeAddress, for: account)
+            } else {
+                try rememberChannel(address, for: account)
+            }
             return account
         }
     }
     func linkRoute(from: String, to: String) throws {
-        try run("INSERT OR IGNORE INTO routes(address,account) SELECT ?,account FROM routes WHERE address=?", [to, from])
+        try transaction {
+            guard let source = try account(address: from) else { return }
+            try run("INSERT OR IGNORE INTO routes(address,account) VALUES(?,?)", [to, source.id])
+            if try account(address: to)?.id == source.id { try rememberChannel(to, for: source) }
+        }
     }
     func status(_ account: Account?, _ value: String) throws {
         guard let account else { return }
         let lock = value == "revoked" || value == "unknownRejected"
-        try run("UPDATE accounts SET status=?, epoch=epoch+? WHERE id=? AND status NOT IN ('revoked','unknownRejected')",
-                [value, Int64(lock ? 1 : 0), account.id])
+        try run("""
+            UPDATE accounts SET status=?, epoch=epoch+? WHERE id=? AND status NOT IN ('revoked','unknownRejected')
+            AND (?<>'expired' OR status='valid')
+            """, [value, Int64(lock ? 1 : 0), account.id, value])
     }
     func unlink(address: String, erase: Bool) throws -> Bool {
         guard let account = try account(address: address) else { return false }
@@ -182,6 +211,9 @@ final class OfflineArchive {
                 try clearAccountTurns(account.id, from: .min, before: .max)
                 try run("DELETE FROM transfer_tasks WHERE account=?", [account.id])
                 try run("DELETE FROM composer WHERE account=?", [account.id])
+                try run("DELETE FROM archive_channels WHERE account=?", [account.id])
+            } else if try channelLabel(account) == nil {
+                try rememberChannel(address, for: account)
             }
             try status(account, "unlinked")
             try run("UPDATE accounts SET retained=1 WHERE id=?", [account.id])
@@ -197,12 +229,12 @@ final class OfflineArchive {
     }
     func available(retained: Bool) throws -> [Account] {
         let filter = retained ? "a.retained=1 AND " : ""
-        let stored = "EXISTS(SELECT 1 FROM turns t WHERE t.account=a.id AND t.suppressed=0) OR EXISTS(SELECT 1 FROM composer c WHERE c.account=a.id AND c.active=1)"
+        let stored = "EXISTS(SELECT 1 FROM turns t WHERE t.account=a.id AND t.suppressed=0) OR EXISTS(SELECT 1 FROM composer c WHERE c.account=a.id AND c.active=1) OR EXISTS(SELECT 1 FROM sessions s WHERE s.account=a.id AND s.epoch=a.epoch AND \(titleOnly))"
         let partial = retained ? "" : " OR EXISTS(SELECT 1 FROM transfer_items t WHERE t.account=a.id) OR EXISTS(SELECT 1 FROM transfer_tasks j WHERE j.account=a.id)"
         return try rows("SELECT a.* FROM accounts a WHERE " + filter + "(" + stored + partial + ") ORDER BY a.name,a.id", [], readAccount)
     }
     func hasContent(_ account: Account) throws -> Bool {
-        try !rows("SELECT 1 FROM turns WHERE account=? AND suppressed=0 UNION ALL SELECT 1 FROM composer WHERE account=? AND active=1 LIMIT 1", [account.id, account.id]) { _ in true }.isEmpty
+        try !rows("SELECT 1 FROM turns WHERE account=? AND suppressed=0 UNION ALL SELECT 1 FROM composer WHERE account=? AND active=1 UNION ALL SELECT 1 FROM sessions s WHERE s.account=? AND s.epoch=? AND \(titleOnly) LIMIT 1", [account.id, account.id, account.id, account.epoch]) { _ in true }.isEmpty
     }
     func appearance(_ account: Account) throws -> [String: Any]? {
         try rows("SELECT appearance FROM offline_preferences WHERE account=?", [account.id]) { try decode(text($0, 0)) }.first
@@ -262,6 +294,23 @@ final class OfflineArchive {
         var result: [String: [String]] = [:]
         for (session, id) in values { result[session, default: []].append(id) }
         return result
+    }
+    // A title alone never grants access to older epochs or restores cleared turns.
+    private let titleOnly = "s.synced=0 AND NOT EXISTS(SELECT 1 FROM turns t WHERE t.account=s.account AND t.session=s.id)"
+    func catalog(_ previous: Account, event: [String: Any]) throws {
+        guard let account = try account(id: previous.id), account.status == "valid",
+              event["clearRevision"] as? String == account.clearRevision,
+              let sessions = event["sessions"] as? [[String: String]], sessions.count <= 100 else { throw Failure.invalidContent }
+        try transaction {
+            for item in sessions {
+                guard let id = item["id"], (1...4096).contains(id.utf16.count), let title = item["title"],
+                      title.utf16.count <= 512 else { throw Failure.invalidContent }
+                try run("INSERT OR IGNORE INTO sessions(account,id,title,synced,complete,epoch) VALUES(?,?,?,0,0,?)", [account.id,id,title,account.epoch])
+                if !title.isEmpty {
+                    try run("UPDATE sessions SET title=? WHERE account=? AND id=? AND epoch=? AND title<>?", [title,account.id,id,account.epoch,title])
+                }
+            }
+        }
     }
     func merge(_ previous: Account, event: [String: Any], manual: Bool, legacyScope: String = "") throws {
         guard let account = try account(id: previous.id), account.status == "valid", event["clearRevision"] as? String == account.clearRevision,
@@ -440,9 +489,10 @@ final class OfflineArchive {
         if mode=="process" {
             guard let key=event["key"] as? String,let header=try rows("SELECT turn,position FROM archive_records WHERE account=? AND session=? AND key=? AND visible=1",
                 [account.id,session,key],{ (text($0,0),sqlite3_column_double($0,1)) }).first else { return nil }
-            let end=try rows("SELECT position FROM archive_records WHERE account=? AND session=? AND turn=? AND visible=1 AND position>? ORDER BY position,key LIMIT 1",
+            // Old group-relative positions can coincide with the marker or follow the final answer.
+            let end=try rows("SELECT position FROM archive_records WHERE account=? AND session=? AND turn=? AND visible=1 AND position>? AND (key GLOB 'process-*' OR key GLOB 'offline-process:*') ORDER BY position,key LIMIT 1",
                 [account.id,session,header.0,header.1],{sqlite3_column_double($0,0)}).first ?? Double.greatestFiniteMagnitude
-            filter=" AND r.turn=? AND r.visible=0 AND r.position>? AND r.position<?"
+            filter=" AND r.turn=? AND r.visible=0 AND r.position>=? AND r.position<?"
             values += [header.0,header.1,end];sort="r.position,r.key"
         } else { filter=" AND r.visible=1" }
         if let cursor=event[mode=="process" ? "after" : "before"] as? String {
@@ -507,11 +557,35 @@ final class OfflineArchive {
     private func encode(_ content: [String: Any]) throws -> String {
         String(decoding: try JSONSerialization.data(withJSONObject: content), as: UTF8.self)
     }
+    func summary(_ account: Account, saved: [String] = []) throws -> (channel: String?, chats: Int64, turns: Int64, bytes: Int64) {
+        var channel = try channelLabel(account)
+        if channel == nil && !account.gateway.hasPrefix("cloud:") {
+            // Before this field existed, a handoff could leave several aliases in routes.
+            let aliases = try rows("SELECT address FROM routes WHERE account=? ORDER BY rowid DESC", [account.id]) { self.text($0, 0) }
+            channel = (aliases.first(where: saved.contains) ?? aliases.first).flatMap(channelHost)
+        }
+        let totals = try rows("""
+            SELECT COUNT(DISTINCT t.session),COUNT(*) FROM turns t
+            JOIN sessions s ON s.account=t.account AND s.id=t.session
+            WHERE t.account=? AND t.suppressed=0 AND s.epoch=?
+            """, [account.id, account.epoch]) { (sqlite3_column_int64($0, 0), sqlite3_column_int64($0, 1)) }
+        let (chats, turns) = totals.first ?? (0, 0)
+        // Count cached chunks once, even when several messages link to the same attachment.
+        let bytes = try rows("""
+            SELECT (SELECT COALESCE(SUM(bytes),0) FROM archive_records WHERE account=?)+
+                   (SELECT COALESCE(SUM(length(CAST(content AS BLOB))),0) FROM archive_parts WHERE account=?)+
+                   (SELECT COALESCE(SUM(length(CAST(content AS BLOB))),0) FROM turns WHERE account=? AND content IS NOT NULL)+
+                   (SELECT COALESCE(SUM(length(data)),0) FROM transfer_chunks WHERE account=?)
+            """, [account.id, account.id, account.id, account.id]) { sqlite3_column_int64($0, 0) }
+        return (channel, chats, turns, bytes.first ?? 0)
+    }
+
     func sessions(_ account: Account) throws -> [Session] {
         guard !account.locked else { return [] }
         return try rows("""
             SELECT s.id,s.title,s.synced,s.complete FROM sessions s WHERE s.account=? AND s.epoch=?
-            AND EXISTS(SELECT 1 FROM turns t WHERE t.account=s.account AND t.session=s.id AND t.suppressed=0)
+            AND (EXISTS(SELECT 1 FROM turns t WHERE t.account=s.account AND t.session=s.id AND t.suppressed=0)
+            OR (\(titleOnly) AND NOT EXISTS(SELECT 1 FROM composer c WHERE c.account=s.account AND c.session=s.id AND c.active=1)))
             UNION ALL SELECT c.session,c.title,c.changed,0 FROM composer c WHERE c.account=? AND c.active=1
             AND NOT EXISTS(SELECT 1 FROM sessions s JOIN turns t ON s.account=t.account AND s.id=t.session
             WHERE s.account=c.account AND s.id=c.session AND s.epoch=? AND t.suppressed=0)
@@ -629,6 +703,9 @@ final class OfflineArchive {
     }
     private func clearAccountTurns(_ id: Int64, from start: Int64, before end: Int64) throws {
         try run("UPDATE accounts SET clear_revision=clear_revision+1 WHERE id=?", [id])
+        if start <= 0 && end > 0 {
+            try run("DELETE FROM sessions WHERE account=? AND synced=0 AND NOT EXISTS(SELECT 1 FROM turns t WHERE t.account=sessions.account AND t.session=sessions.id)", [id])
+        }
         try run("INSERT INTO transfer_clears(account,revision,start,end) SELECT id,clear_revision,?,? FROM accounts WHERE id=?", [start, end, id])
         try run("DELETE FROM archive_records WHERE account=? AND (session,turn) IN (SELECT session,id FROM turns WHERE account=? AND asked>=? AND asked<?)", [id,id,start,end])
         try run("UPDATE turns SET content=NULL,suppressed=1 WHERE account=? AND asked>=? AND asked<? AND suppressed=0", [id, start, end])

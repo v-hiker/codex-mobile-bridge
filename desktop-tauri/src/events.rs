@@ -11,6 +11,7 @@ pub enum EventTopic {
     Snapshot,
     Clients,
     Accounts,
+    Pairing,
     Directory,
     Update,
     Cloudflared,
@@ -319,6 +320,9 @@ impl DesktopEvents {
                     }
                     if is_directory_file(file_name) {
                         topics.push(EventTopic::Directory);
+                    }
+                    if file_name == "cloud-device-proofs.json" {
+                        topics.push(EventTopic::Pairing);
                     }
                 }
                 if !topics.is_empty() {

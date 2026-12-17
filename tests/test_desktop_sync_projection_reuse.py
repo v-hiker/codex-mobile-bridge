@@ -146,13 +146,116 @@ class DesktopProjectionReuseTests(unittest.TestCase):
             key = main['turns'][0]['processes'][0]['key']
             manager.call.reset_mock()
             first = self.read(manager, 'process', provider='antigravity', key=key)
-            manager.call.assert_called_once()
+            manager.call.assert_not_called()
             full.write_text('{"amended":true}\n', encoding='utf8')
             self.entries[1]['text'] = 'amended full transcript'
             newer = self.read(manager, 'process', provider='antigravity', key=key,
                               ifVersion=first['version'])
             self.assertFalse(newer['notModified'])
             self.assertEqual(newer['rows'][0]['text'], 'amended full transcript')
+
+    def test_watch_revokes_idle_slice_without_waiting_for_a_disk_update(self):
+        self.revision = None
+        with tempfile.TemporaryDirectory(dir='.tmp') as area:
+            path = Path(area).resolve() / 'transcript.jsonl'
+            path.write_text('{}\n', encoding='utf8')
+            manager = self.manager('antigravity', SimpleNamespace(record_path=lambda sid: str(path)))
+            source = manager.call.side_effect
+            for session in ({'status': 'active'}, {'status': 'idle', 'requests': [{'id': 'ask'}]}, {}):
+                with self.subTest(session=session):
+                    manager.call.side_effect = source
+                    main = self.read(manager, 'recent', provider='antigravity')
+                    key = main['turns'][0]['processes'][0]['key']
+                    manager.call.side_effect = lambda *args: {**source(*args), 'session': session}
+                    self.read(manager, 'watch', provider='antigravity')
+                    for _ in range(2):
+                        manager.call.reset_mock()
+                        self.read(manager, 'process', provider='antigravity', key=key)
+                        self.assertTrue(manager.call.called)
+                        self.assertTrue(manager.call.call_args_list[0].args[-1]['background'])
+
+    def test_discard_an_idle_slice_evicted_during_file_verification(self):
+        self.revision = None
+        with tempfile.TemporaryDirectory(dir='.tmp') as area:
+            path = Path(area).resolve() / 'transcript.jsonl'
+            path.write_text('{}\n', encoding='utf8')
+            manager = self.manager('antigravity', SimpleNamespace(record_path=lambda sid: str(path)))
+            main = self.read(manager, 'recent', provider='antigravity')
+            key = main['turns'][0]['processes'][0]['key']
+            revision = next(iter(manager.history_views.values()))['revision']
+
+            def evict(*args):
+                with manager.read_lock:
+                    manager.history_views.clear()
+                return revision
+
+            with patch.object(DesktopSessions, '_history_transcript_revision', side_effect=evict):
+                result = DesktopSessions.history_sync(manager, 'antigravity', 'test', 'process', {'key': key})
+            self.assertEqual(result, {'pending': True, 'scanReset': True})
+            self.assertFalse(manager.history_views)
+
+    def test_antigravity_active_session_bypasses_idle_fast_path(self):
+        self.revision = None
+        with tempfile.TemporaryDirectory(dir='.tmp') as area:
+            compact = Path(area).resolve() / 'transcript.jsonl'
+            compact.write_text('{}\n', encoding='utf8')
+            full = compact.with_name('transcript_full.jsonl')
+            full.write_text('{}\n', encoding='utf8')
+            manager = self.manager('antigravity', SimpleNamespace(record_path=lambda sid: str(compact)))
+            source = manager.call.side_effect
+            manager.call.side_effect = lambda *args: {**source(*args), 'session': {'status': 'active'}}
+            main = self.read(manager, 'recent', provider='antigravity')
+            key = main['turns'][0]['processes'][0]['key']
+            manager.call.reset_mock()
+            self.read(manager, 'process', provider='antigravity', key=key)
+            manager.call.assert_called_once()
+
+    def test_antigravity_active_session_with_live_step_count_rechecks_even_with_same_step_count(self):
+        self.revision = None
+        with tempfile.TemporaryDirectory(dir='.tmp') as area:
+            compact = Path(area).resolve() / 'transcript.jsonl'
+            compact.write_text('{}\n', encoding='utf8')
+            full = compact.with_name('transcript_full.jsonl')
+            full.write_text('{}\n', encoding='utf8')
+            step_holder = {'count': 10}
+            adapter = SimpleNamespace(record_path=lambda sid: str(compact),
+                                      live_step_count=lambda sid: step_holder['count'])
+            manager = self.manager('antigravity', adapter)
+            source = manager.call.side_effect
+            manager.call.side_effect = lambda *args: {**source(*args), 'session': {'status': 'active'}}
+            main = self.read(manager, 'recent', provider='antigravity')
+            key = main['turns'][0]['processes'][0]['key']
+            manager.call.reset_mock()
+            first = self.read(manager, 'process', provider='antigravity', key=key)
+            manager.call.assert_called_once()
+            manager.call.reset_mock()
+            step_holder['count'] = 11
+            self.read(manager, 'process', provider='antigravity', key=key, ifVersion=first['version'])
+            manager.call.assert_called_once()
+
+    def test_antigravity_body_mode_hits_idle_fast_path_preserving_cwd(self):
+        self.revision = None
+        self.entries[-1]['text'] = 'x' * 50000
+        with tempfile.TemporaryDirectory(dir='.tmp') as area:
+            compact = Path(area).resolve() / 'transcript.jsonl'
+            compact.write_text('{}\n', encoding='utf8')
+            full = compact.with_name('transcript_full.jsonl')
+            full.write_text('{}\n', encoding='utf8')
+            manager = self.manager('antigravity', SimpleNamespace(record_path=lambda sid: str(compact)))
+            source = manager.call.side_effect
+            manager.call.side_effect = lambda *args: {**source(*args), 'session': {'status': 'idle', 'cwd': '/proj'}}
+            main = self.read(manager, 'recent', provider='antigravity')
+            answer_row = next(row for row in main['rows'] if row.get('role') == 'assistant')
+            manager.call.reset_mock()
+            body = self.read(manager, 'body', provider='antigravity',
+                             key=answer_row['key'], version=answer_row['version'], offset=0)
+            manager.call.assert_not_called()
+            self.assertEqual(body['text'], 'x' * len(body['text']))
+            self.assertEqual(body['next'], len(body['text']))
+            rest = self.read(manager, 'body', provider='antigravity',
+                             key=answer_row['key'], version=answer_row['version'], offset=body['next'])
+            manager.call.assert_not_called()
+            self.assertTrue(rest['text'])
 
 
 if __name__ == '__main__':

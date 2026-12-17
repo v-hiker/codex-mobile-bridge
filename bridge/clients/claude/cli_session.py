@@ -33,6 +33,9 @@ PERMISSION_OPTIONS = (
     ('bypassPermissions', '完全访问', '跳过权限确认'),
 )
 _MANAGED_API_ROUTING = {
+    'CLAUDE_CODE_OAUTH_TOKEN',
+    'CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR',
+    'CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR',
     'CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST',
     'CLAUDE_CODE_USE_ANTHROPIC_AWS',
     'CLAUDE_CODE_USE_BEDROCK',
@@ -76,6 +79,11 @@ def _supports_compact(catalog, *, desktop_projection=False):
                 row.get('argumentHint') == '<optional custom summarization instructions>'):
             return True
     return False
+
+
+def _compact_capabilities(owned):
+    supported = bool(owned and not owned.finished and not owned.error and _supports_compact(owned.catalog))
+    return {'compactSupported': supported, 'compact': supported and not owned.active and not owned.pending}
 
 
 def _compact_cli(owned, request_id):
@@ -993,7 +1001,7 @@ class ClaudeCli:
                             'resume': can_resume,
                             'send': live and public['connectionState'] == 'ready',
                             'models': live, 'permissions': live, 'stop': live,
-                            'compact': live and not owned.active and not owned.pending and _supports_compact(owned.catalog),
+                            **_compact_capabilities(owned if live else None),
                             'attachments': True, 'queue': False, 'steer': False, 'skills': live,
                             **row.get('capabilities', {}), 'rename': public['capabilities']['rename']}}
             if action == 'catalog':

@@ -302,11 +302,13 @@ impl AppState {
             return Ok(snap);
         }
         if self.setup_pending.load(Ordering::SeqCst)
-            && matches!(action, "save" | "network-settings" | "start" | "stop")
+            && (is_password_action(action)
+                || is_module_save(action)
+                || matches!(action, "save" | "network-settings" | "start" | "stop"))
         {
             return Err(WorkerError::plain("请等待服务器操作完成。"));
         }
-        if matches!(action, "start" | "network-settings") {
+        if is_password_action(action) || matches!(action, "start" | "network-settings") {
             let secrets = self.connection_secrets.lock().unwrap().clone();
             let mut map = effective_payload
                 .and_then(|v| v.as_object().cloned())
@@ -340,6 +342,7 @@ impl AppState {
     ) -> Result<Value, WorkerError> {
         let options = self.local_worker_options();
         let revision = self.profile_revision.load(Ordering::SeqCst);
+        let account_cmd = is_account_command(action, payload.as_ref());
         let device_list = action == "devices"
             && payload
                 .as_ref()
@@ -372,24 +375,31 @@ impl AppState {
             } else {
                 fast
             }
-        } else if matches!(
-            action,
-            "cloud"
-                | "accounts"
-                | "account"
-                | "cli-access"
-                | "desktop-sessions"
-                | "start"
-                | "stop"
-                | "network-settings"
-                | "save"
-        ) {
+        } else if is_password_action(action)
+            || matches!(
+                action,
+                "cloud"
+                    | "accounts"
+                    | "account"
+                    | "cli-access"
+                    | "desktop-sessions"
+                    | "start"
+                    | "stop"
+                    | "network-settings"
+                    | "save"
+            )
+        {
             self.management_worker.call(&options, action, payload).await?
         } else {
             run_worker(&options, action, payload).await?
         };
 
-        if self.profile_revision.load(Ordering::SeqCst) != revision && (action == "snapshot" || device_list)
+        if self.profile_revision.load(Ordering::SeqCst) != revision
+            && (action == "snapshot"
+                || device_list
+                || is_module_save(action)
+                || is_password_action(action)
+                || account_cmd)
         {
             return Err(WorkerError::plain("网关资料目录已变化，请重新打开管理页。"));
         }
@@ -698,7 +708,31 @@ impl AppState {
     }
 }
 
+fn is_module_save(action: &str) -> bool {
+    matches!(
+        action,
+        "auth-settings" | "startup-settings" | "notification-settings"
+    )
+}
+
+fn is_password_action(action: &str) -> bool {
+    matches!(action, "change-password" | "retry-password-start")
+}
+
+pub fn is_account_command(action: &str, payload: Option<&Value>) -> bool {
+    action == "accounts"
+        || action == "cli-access"
+        || (action == "desktop-sessions"
+            && payload
+                .and_then(|v| v.get("action"))
+                .and_then(|a| a.as_str())
+                == Some("accounts"))
+}
+
 fn is_write_action(action: &str, payload: Option<&Value>) -> bool {
+    if is_password_action(action) || is_module_save(action) {
+        return true;
+    }
     let sub = payload
         .and_then(|v| v.get("action"))
         .and_then(|a| a.as_str())
@@ -862,7 +896,11 @@ fn handle_desktop_event_topics(app: &AppHandle, topics: Vec<EventTopic>) {
         return;
     }
     if topics.contains(&EventTopic::Directory) {
-        emit_to_webview(app, json!({ "directory": true }));
+        if topics.contains(&EventTopic::Pairing) {
+            emit_to_webview(app, json!({ "directory": true, "pairing": true }));
+        } else {
+            emit_to_webview(app, json!({ "directory": true }));
+        }
     }
     if topics.contains(&EventTopic::Clients) {
         emit_to_webview(app, json!({ "clients": true }));

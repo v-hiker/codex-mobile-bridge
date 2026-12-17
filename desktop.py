@@ -10,7 +10,8 @@ DESKTOP_ACTIONS = [
     'network-settings', 'save', 'start', 'stop', 'logs', 'test-notification',
     'webhook-endpoint', 'deployment', 'export-deployment', 'check-entry', 'devices',
     'pairing', 'account', 'accounts', 'cli-access', 'cloud', 'harness',
-    'desktop-sessions', 'notification-watches', 'transfer-settings',
+    'desktop-sessions', 'notification-watches', 'auth-settings', 'startup-settings',
+    'notification-settings', 'transfer-settings',
     'network-adaptation', 'serve', 'update-preflight', 'update-stop-blockers',
     'update-prepare', 'update-backup', 'update-apply',
 ]
@@ -93,7 +94,7 @@ if sys.argv[1:2] == ['zcode-pipe-host']:
 if sys.argv[1:2] == ['local-service-host']:
     parser = argparse.ArgumentParser()
     parser.add_argument('--data-dir', required=True)
-    parser.add_argument('--name', choices=['zcode-official'], required=True)
+    parser.add_argument('--name', choices=['zcode-official', 'zcode-desktop'], required=True)
     parser.add_argument('--parent-pid', type=int, required=True)
     options = parser.parse_args(sys.argv[2:])
     from bridge.clients.local_rpc_host import serve
@@ -126,7 +127,8 @@ def main():
                 try:
                     value = json.loads(line)
                     action = value.get('action')
-                    if action not in ('accounts', 'account', 'cli-access', 'desktop-sessions', 'cloud', 'start', 'stop', 'network-settings', 'save'):
+                    if action not in ('accounts', 'account', 'cli-access', 'desktop-sessions', 'cloud', 'start', 'stop', 'network-settings', 'save',
+                                      'change-password', 'retry-password-start'):
                         raise ValueError('不支持的本机管理操作')
                     method = getattr(desktop, action.replace('-', '_'))
                     result = method() if action == 'stop' else method(value.get('payload') or {})
@@ -165,7 +167,7 @@ def main():
             result = apply(args.plan)
         elif args.action == 'test-notification':
             result = desktop.test_notification(json.loads(sys.stdin.read(100000) or '{}'))
-        elif args.action in ('start', 'network-settings', 'tailscale-setup', 'read-credentials', 'server-setup', 'connection-credentials', 'save', 'webhook-endpoint', 'deployment', 'export-deployment', 'check-entry', 'devices', 'pairing', 'account', 'accounts', 'cli-access', 'harness', 'desktop-sessions', 'notification-watches', 'transfer-settings', 'network-adaptation', 'cloud'):
+        elif args.action in ('start', 'network-settings', 'tailscale-setup', 'read-credentials', 'server-setup', 'connection-credentials', 'save', 'webhook-endpoint', 'deployment', 'export-deployment', 'check-entry', 'devices', 'pairing', 'account', 'accounts', 'cli-access', 'harness', 'desktop-sessions', 'notification-watches', 'auth-settings', 'startup-settings', 'notification-settings', 'transfer-settings', 'network-adaptation', 'cloud'):
             result = getattr(desktop, args.action.replace('-', '_'))(json.loads(sys.stdin.read(100000) or '{}'))
         else:
             method = getattr(desktop, args.action.replace('-', '_'))

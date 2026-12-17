@@ -121,6 +121,15 @@ function refreshChatStickyLocator(viewport){
   // Turn controls are assembled before insertion. Read geometry next frame.
   requestAnimationFrame(viewport.__chatLocatorUpdate);
 }
+// Legacy "auto" keeps the desktop process visible after completion.
+function chatProcessDefaults(p={},compact,status){
+  const running=status==='inProgress',mode=p.processDefault||'auto',stopped=chatTurnStopped(status);
+  return {
+    turn:stopped||mode==='open'||mode===(running?'running':'completed')||mode==='auto'&&(running||!compact),
+    group:stopped||(running?p.runningGroupsOpen!==false:p.expandProcessGroups===true),
+    details:running?p.runningDetails||'closed':p.completedDetailsOpen?'open':'closed'
+  };
+}
 function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=true,onDisclosure,live=false,responsive=false,compact=true}={}){
   container.classList.toggle('chat-compact-layout',responsive&&compact);
   const turns=new Map(),nodeByKey=new Map(nodes.map(node=>[node.dataset.key,node])),managed=new Set();
@@ -141,6 +150,7 @@ function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=t
   const existing=new Map([...container.querySelectorAll('[data-key]')].map(node=>[node.dataset.key,node]));
   if(responsive)for(const [key,node] of container.__chatControls||[])existing.set(key,node);
   const controls=new Map();
+  const preferences=window.BridgeChatCustomization?.preferences(container);
   const before=new Map(),after=new Map(),outcomes=new Set();
   for(const turn of turns.values()){
     const process=turn.rows.filter(({row,index})=>chatTurnProcessRow(row)&&
@@ -156,17 +166,22 @@ function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=t
     const runningLabel=typeof BridgeI18n==='undefined'?'正在思考与执行…':BridgeI18n.t('正在思考与执行…');
     let label=running?duration||runningLabel:duration;
     if(!label)continue;
-    const foldable=process.length>0&&(turn.status==='completed'&&!!turn.answerKey||stopped&&!turn.answerKey);
+    const foldable=process.length>0&&(responsive&&running||turn.status==='completed'&&!!turn.answerKey||stopped);
     const control=existing.get(key)||document.createElement('button');
     controls.set(key,control);
     const finished=control.__chatTurn?.status==='inProgress'&&turn.status==='completed';
-    control.type='button';control.className='chat-turn-completion';control.dataset.key=key;control.__chatTurn=turn;
+    // Keep the pinned surface across live patches. Geometry is measured next
+    // frame, so resetting className here exposes a transparent frame in WebKit.
+    control.type='button';control.classList.add('chat-turn-completion');control.dataset.key=key;control.__chatTurn=turn;
     control.classList.toggle('chat-turn-locator',locate);
+    if(!locate)control.classList.remove('is-stuck','is-locating');
     if(responsive){
       control.__chatLayoutOpen||={};
-      if(control.__chatAnswer!==turn.answerKey)control.__chatLayoutOpen={};
+      if(control.__chatAnswer&&turn.answerKey&&control.__chatAnswer!==turn.answerKey){
+        control.__chatLayoutOpen={};
+        control.__chatDetailChoices?.clear();control.__chatGroupChoices?.clear();
+      }
       control.__chatLayout=compact?'compact':'wide';
-      if(finished&&window.BridgeChatCustomization?.preferences(container)?.processDefault!=='open')control.__chatLayoutOpen.compact=false;
       control.__chatProcessOpen=control.__chatLayoutOpen[control.__chatLayout];
     }else if(control.__chatAnswer!==turn.answerKey||running)control.__chatProcessOpen=undefined;
     control.__chatAnswer=turn.answerKey;
@@ -191,25 +206,25 @@ function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=t
       const prior=existing.get(node.dataset.key)||node;
       return !prior.hidden&&!prior.closest?.('.chat-process-collapsed,.is-closed')&&prior.contains(selected.anchorNode);
     });
-    const region=finished&&!following&&viewport?.getBoundingClientRect();
+    const region=finished&&viewport?.getBoundingClientRect();
     const reading=region&&processNodes.some(node=>{
       const prior=existing.get(node.dataset.key);
       if(!prior||prior.hidden||prior.closest?.('.chat-process-collapsed,.is-closed'))return false;
+      const body=prior.__chatProcessGroup?.__body;
+      if(following&&!(body?.__chatScrolled&&body.scrollTop)&&!prior.querySelector?.('[data-copied=true]'))return false;
       const rect=prior.getBoundingClientRect();
       return rect.bottom>region.top&&rect.top<region.bottom;
     });
-    if(selecting||reading){
-      control.__chatProcessOpen=true;
-      if(responsive)control.__chatLayoutOpen[control.__chatLayout]=true;
-    }
     if(finished&&(reading||selecting))control.__chatRetained=true;
-    const preference=window.BridgeChatCustomization?.preferences(container)?.processDefault;
-    const defaultOpen=preference==='open'?true:preference==='closed'?false:stopped||responsive&&!compact;
+    if(running)control.__chatRetained=false;
+    const defaults=chatProcessDefaults(preferences,!responsive||compact,turn.status);
+    if(!control.__chatRetained||!control.__chatDefaults)control.__chatDefaults=defaults;
     const update=()=>{
-      const open=!foldable||(control.__chatProcessOpen??defaultOpen);control.__chatOpen=open;
+      const open=!foldable||control.__chatRetained||(control.__chatProcessOpen??control.__chatDefaults.turn);control.__chatOpen=open;
       if(responsive)setChatProcessVisibility(processNodes,open);
       else for(const node of processNodes)node.classList.toggle('chat-process-collapsed',!open);
-      outcome?.classList.toggle('chat-process-collapsed',!open);
+      // A failure reason remains accessible even with every process level closed.
+      outcome?.classList.remove('chat-process-collapsed');
       control.disabled=!foldable&&!locate;
       outcome?.classList.toggle('chat-process-collapsed',!open);
       control.classList?.toggle('is-running',running);
@@ -221,19 +236,33 @@ function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=t
       if(control.getAttribute('aria-label')!==label)control.setAttribute('aria-label',label);
       if(locate)refreshChatStickyLocator(viewport);
     };
+    const groups=()=>new Set(processNodes.map(node=>node.__chatProcessGroup).filter(group=>group?.__chatTurnControl===control));
+    const refresh=()=>{
+      const previous=control.__chatOpen;
+      update();
+      for(const group of groups())group.__applyDefaults();
+      if(previous!==control.__chatOpen)onDisclosure?.(turn.id,control.__chatOpen);
+    };
     const toggle=open=>{
       window.BridgeHaptics?.trigger?.('selection');
       if(responsive)control.__chatLayoutOpen[control.__chatLayout]=open;
-      control.__chatProcessOpen=open;control.__chatRetained=false;update();onDisclosure?.(turn.id,open);
+      control.__chatProcessOpen=open;control.__chatRetained=false;control.__chatDefaults=defaults;
+      refresh();
     };
-    control.__chatSetOpen=toggle;
-    control.__chatSetGroupsOpen=open=>{
-      control.__chatGroupOpen=open;
-      for(const group of new Set(processNodes.map(node=>node.__chatProcessGroup)))if(group?.__chatTurnControl===control)group.__setOpen(open);
+    control.__chatRefreshFolding=(p,sample)=>{
+      const next=chatProcessDefaults(p,compact,turn.status);
+      if(sample){
+        if(next.turn!==defaults.turn){delete control.__chatLayoutOpen[control.__chatLayout];control.__chatProcessOpen=undefined;}
+        if(next.group!==defaults.group)control.__chatGroupChoices?.clear();
+        if(next.details!==defaults.details)control.__chatDetailChoices?.clear();
+      }
+      Object.assign(defaults,next);
+      if(!control.__chatRetained)control.__chatDefaults=defaults;
+      refresh();
     };
-    control.__chatCollapse=()=>toggle(false);
+    control.__chatCollapse=()=>{control.__chatRetained=false;control.__chatDefaults=defaults;refresh();};
     control.onclick=()=>{
-      if(locate){
+      if(locate&&(!foldable||control.classList.contains('is-stuck'))){
         const target=processNodes.find(node=>!node.hidden);
         if(viewport&&control.isConnected&&typeof getComputedStyle==='function'){
           // Measure the original flow position, not its currently pinned box.
@@ -248,19 +277,24 @@ function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=t
         control.__locateFeedback=setTimeout(()=>control.classList.remove('is-locating'),2500);
         return;
       }
-      const open=!(control.__chatProcessOpen??defaultOpen);
-      if(open&&compact&&turn.status==='completed')control.__chatSetGroupsOpen(window.BridgeChatCustomization?.preferences(container)?.expandProcessGroups===true);
-      toggle(open);
+      toggle(!control.__chatOpen);
     };
     const previousOpen=control.__chatOpen;update();
     chatTurnClocks(control,running&&live?()=>{turn.observedAt=Date.now();label=chatTurnCompletionLabel(turn,{live:true,now:turn.observedAt})||runningLabel;update();}:null);
-    if(responsive&&previousOpen!==control.__chatOpen)onDisclosure?.(turn.id,control.__chatOpen);
+    // A new process page may arrive before there are visible steps. Replay
+    // the current choice for that page without reopening an older one.
+    const pages=process.filter(({row})=>row.kind==='syncProcessPage'&&row.pageDirection==='earlier').map(({row})=>row.processKey);
+    if(responsive&&(previousOpen!==control.__chatOpen||pages.some(key=>!control.__chatPages?.has(key))))onDisclosure?.(turn.id,control.__chatOpen,false);
     else if(!responsive&&finished&&foldable&&!control.__chatProcessOpen)onDisclosure?.(turn.id,false);
+    control.__chatPages=new Set(pages);
     if(responsive&&!compact&&turn.answerKey&&!running)before.set(turn.answerKey,control);
     else if(process.length)before.set(process[0].key,control);else after.set(turn.last,control);
   }
   for(const node of nodes){
-    if(!managed.has(node))node.classList?.remove('chat-process-collapsed');
+    if(!managed.has(node)){
+      node.classList?.remove('chat-process-collapsed');
+      delete node.__chatTurnControl;
+    }
     if(!outcomes.has(node))node.classList?.remove('chat-turn-outcome');
   }
   const result=[];
@@ -279,26 +313,26 @@ function chatShouldSlideHistory(count,following){
   return following&&count>240&&document.getSelection?.()?.isCollapsed!==false;
 }
 function captureChatScrollAnchor(viewport,container,accept=()=>true){
-  const top=viewport.getBoundingClientRect().top;
-  const rows=container.__chatGroups?container.querySelectorAll('.timeline-row[data-key]'):container.children;
-  const eligible=node=>!node.hidden&&node.dataset.key!==undefined&&
-    !node.closest?.('.chat-process-group.chat-process-collapsed,.chat-process-group.is-closed')&&
-    !node.classList?.contains('chat-turn-completion')&&!node.classList?.contains('chat-turn-outcome')&&
-    !node.classList?.contains('chat-process-collapsed')&&accept(node);
-  // Message rows follow document order. Folded rows and sticky controls have
-  // no usable position, so skip them before measuring a midpoint.
-  let first=0,last=rows.length-1,visible=null,above=null;
-  while(first<=last){
-    const middle=Math.floor((first+last)/2);
-    let index=middle;
-    while(index>=first&&!eligible(rows[index]))index--;
-    if(index<first){first=middle+1;continue;}
-    const node=rows[index],rect=node.getBoundingClientRect();
-    const anchor={key:node.dataset.key,offset:rect.top-top};
-    if(rect.bottom>top){visible=anchor;last=index-1;}
-    else{above=anchor;first=middle+1;}
+  const {top,bottom}=viewport.getBoundingClientRect();
+  // A clipped step behind the sticky clock may be in the preceding page.
+  // Keep the first readable row steady while that page fills above it.
+  const clock=container.querySelector?.('.chat-turn-locator.is-stuck')?.getBoundingClientRect();
+  const edge=clock&&clock.bottom>top&&clock.bottom<bottom?clock.bottom:top;
+  let anchor=null,lastBody,clip;
+  for(const node of container.__chatGroups?container.querySelectorAll('.timeline-row[data-key]'):container.children){
+    if(node.closest?.('.chat-process-group.chat-process-collapsed,.chat-process-group.is-closed'))continue;
+    if(node.hidden||node.dataset.key===undefined||node.classList?.contains('chat-turn-completion')||node.classList?.contains('chat-turn-outcome')||node.classList?.contains('chat-process-collapsed')||!accept(node))continue;
+    // A long process may extend thousands of pixels beyond its own scroll
+    // window. Only use the visible part to anchor the outer conversation.
+    const body=node.__chatProcessGroup?.__body;
+    if(body!==lastBody){lastBody=body;clip=body?.getBoundingClientRect();}
+    if(clip&&clip.bottom<=edge)continue;
+    const rect=node.getBoundingClientRect();
+    if(clip&&(rect.bottom<=clip.top||rect.top>=clip.bottom))continue;
+    anchor={key:node.dataset.key,offset:rect.top-top};
+    if(rect.bottom>edge)break;
   }
-  return visible||above;
+  return anchor;
 }
 function restoreChatScrollAnchor(viewport,node,anchor){
   if(!node||node.hidden||!anchor)return false;
@@ -323,7 +357,7 @@ function restoreChatActivityState(node,state){
   const details=node.tagName==='DETAILS'?node:node.querySelector('details.activity');
   if(!details)return;
   details.open=state.open;
-  if(state.open)details.__loadActivityBody?.();
+  if(state.open||state.cards?.length)details.__loadActivityBody?.();
   const body=details.querySelector('.activity-body');
   if(body){body.scrollTop=state.top;body.scrollLeft=state.left;}
   for(const saved of state.cards||[]){const card=details.querySelector('[data-part="'+saved.part+'"]');if(!card)continue;if(card.tagName==='DETAILS')card.open=saved.open;card.dataset.wrap=saved.wrap;const wrap=card.querySelector('.chat-process-action');if(wrap){const on=saved.wrap!=='false';wrap.setAttribute('aria-pressed',String(on));wrap.setAttribute('aria-label',BridgeI18n.t(on?'取消自动换行':'自动换行'));wrap.title=wrap.getAttribute('aria-label');}const pre=card.querySelector('pre');pre.scrollTop=saved.top;pre.scrollLeft=saved.left;}
@@ -385,6 +419,10 @@ function chatActivityFirstLine(text){
     return line;
   }
   return '';
+}
+function chatHasReasoning(row){
+  // A deferred body can still be read even when the preview is empty.
+  return !!(row.truncated||row.text?.trim()||row.attachments?.length);
 }
 function chatActivityLabel(row){
   const t=source=>typeof BridgeI18n==='undefined'?source:BridgeI18n.t(source);
@@ -457,7 +495,7 @@ function syncChatMessageNodes(container,nodes){
   for(const node of nodes){
     if(node===position)position=position.nextSibling;
     else{
-      if(!reading.has(node))reading.set(node,captureChatActivityState(node));
+      if(node.isConnected&&!reading.has(node))reading.set(node,captureChatActivityState(node));
       container.insertBefore(node,position);
     }
   }
@@ -466,15 +504,19 @@ function syncChatMessageNodes(container,nodes){
   for(const [node,state] of reading)restoreChatActivityState(node,state);
   for(const [node,state] of container.__chatPendingReading||[])restoreChatActivityState(node,state);
   delete container.__chatPendingReading;
+  // Reconcile policy after DOM replacement restores the previous scroll and open state.
+  for(const group of container.__chatGroups?.values()||[])group.__applyDefaults();
 }
 // All chat surfaces render native task evidence through this shared indicator.
-function renderChatProgress(node,{agentName='',active=false,waiting=false,blocked=false,connected=true,fresh=true,connecting=false}={}){
+function renderChatProgress(node,{agentName='',active=false,waiting=false,blocked=false,connected=true,fresh=true,connecting=false,liveProgress=null}={}){
   const state=!connected||!fresh?(connecting?'connecting':'unknown'):waiting?'waiting':active?'working':blocked?'blocked':'idle';
   const text={unknown:'运行状态暂不可用',connecting:'正在同步最新进度…',waiting:'等待你的确认',blocked:'任务受阻，请查看提示',working:'正在工作…',idle:''}[state];
   node.hidden=state==='idle';node.dataset.state=state;node.setAttribute('role','status');node.setAttribute('aria-live','polite');
-  const key=JSON.stringify([state,agentName,BridgeI18n.language()]);if(node.dataset.progress===key)return state;node.dataset.progress=key;
+  const steps=Array.isArray(liveProgress?.steps)?liveProgress.steps:[];
+  const focus=state==='working'?(liveProgress?.focus||steps.find(step=>step?.status==='in_progress')?.title||''):'';
+  const key=JSON.stringify([state,agentName,focus,BridgeI18n.language()]);if(node.dataset.progress===key)return state;node.dataset.progress=key;
   node.replaceChildren();if(state==='working'||state==='connecting'){const dot=document.createElement('i');dot.setAttribute('aria-hidden','true');node.append(dot);}
-  const label=document.createElement('span');label.textContent=[agentName,BridgeI18n.t(text)].filter(Boolean).join(' ');node.append(label);
+  const label=document.createElement('span');label.textContent=[agentName,focus||BridgeI18n.t(text)].filter(Boolean).join(' ');node.append(label);
   return state;
 }
 class SessionActivity {
@@ -484,18 +526,46 @@ class SessionActivity {
   update(rows,visible=null){
     for(const row of rows){
       const key=this.id(row),previous=this.rows[key],terminal=['completed','failed','interrupted'].includes(row.turnStatus);
-      if(!row.connected){if(previous)previous.offline=true;continue;}
+      if(!row.connected){
+        if(previous){previous.offline=true;if(visible===key)this.acknowledge(previous);}
+        continue;
+      }
       const token=terminal&&row.turnId?row.turnId+':'+row.turnStatus:previous?.token||null;
       const pending=token&&previous&&(previous.turnKnown||previous.token||previous.status==='active')&&(token!==previous.token||previous.pending)?token:null;
-      this.rows[key]={status:row.status,turnId:row.turnId||previous?.turnId,turnStatus:row.turnStatus||previous?.turnStatus,turnKnown:!!row.turnStatus||previous?.turnKnown||false,token,pending:visible===key?null:pending,offline:false};
+      const turnId=row.turnId||previous?.turnId,turnStatus=row.turnStatus||previous?.turnStatus;
+      // An unchanged online snapshot between failed polls is not a new turn.
+      const offlineRead=!!previous?.offlineRead&&turnId===previous.turnId&&turnStatus===previous.turnStatus&&row.status===previous.status;
+      this.rows[key]={status:row.status,turnId,turnStatus,turnKnown:!!row.turnStatus||previous?.turnKnown||false,token,pending:visible===key?null:pending,offline:false,offlineRead};
     }
     this.save();
   }
-  read(key){if(this.rows[key]){this.rows[key].pending=null;this.save();}}
-  indicator(key){
-    const row=this.rows[key];if(!row)return null;
-    if(row.offline)return {kind:'unknown',label:'运行状态暂不可用'};
-    if(row.status==='active')return {kind:row.offline?'unknown':'running',label:row.offline?'运行状态暂不可用':'运行中'};
+  acknowledge(row){
+    if(!row?.pending&&(!row?.offline||row.offlineRead))return false;
+    row.pending=null;
+    if(row.offline)row.offlineRead=true;
+    return true;
+  }
+  read(key){if(this.acknowledge(this.rows[key]))this.save();}
+  readAll(client){
+    let count=0;
+    for(const [key,row] of Object.entries(this.rows)){
+      const host=key.split('|',1)[0];
+      if((client==='codex'?!host.startsWith('codex:'):host===client)&&this.acknowledge(row))count++;
+    }
+    if(count){
+      this.save();
+      if(typeof document!=='undefined'&&typeof Event==='function'&&typeof document.dispatchEvent==='function'){
+        document.dispatchEvent(new Event('bridge-activity-updated'));
+      }
+    }
+    return count;
+  }
+  indicator(key,awaiting=false){
+    const row=this.rows[key];
+    if(row?.offline)return row.offlineRead?null:{kind:'unknown',label:'运行状态暂不可用'};
+    if(awaiting)return {kind:'awaiting',label:'等待回应'};
+    if(!row)return null;
+    if(row.status==='active')return {kind:'running',label:'运行中'};
     if(row.pending)return {kind:row.turnStatus==='completed'?'completed':'ended',label:row.turnStatus==='completed'?'已完成，未查看':row.turnStatus==='failed'?'运行失败，未查看':'已停止，未查看'};
     return null;
   }

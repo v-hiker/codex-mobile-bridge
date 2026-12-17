@@ -15,6 +15,7 @@ if(typeof module!=='undefined'&&typeof require==='function'){
 if(globalThis.__BRIDGE_I18N_EN__)registerEnglish(globalThis.__BRIDGE_I18N_EN__);
 let lang='zh';
 try{lang=localStorage.getItem('bridge-language')==='en'?'en':'zh';}catch{}
+if(typeof window!=='undefined'&&['en','zh'].includes(window.BridgeNativeLanguage?.value))lang=window.BridgeNativeLanguage.value;
 function hasEnglish(){return Object.keys(en).length>0;}
 let englishLoading=null;
 function ensureEnglish(){
@@ -55,6 +56,12 @@ function translateEnglish(source){
   return source;
 }
 function t(source){return lang==='en'?translateEnglish(source):(zh[source]??source);}
+function loginDuration(hours){
+  if(hours===0)return t('不自动过期');
+  if(hours===1)return t('1 小时');
+  if(hours===24)return t('1 天');
+  return hours%24===0?t('{n} 天').replace('{n}',hours/24):t('{n} 小时').replace('{n}',hours);
+}
 function apply(root=document){
   document.documentElement.lang=lang==='en'?'en':'zh-CN';
   root.querySelectorAll('[data-i18n]').forEach(node=>{const value=t(node.dataset.i18n);if(node.children?.length){const text=[...node.childNodes].find(n=>n.nodeType===3);if(text)text.textContent=value;}else node.textContent=value;});
@@ -76,7 +83,7 @@ function setLanguage(value){
   if(typeof document!=='undefined'&&typeof CustomEvent!=='undefined')document.dispatchEvent(new CustomEvent('bridge-language',{detail:lang}));
 }
 function source(text){return Object.hasOwn(en,text)?text:zh[text];}
-return {t,translateEnglish,apply,setLanguage,registerEnglish,ensureEnglish,hasEnglish,source,language:()=>lang,locale:()=>lang==='en'?'en-US':'zh-CN',dictionary:en};
+return {t,translateEnglish,apply,setLanguage,registerEnglish,ensureEnglish,hasEnglish,source,loginDuration,language:()=>lang,locale:()=>lang==='en'?'en-US':'zh-CN',dictionary:en};
 })();
 if(typeof globalThis!=='undefined')globalThis.BridgeI18n=BridgeI18n;
 if(typeof module!=='undefined')module.exports=BridgeI18n;

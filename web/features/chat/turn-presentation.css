@@ -36,8 +36,9 @@
 .activity>summary .chat-activity-text{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .activity>summary .chat-activity-hint{color:var(--muted);opacity:.74;font-weight:400}
 .chat-process-group.is-wide .chat-process-group-toggle{display:none}
-.chat-process-group.is-wide .chat-process-group-body{block-size:auto;max-height:none;overflow:visible;border-left:1.5px solid color-mix(in srgb,var(--line) 95%,transparent);padding-right:0}
-.chat-process-group.is-wide:is(.is-prose,.is-single) .chat-process-group-body{border-left:0;margin-left:0;padding-left:0}
+.chat-process-group.is-wide .chat-process-group-region{display:block;overflow:visible}
+.chat-process-group.is-wide .chat-process-group-body{block-size:auto;max-height:none;overflow:visible;border:0;padding:0}
+.chat-process-group.is-wide .activity>summary{display:flex;align-items:center;gap:8px;min-height:28px;padding-block:0;font-size:var(--message-size);list-style:none}
 .chat-filename{display:inline-flex;min-width:0;max-width:100%;align-items:baseline}
 .chat-filename-base{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .chat-filename-extension{flex:none;white-space:nowrap}

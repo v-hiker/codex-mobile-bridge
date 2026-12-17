@@ -10,7 +10,7 @@ sync.mkdirSync(path.join(__dirname,'../.tmp'),{recursive:true});
 test('channel opt-in confirms the regular install action while history switches retain their own action',async()=>{
   const {confirmation}=require('../scripts/smoke-published-upgrade.cjs');
   for(const button of ['install-update','update-versions-install']){
-    const from='2.2.2',to=require('../package.json').version,clicked=[];
+    const from='2.2.3',to=require('../package.json').version,clicked=[];
     const element={hidden:false,disabled:false,scrollIntoView(){},getBoundingClientRect:()=>({x:0,y:0,width:100,height:30}),contains:node=>node===element};
     const context=vm.createContext({innerWidth:300,innerHeight:200,acceptance:{response:null,dialogs:[]},
       document:{getElementById:id=>{clicked.push(id);return id===button?element:null;},elementFromPoint:()=>element}});
@@ -78,7 +78,7 @@ for(const version of ['2.2.2-preview.4','2.2.3-preview.4'])test(version+' baseli
 });
 test('same-version UI refresh replaces cached catalogue metadata before selection',async()=>{
   const {selectSameVersionHotfix}=require('../scripts/smoke-published-upgrade.cjs');
-  const renderer=sync.readFileSync(path.join(__dirname,'../desktop/shell/renderer.js'),'utf8');
+  const renderer=sync.readFileSync(path.join(__dirname,'../desktop/features/maintenance/updates.js'),'utf8');
   const load=renderer.slice(renderer.indexOf('async function loadUpdateVersions('),renderer.indexOf('async function selectUpdateVersion('));
   const version=require('../package.json').version,name=`Codex-Mobile-Bridge-${version}-Windows-x64.zip`,sha256='a'.repeat(64);
   const list=id=>({current:version,releases:[{version,assets:[{id,name,format:'zip'}]}]});
@@ -134,7 +134,7 @@ test('candidate transport authenticates the release channel and preserves same-v
   assert.equal(state.state,'available',state.message);assert.equal(state.version,version);assert.equal(state.requiresConfirmation,false);
   assert.equal((await updater.install({candidateId:state.candidateId})).state,'restarting');
   assert.equal(preflight,1);assert.equal(applied,1);assert.equal(updater.key,keys.publicKey);
-  const stable=new module.exports.Updater({...options,current:'2.2.2',directory:path.join(directory,'stable-downloads')});
+  const stable=new module.exports.Updater({...options,current:'2.2.3',directory:path.join(directory,'stable-downloads')});
   const stableCheck=await stable.check({manual:true});
   if(version.includes('-')){
     assert.equal(stableCheck.state,'current','stable users are not silently moved to Preview');
@@ -189,7 +189,7 @@ test('Linux handoff checks the settled install result and exposes backup errors 
   const renderer={update:{state:'downloaded'},feedback:['backup retained',true,'']};
   let complete=false;
   const ui={evaluate:async expression=>{
-    if(expression==='!updateBusy'){complete=true;return true;}
+    if(expression==='!updates.busy'){complete=true;return true;}
     assert.equal(complete,true);return renderer;
   }};
   const evidence={update:{state:'error',message:'backup retained'},opened:[],packagesOpened:[]};
@@ -212,8 +212,8 @@ test('Linux package discovery remains in the installed channel and cannot imply 
 });
 test('channel acceptance waits for the real renderer to settle before and after changing channels',async()=>{
   const {changeUpdateChannel}=require('../scripts/smoke-published-upgrade.cjs');
-  const source=sync.readFileSync(path.join(__dirname,'../desktop/shell/renderer.js'),'utf8');
-  const handler=source.slice(source.indexOf('async function checkUpdateChannel(){'),source.indexOf("$('check-update').onclick"));
+  const source=sync.readFileSync(path.join(__dirname,'../desktop/features/maintenance/updates.js'),'utf8');
+  const handler=source.slice(source.indexOf('async function checkUpdateChannel(channel) {'),source.indexOf("$('refresh-update').onclick"));
   const calls=[],channel={value:'preview'},context=vm.createContext({
     updateBusy:false,updateCacheState:{deleting:false},updateChannel:'preview',snapshot:{update:{state:'current',channel:'preview'}},
     $:()=>channel,document:{getElementById:()=>channel},Event:class{},renderUpdate(){},feedback(){},
@@ -221,8 +221,8 @@ test('channel acceptance waits for the real renderer to settle before and after 
     refresh:()=>new Promise(resolve=>setTimeout(resolve,25))
   });
   vm.runInContext(handler,context);
-  channel.dispatchEvent=()=>{assert.equal(context.updateBusy,false,'channel changes must wait for the prior refresh');void context.checkUpdateChannel();};
-  const previous=context.checkUpdateChannel();await new Promise(resolve=>setImmediate(resolve));
+  channel.dispatchEvent=()=>{assert.equal(context.updateBusy,false,'channel changes must wait for the prior refresh');void context.checkUpdateChannel(channel.value);};
+  const previous=context.checkUpdateChannel(channel.value);await new Promise(resolve=>setImmediate(resolve));
   assert.equal(context.snapshot.update.state,'current');assert.equal(context.updateBusy,true);
   const ui={evaluate:expression=>vm.runInContext(expression,context)};
   const stable=await changeUpdateChannel(ui,'stable');await previous;
@@ -259,7 +259,7 @@ test('baseline expectations respect old Linux support and published preview mani
   }
   for(const version of ['2.2.1','2.2.2-preview.1'])assert.deepEqual(baselinePolicy(version,'linux'),{state:'unsupported',includeCandidate:false,previewDiscoveryTested:false});
   for(const version of ['2.2.2-preview.2','2.2.2-preview.3','2.2.2-preview.4'])for(const platform of ['darwin','win32','linux'])assert.deepEqual(baselinePolicy(version,platform),{state:'current',includeCandidate:false,previewDiscoveryTested:false,channelDiscoveryTested:true});
-  for(const platform of ['darwin','win32','linux'])assert.deepEqual(baselinePolicy('2.2.2',platform),{state:'current',includeCandidate:false,previewDiscoveryTested:false});
+  for(const platform of ['darwin','win32','linux'])assert.deepEqual(baselinePolicy('2.2.3',platform),{state:'current',includeCandidate:false,previewDiscoveryTested:false});
   for(const platform of ['darwin','win32','linux'])assert.deepEqual(baselinePolicy('2.2.3-preview.3',platform),{state:'current',includeCandidate:false,previewDiscoveryTested:false,channelDiscoveryTested:true,stableChannelRejected:true});
   for(const platform of ['darwin','win32','linux'])assert.deepEqual(baselinePolicy('2.2.3-preview.4',platform),{state:'current',includeCandidate:false,previewDiscoveryTested:false,channelDiscoveryTested:true,stableChannelRejected:true});
   assert.throws(()=>baselinePolicy('2.2.2-preview.5','darwin'),/Unknown official baseline/);

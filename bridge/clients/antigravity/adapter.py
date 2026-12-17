@@ -1,5 +1,6 @@
 """Antigravity history, original-server writes and explicitly enabled hooks."""
 import base64
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import hashlib
 import json
@@ -8,6 +9,7 @@ from pathlib import Path
 import re
 import sqlite3
 import threading
+import time
 
 from bridge.clients.errors import BridgeUnavailable, ResumePreflightBlocked
 from bridge.clients.file_mentions import file_mentions
@@ -18,6 +20,7 @@ from bridge.platforms.antigravity import profile_lease
 from .cli_session import AntigravityCli
 from .hook_ipc import HookIPCServer
 from .model import COMPOSER_PRESENTATION, PERMISSION_OPTIONS, SURFACE_LABELS, gateway_id
+from .quota import account_usage
 from .setup import disable_plugin, ensure_plugin, inspect_plugin, plugin_directory
 from .store import AntigravityStore, read_annotation_pbtxt, sqlite_read_error_code
 
@@ -230,7 +233,7 @@ class Antigravity:
         if stack is None:
             stack = []
             local.stack = stack
-        scope = {'live': {}}
+        scope = {'live': {}, 'surface_scopes': {}}
         stack.append(scope)
         try:
             yield scope
@@ -256,25 +259,35 @@ class Antigravity:
                     'pluginEnabled': bool(self.hooks)}
 
     def account_scope(self, surface=None):
+        read_status = (
+            self.cli._internal_user_status
+            if type(self.cli) is AntigravityCli and 'user_status' not in self.cli.__dict__
+            else self.cli.user_status
+        )
         if surface is not None:
             if surface not in SURFACE_LABELS:
                 raise ValueError('Antigravity 来源无效')
-            status = self.cli.user_status(surface, refresh=True)
+            status = read_status(surface, refresh=True)
             identity = status.get('email') or status.get('userId')
             if not isinstance(identity, str) or not identity:
                 raise BridgeUnavailable('请先在对应 Antigravity 原客户端登录')
             return hashlib.sha256(identity.encode()).hexdigest()
         accounts = []
+        surface_scopes = {}
         for surface in SURFACE_LABELS:
             if not self._available(surface):
                 continue
             try:
-                status = self.cli.user_status(surface, refresh=True)
+                status = read_status(surface, refresh=True)
             except (OSError, ValueError, BridgeUnavailable):
                 continue
             identity = status.get('email') or status.get('userId')
             if identity:
                 accounts.append((surface, identity))
+                surface_scopes[surface] = hashlib.sha256(identity.encode()).hexdigest()
+        scope = self._current_scope()
+        if scope is not None:
+            scope['surface_scopes'] = surface_scopes
         return hashlib.sha256(json.dumps(accounts, sort_keys=True).encode()).hexdigest() if accounts else ''
 
     def accounts(self):
@@ -299,14 +312,68 @@ class Antigravity:
             accounts.append({'id': identifier, 'surface': surface,
                              'name': label+' · '+(user.get('name') or identity),
                              'email': user.get('email') or '', 'kind': 'official',
-                             'saved': False, 'canReadQuota': False})
+                             'saved': False, 'canReadQuota': True})
         return {'accounts': accounts, 'activeIds': [row['id'] for row in accounts],
                 'activeId': accounts[0]['id'] if accounts else None,
                 'current': {'name': ' / '.join(row['name'] for row in accounts)},
                 'readOnly': True, 'canImport': False, 'canSwitch': False,
-                'capabilities': {'addApi': False, 'quota': False},
+                'capabilities': {'addApi': False, 'quota': True},
                 'message': '；'.join(notices),
                 'enrollmentHint': 'APP、CLI、IDE 的登录状态分别读取。请在对应原客户端登录或切换账号，再刷新此页。'}
+
+    def account_quota(self, surface='app', *, refresh=False):
+        """Read current quota snapshot alongside verified native account identity."""
+        if surface not in SURFACE_LABELS:
+            raise ValueError('Antigravity 来源无效')
+        with self._request_scope():
+            if not self._available(surface):
+                return {'surface': surface, 'email': '', 'userId': '', 'snapshot': {'groups': [], 'status': 'unavailable'}}
+            snap = self.cli.quota_snapshot(surface, refresh=refresh)
+            user = {}
+            try:
+                user = self.cli.user_status(surface, refresh=False)
+            except (OSError, ValueError, BridgeUnavailable):
+                user = {}
+        return {
+            'surface': surface,
+            'email': (user.get('email') or '').strip() if isinstance(user, dict) else '',
+            'userId': str(user.get('userId') or '').strip() if isinstance(user, dict) else '',
+            'snapshot': snap,
+        }
+
+    def quota_snapshots(self):
+        """Collect per-account quota snapshots only from live surfaces."""
+        seen = set()
+        results = []
+        with self._request_scope():
+            for surface, label in SURFACE_LABELS.items():
+                if not self._available(surface):
+                    continue
+                try:
+                    user = self.cli.user_status(surface, refresh=False)
+                    identity = user.get('email') or user.get('userId')
+                    if not isinstance(identity, str) or not identity:
+                        continue
+                    acct_hash = hashlib.sha256(identity.encode()).hexdigest()
+                    if acct_hash in seen:
+                        continue
+                    snap = self.cli.quota_snapshot(surface, refresh=False)
+                    current = self.cli.user_status(surface, refresh=False)
+                    if (current.get('email') or current.get('userId')) != identity:
+                        continue
+                except (OSError, ValueError, BridgeUnavailable):
+                    continue
+                usage = account_usage(snap)
+                if usage.get('status') != 'ready' or not usage.get('limits'):
+                    continue
+                seen.add(acct_hash)
+                results.append({
+                    'id': f'antigravity:{acct_hash}',
+                    'accountKey': acct_hash,
+                    'label': f'Antigravity ({label})',
+                    'usage': usage,
+                })
+        return results
 
     def project_environments(self):
         return [{'surface': row['key'], 'host': 'local', 'hostLabel': '此电脑', 'name': row['name'],
@@ -355,9 +422,15 @@ class Antigravity:
                 archived = ann['archived']
             if isinstance(ann.get('planExecute'), bool):
                 plan_execute = ann['planExecute']
+        active_task_count = 0
+        if live:
+            active_reader = getattr(self.cli, 'active_task_count', None)
+            if callable(active_reader):
+                active_task_count = active_reader(cid, surface=surface)
         return {**row, 'title': title, 'archived': archived, 'planExecute': plan_execute,
                 'status': 'active' if active else 'idle', 'requests': requests,
                 'queuedCount': queued_count,
+                'activeTaskCount': active_task_count,
                 'model': proj_model, 'effort': proj_effort,
                 **({'modelDisplayName': display_name} if display_name else {}),
                 'collaborationMode': collaboration_mode,
@@ -368,8 +441,10 @@ class Antigravity:
                 'capabilities': {'send': live, 'stop': live, 'models': live, 'effort': live, 'manualModels': live, 'manualEffort': False,
                                  'permissions': bool(self.hooks), 'attachments': live, 'uploadFiles': live,
                                  'queue': hooked, 'steer': hooked, 'skills': live, 'multiSkills': live,
-                                 'slashCommands': live, 'compact': live, 'rename': live, 'fork': live, 'revert': live, 'tasks': True,
-                                 'plan': live, 'goal': live, 'archive': live, 'unarchive': live}}
+                                 'slashCommands': live, 'compactSupported': live, 'compact': live and not active and not queued_count,
+                                 'rename': live, 'fork': live, 'revert': live, 'tasks': True,
+                                 'plan': live, 'goal': live, 'goalPause': False, 'goalResume': False, 'goalEdit': False, 'goalCancel': False,
+                                 'archive': live, 'unarchive': live}}
 
     def management(self):
         """Inspect each native source and existing per-session settings without starting it."""
@@ -496,7 +571,8 @@ class Antigravity:
 
     def _update_session_settings(self, key, *, model=_UNSET, effort=_UNSET, work_mode=_UNSET):
         with self._lock:
-            entry = dict(self._settings.get(key) or {})
+            next_settings = dict(self._settings)
+            entry = dict(next_settings.get(key) or {})
             if model is not _UNSET:
                 entry['model'] = model
             if effort is not _UNSET:
@@ -510,11 +586,12 @@ class Antigravity:
                 else:
                     entry.pop('workMode', None)
             if entry:
-                self._settings[key] = entry
+                next_settings[key] = entry
             else:
-                self._settings.pop(key, None)
+                next_settings.pop(key, None)
             self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-            replace_session_file(self.settings_file, json.dumps(self._settings).encode('utf-8'))
+            replace_session_file(self.settings_file, json.dumps(next_settings).encode('utf-8'))
+            self._settings = next_settings
 
     def _commands_by_name(self, *, surface, cid=None, model=None, effort=None, cwd=None):
         rows = self.cli.slash_commands(
@@ -891,10 +968,11 @@ class Antigravity:
         )
         if action == 'detail':
             background = body.get('background') is True
-            # UI detail retains its write-preflight identity; notification scans
-            # and paginated older slices only read transcript history and never authorize a write.
-            draft_account_identity = '' if (background or history_page) else self.account_scope()
-            if not background and not history_page and not session['readOnly'] and session.get('model') and (
+            history_before = history_page
+            # UI detail retains its write-preflight identity; notification and
+            # history pagination scans never authorize a write.
+            draft_account_identity = '' if (background or history_before) else self.account_scope()
+            if not background and not history_before and not session['readOnly'] and session.get('model') and (
                     not session.get('modelDisplayName') or session['modelDisplayName'] == session['model']):
                 try:
                     proj_model, proj_effort, display_name = self.cli.resolve_model_display(
@@ -907,7 +985,8 @@ class Antigravity:
                 except (OSError, ValueError, BridgeUnavailable):
                     pass
             page = self.store.read_transcript_page(row['surfaceRoot'], cid, limit=body.get('historyLimit') or 40,
-                                                   before=body.get('historyBefore'), session_active=session['status'] == 'active')
+                                                   before=body.get('historyBefore'), session_active=session['status'] == 'active',
+                                                   reuse_compact=True)
             if not session['readOnly'] and not body.get('historyBefore'):
                 raw_ls_steps = self.cli.step_count_for(cid, surface=surface)
                 expected_steps = max(
@@ -917,8 +996,14 @@ class Antigravity:
                 last_idx = page.get('_lastStepIndex')
                 if last_idx is None:
                     last_idx = -1
+                known_fn = getattr(self.cli, 'trajectory_known', None)
+                known_in_ls = known_fn(cid, surface=surface) if callable(known_fn) else None
+                updated_at = row.get('updatedAt') or 0
+                recently_updated = isinstance(updated_at, (int, float)) and (time.time() - updated_at) < 15.0
                 if (isinstance(last_idx, int) and expected_steps > last_idx + 1
-                        and (expected_steps - (last_idx + 1)) <= 32):
+                        and (expected_steps - (last_idx + 1)) <= 32
+                        and not (last_idx == -1 and known_in_ls is False and session['status'] != 'active'
+                                 and not recently_updated)):
                     try:
                         tail_errors = self.cli.tail_error_steps(
                             cid, last_idx + 1, surface=surface, expected_step_count=expected_steps,
@@ -932,14 +1017,40 @@ class Antigravity:
                             before=body.get('historyBefore'),
                             session_active=session['status'] == 'active',
                             extra_tail_steps=tail_errors,
+                            reuse_compact=True,
                         )
+            if not background and not history_before and not session.get('model'):
+                recorded_models = page.get('_recordedModels') or []
+                resolver = getattr(self.cli, 'resolve_recorded_model', None)
+                if recorded_models and callable(resolver):
+                    try:
+                        rec_model, rec_effort, rec_display = resolver(
+                            surface, recorded_models, refresh_if_unknown=not session['readOnly'],
+                        )
+                        if rec_model:
+                            session['model'] = rec_model
+                            session['effort'] = rec_effort
+                            if rec_display:
+                                session['modelDisplayName'] = rec_display
+                    except (OSError, ValueError, BridgeUnavailable):
+                        pass
             if page.get('contextUsage'):
                 session['contextUsage'] = dict(page['contextUsage'])
             if session['status'] == 'active' and not body.get('historyBefore') and isinstance(page.get('liveProgress'), dict):
                 session['liveProgress'] = dict(page['liveProgress'])
             if not background and not session['readOnly'] and not body.get('historyBefore'):
+                has_transcript_usage = (
+                    isinstance(session.get('contextUsage'), dict)
+                    and session['contextUsage'].get('usedTokens') is not None
+                )
                 try:
-                    ctx_meta = self.cli.context_window_metadata(cid, surface=surface, step_count=row.get('stepCount'))
+                    ctx_meta = self.cli.context_window_metadata(
+                        cid,
+                        surface=surface,
+                        step_count=row.get('stepCount'),
+                        has_transcript_usage=has_transcript_usage,
+                        model_hint=session.get('model') or '',
+                    )
                 except (OSError, ValueError, BridgeUnavailable):
                     ctx_meta = None
                 if isinstance(ctx_meta, dict) and ctx_meta.get('contextWindow'):
@@ -952,39 +1063,66 @@ class Antigravity:
                             'measurement': 'session',
                         }
                 session.update(self.cli.current_model_quota(surface, session.get('model'), session.get('modelDisplayName')))
-            queued = self.hooks.get_queued_items(key) if self.hooks else []
+            queued = [] if history_before else (self.hooks.get_queued_items(key) if self.hooks else [])
             session['queuedCount'] = len(queued)
+            surface_scope = '' if (background or history_before) else (scope.get('surface_scopes') or {}).get(surface, '')
             return {'connected': True, 'session': session, **{k: page[k] for k in ('messages', 'turns', 'history')},
                     'readOnly': session['readOnly'],
                     'notice': '原生服务未连接，可继续阅读历史和编辑草稿；发送及模型设置暂不可用。' if session['readOnly'] else '',
                     'requests': session['requests'], 'queued': queued, 'capabilities': session['capabilities'],
-                    'submissions': queued, 'draftAccountIdentity': draft_account_identity}
+                    'submissions': queued, 'draftAccountIdentity': draft_account_identity,
+                    **({'_surfaceAccountScope': surface_scope} if surface_scope else {})}
         if action == 'catalog':
             section = str(body.get('section') or 'all')
             refresh = body.get('refresh') is True
+
+            def resolve_catalog_current():
+                cur_model, cur_effort = session['model'], session['effort']
+                if cur_model:
+                    return cur_model, cur_effort
+                recorded_reader = getattr(self.store, 'read_recorded_models', None)
+                resolver = getattr(self.cli, 'resolve_recorded_model', None)
+                if callable(recorded_reader) and callable(resolver):
+                    try:
+                        recorded = recorded_reader(row['surfaceRoot'], cid)
+                        if recorded:
+                            rec_model, rec_effort, _ = resolver(surface, recorded, refresh_if_unknown=False)
+                            if rec_model:
+                                return rec_model, rec_effort
+                    except (OSError, ValueError, BridgeUnavailable):
+                        pass
+                return cur_model, cur_effort
+
             if section == 'models':
                 account_data = self._account(surface, refresh)
+                cur_model, cur_effort = resolve_catalog_current()
                 merged_caps = {
                     **session['capabilities'],
                     'effort': bool(account_data.get('capabilities', {}).get('effort')),
                 }
-                return {**account_data, 'currentModel': session['model'], 'currentEffort': session['effort'],
+                return {**account_data, 'currentModel': cur_model, 'currentEffort': cur_effort,
                         'capabilities': merged_caps, 'skills': []}
             if section == 'commands':
                 slash_data = self._slash_catalog(
                     surface=surface, cid=cid, model=session['model'] or None, effort=session['effort'] or None, cwd=row.get('cwd'),
                 )
-                return {'currentModel': session['model'], 'currentEffort': session['effort'], 'capabilities': session['capabilities'], **slash_data}
-            account_data = self._account(surface, refresh)
-            slash_data = self._slash_catalog(
-                surface=surface, cid=cid, model=session['model'] or None, effort=session['effort'] or None, cwd=row.get('cwd'),
-            )
+                cur_model, cur_effort = resolve_catalog_current()
+                return {'currentModel': cur_model, 'currentEffort': cur_effort, 'capabilities': session['capabilities'], **slash_data}
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                account_future = pool.submit(self._account, surface, refresh)
+                slash_future = pool.submit(
+                    self._slash_catalog,
+                    surface=surface, cid=cid, model=session['model'] or None, effort=session['effort'] or None, cwd=row.get('cwd'),
+                )
+                account_data = account_future.result()
+                slash_data = slash_future.result()
+            cur_model, cur_effort = resolve_catalog_current()
             merged_caps = {
                 **account_data.get('capabilities', {}),
                 **session['capabilities'],
                 'effort': bool(account_data.get('capabilities', {}).get('effort')),
             }
-            return {**account_data, 'currentModel': session['model'], 'currentEffort': session['effort'], 'capabilities': merged_caps, **slash_data}
+            return {**account_data, 'currentModel': cur_model, 'currentEffort': cur_effort, 'capabilities': merged_caps, **slash_data}
         if action == 'tasks':
             child_tasks = self.store.list_tasks(row['surfaceRoot'], cid, live=False)
             bg_tasks = []

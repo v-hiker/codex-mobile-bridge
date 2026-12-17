@@ -86,12 +86,16 @@
           target.offline=true;
           // Prime offline pagination without replacing the messages already on screen.
           const page=await reader.request(query(sessionPath(selected),{mode:'recent'})).catch(()=>null);
-          if(stillHere(v)&&view===timeline(route())&&page){
-            v.original={view,before:view.before,hasMore:view.hasMore,offlineBefore:page.before};
+          if(stillHere(v)&&view===timeline(route())){
+            const before=page?.before||null,hasMore=!!before;
+            v.original={view,before:view.before,hasMore:view.hasMore,offlineBefore:before};
             const anchor=view.capture(),following=view.following&&view.atBottom();
-            view.before=page.before;view.hasMore=page.hasMore;view.historyStatus();
+            view.before=before;view.hasMore=hasMore;view.retryCount=0;
+            view.offlineGaps=!page||!!page.meta?.offlineGaps;
+            if(view.sync){view.sync.before=before;view.sync.hasMore=hasMore;}
+            view.historyStatus();
             view.following=following;view.restore(anchor,following);
-            syncedAt=page.meta?.offlineSync;
+            syncedAt=page?.meta?.offlineSync;
           }
         }
         if(!stillHere(v))return false;
@@ -158,6 +162,7 @@
         finished();
         if(view&&view===timeline(route())&&view.syncTarget){
           view.syncTarget.offline=false;
+          view.offlineGaps=false;view.retryCount=0;
           const fresh=await view.syncRead('recent',{},'manual');
           if(visit||window.BridgeChatSyncCache.owner!==v.owner)return false;
           if(fresh&&!view.abort.signal.aborted&&view===timeline(route())){
@@ -245,21 +250,24 @@
     const ready=new Promise(resolve=>{
       let timer;
       const done=()=>{clearTimeout(timer);window.removeEventListener('codexbridge-native-offline-state',available);resolve();};
-      const available=()=>{if(window.BridgeChatForeground&&window.CodexBridgeNativeOffline)done();};
+      const available=()=>{if(!document.hidden&&window.BridgeChatForeground&&window.CodexBridgeNativeOffline)done();};
       wake=done;timer=setTimeout(done,8000);
       window.addEventListener('codexbridge-native-offline-state',available);available();
     });
     const preview=ready.then(async()=>{
-      if(stopped||!window.BridgeChatForeground||!window.CodexBridgeNativeOffline)return;
-      const archive=await window.CodexBridgeNativeOffline.request({type:'preview',action:'list',gatewayId:saved.owner.gatewayId,identity:saved.owner.identity});
-      if(stopped)return;
-      const catalog=cloudCatalog(saved,archive);
+      if(stopped||document.hidden||!window.BridgeChatForeground||!window.CodexBridgeNativeOffline)return;
+      const snapshot=cloudCatalog(saved,{});
+      // A thread link needs the native catalog. A cached list only needs native owner validation.
+      const snapshotOnly=!route()&&snapshot.sessions.length>0;
+      const archive=await window.CodexBridgeNativeOffline.request({type:'preview',action:'list',snapshotOnly,gatewayId:saved.owner.gatewayId,identity:saved.owner.identity});
+      if(stopped||!foreground()||!Array.isArray(archive?.sessions))return;
+      const catalog=archive.sessions.length?cloudCatalog(saved,archive):snapshot;
       if(!catalog.sessions.length)return;
       const v=visit={owner:saved.owner,native:true,preview:true,catalog};
       reader.enableHot((action,fields)=>transport(v,action,fields));
       document.dispatchEvent(new CustomEvent('bridge-hot-offline',{detail:{active:true}}));
       const display=await reader.request('/api/auth');
-      if(stopped){if(visit===v)finished();return;}
+      if(stopped||!foreground()||visit!==v){if(visit===v)finished();return;}
       rendering=enter({...display,sessionSync:saved.owner},{preview:true});
       await rendering;
     }).catch(()=>{});
@@ -273,6 +281,11 @@
       if(!auth.authenticated){authLost(auth.authStatus);return true;}
       csrf=auth.csrf;await enter(auth);return true;
     }catch(error){
+      if(error.status===401||error.status===403){
+        stopped=true;wake();await rendering?.catch(()=>{});
+        if(visit?.preview){finished();showLogin();}
+        throw error;
+      }
       await preview;
       if(visit?.preview){schedule();return true;}
       throw error;

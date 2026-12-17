@@ -55,6 +55,9 @@ pub fn translate<'a>(text: &'a str, language: &str) -> &'a str {
         "打开官方发布页" => "Open Releases page",
         "下载所选版本" => "Download selected version",
         "地址不可用" => "Address unavailable",
+        "切换到桌面端" => "Switch to desktop",
+        "切换 ZCode 桌面账号？" => "Switch ZCode desktop account?",
+        "将打开或刷新 ZCode 窗口，请先保存草稿。官方远控账号保持不变。" => "This will open or refresh the ZCode window. Save any drafts first. Your official remote control account stays unchanged.",
         _ => text,
     }
 }

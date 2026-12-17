@@ -113,7 +113,7 @@ class AccountsTests(unittest.TestCase):
             account=Account(self.home,self.root,executable=self.root/'runtime'), ipc=Mock(), _disconnected=Mock())
         self.bridge.cli_sessions = SimpleNamespace(lock=threading.RLock(), joined={}, attaching=set(),
             requests={}, client=SimpleNamespace(socket_path=str(self.root/'missing.sock')),
-            daemon_may_be_running=Mock(return_value=False))
+            daemon_may_be_running=Mock(return_value=False), daemon_status=Mock(return_value='stopped'))
         self.manager = Accounts(self.bridge)
         self.bridge.accounts = self.manager
         self.manager.index['desktopExecutable'] = '/fixture/Desktop'
@@ -232,6 +232,8 @@ class AccountsTests(unittest.TestCase):
         row=self.api()
         self.assertNotIn('secret-fixture',json.dumps(self.manager.desktop_status()))
         self.assertNotIn('desktopExecutable',self.manager.public())
+        with self.assertRaisesRegex(ValueError, '重新填写 API Key'):
+            self.api(id=row['id'], apiKey='', baseUrl='https://other.invalid')
         self.api(id=row['id'],apiKey='',name='Renamed',model='other-model')
         self.assertEqual(len(self.manager.public()['accounts']),1)
         self.assertEqual(json.loads((self.manager.directory(row['id'])/'api.json').read_text())['key'],'secret-fixture')
@@ -370,6 +372,18 @@ class AccountsTests(unittest.TestCase):
         self.assertEqual(self.manager.state['phase'],'restored',recovery_errors[-1] if recovery_errors else 'no recovery exception captured')
         self.assertEqual(self.manager.snapshot_files(),self.original)
 
+    def test_broken_saved_api_cannot_stop_profile_or_shared_runtime(self):
+        row = self.api()
+        (self.manager.directory(row['id'])/'api.json').unlink()
+        with patch('bridge.features.accounts.cli_sync.LocalCliSync.prepare_profile_switch') as profile, \
+             patch('bridge.features.accounts.cli_sync.LocalCliSync.preflight') as shared:
+            with self.assertRaisesRegex(ValueError, 'API Key'):
+                self.switch(row, sharedDaemonConfirmed=True)
+        profile.assert_not_called()
+        shared.assert_not_called()
+        self.app.stop.assert_not_called()
+        self.assertEqual(self.original, self.manager.snapshot_files())
+
     def test_stopped_desktop_unified_switch_verifies_cli_without_discovery(self):
         row = self.api()
         with patch('bridge.features.accounts.cli_sync.LocalCliSync.preflight', return_value={'desktopRunning': False}), \
@@ -425,6 +439,41 @@ class AccountsTests(unittest.TestCase):
         self.assertEqual(self.manager.snapshot_files(), self.original)
         self.assertEqual(self.manager.state['phase'], 'restored')
 
+    def test_unsupported_shared_daemon_stops_before_desktop_exit(self):
+        row = self.api()
+        self.manager.prepare = self.prepare
+        cli = self.bridge.cli_sessions
+        cli.daemon_may_be_running.return_value = True
+        cli.daemon_status = Mock(return_value='running')
+        cli.client = Mock()
+        cli.client.connect.return_value = {'codexHome': str(self.home), 'userAgent':'codex-tui/0.163.0'}
+        with patch('bridge.features.accounts.cli_sync.sys', SimpleNamespace(platform='darwin')), \
+             patch('bridge.clients.codex.cli_session._managed_cli', return_value=self.root/'codex-bin'):
+            self.switch(row, sharedDaemonConfirmed=True)
+            wait_for_account_worker(self)
+        self.app.stop.assert_not_called()
+        self.assertEqual(self.manager.state['phase'], 'failed')
+        self.assertIn('共享服务', self.manager.state['error'])
+        self.assertEqual(self.manager.snapshot_files(), self.original)
+
+    def test_post_exit_task_race_reopens_once_without_rewriting_fresh_login(self):
+        from bridge.features.sessions.cli_maintenance import CliTasksPending
+        row = self.api()
+        self.manager.prepare = self.prepare
+        self.app.processes.return_value = []
+        def changed(**_):
+            private_bytes(self.home/'auth.json',b'{"changed":"externally"}')
+            raise CliTasksPending('sensitive-runtime-detail')
+        with patch('bridge.features.accounts.cli_sync.LocalCliSync.prepare_shared_daemon_switch',side_effect=changed):
+            self.switch(row, sharedDaemonConfirmed=True)
+            wait_for_account_worker(self)
+        self.app.stop.assert_called_once()
+        self.app.start.assert_called_once()
+        self.assertEqual((self.home/'auth.json').read_bytes(),b'{"changed":"externally"}')
+        self.assertEqual(self.manager.state['phase'],'restored')
+        self.assertIn('任务', self.manager.state['error'])
+        self.assertNotIn('sensitive-runtime-detail',json.dumps(self.manager.state))
+
     def test_confirmed_shared_daemon_is_handled_after_desktop_exit_before_account_write(self):
         row = self.api()
         self.manager.prepare = self.prepare
@@ -454,6 +503,7 @@ class AccountsTests(unittest.TestCase):
         row = self.api()
         self.manager.prepare = self.prepare
         running = [True]
+        self.app.processes.side_effect = lambda: [1] if running[0] else []
         self.app.stop.side_effect = lambda **_: running.__setitem__(0, False)
         self.app.start.side_effect = lambda: running.__setitem__(0, True)
         cli = self.bridge.cli_sessions
@@ -560,6 +610,17 @@ class AccountsTests(unittest.TestCase):
         self.assertEqual(self.manager.state['phase'],'failed')
         self.app.stop.assert_not_called()
         self.assertEqual(self.manager.snapshot_files(),self.original)
+
+    def test_changed_official_snapshot_fails_before_runtime_or_switch(self):
+        identifier = uuid.uuid4().hex
+        row = {'id': identifier, 'kind': 'chatgpt', 'accountId': 'original', 'email': 'fixture@example.test'}
+        self.manager.index['accounts'].append(row)
+        private_bytes(self.manager.directory(identifier)/'auth.json', b'{"tokens":{"account_id":"other"}}')
+        with patch('bridge.features.accounts.cli_sync.LocalCliSync.prepare_profile_switch') as prepare:
+            with self.assertRaisesRegex(ValueError, '重新登录'):
+                self.switch(row)
+        prepare.assert_not_called()
+        self.app.stop.assert_not_called()
 
     def test_official_preparation_keeps_saved_api_chats_on_official_auth(self):
         row={'id':uuid.uuid4().hex,'kind':'chatgpt','email':'fixture@example.test'}
@@ -677,6 +738,12 @@ class EnrollmentTests(unittest.TestCase):
     tearDown = AccountsTests.tearDown
 
     def test_login_success_keeps_tokens_private_and_never_touches_active_home(self):
+        self.check_login_success({})
+
+    def test_device_login_writes_the_same_private_account_as_browser_login(self):
+        self.check_login_success({'loginMethod': 'chatgptDeviceCode'})
+
+    def check_login_success(self, options):
         manager=self.manager; finished=threading.Event()
         class RPC:
             def __init__(self,home,runtime):self.home=home
@@ -684,21 +751,76 @@ class EnrollmentTests(unittest.TestCase):
             def __exit__(self,*args):finished.set()
             def request(self,method,params):
                 if method=='account/login/start':
+                    if params['type'] == 'chatgptDeviceCode':
+                        return {'loginId': 'fixture', 'type': params['type'], 'userCode': 'TEST-1234',
+                                'verificationUrl': 'https://auth.openai.com/codex/device'}
                     return {'loginId':'fixture','authUrl':'https://auth.openai.com/authorize?state=fixture'}
                 if method=='account/read':return {'account':{'type':'chatgpt','email':'fixture@example.test','planType':'pro'}}
                 raise AssertionError(method)
-            def login_finished(self,cancel):
+            def login_finished(self,cancel,login_id):
                 token='e30.'+base64.urlsafe_b64encode(json.dumps({'sub':'fixture-user','email':'fixture@example.test'}).encode()).decode().rstrip('=')+'.fixture'
                 private_json(self.home/'auth.json',{'tokens':{'account_id':'fixture-id','refresh_token':'never-display','id_token':token}})
                 return True
         with patch('bridge.features.accounts.accounts.ManagedRPC',RPC):
-            manager.login({'name':'Official'})
+            manager.login({'name':'Official', **options})
             self.assertTrue(finished.wait(2))
         self.assertEqual(manager.desktop_status()['enrollment']['phase'],'complete')
         self.assertEqual(manager.public()['accounts'][0]['email'],'fixture@example.test')
         self.assertNotIn('never-display',json.dumps(manager.desktop_status()))
         self.assertNotIn('authUrl',json.dumps(manager.public()))
         self.assertEqual(manager.snapshot_files(),self.original)
+
+    def test_device_login_is_private_bound_to_the_request_and_cancellable(self):
+        manager = self.manager
+        waiting = threading.Event()
+        finished = threading.Event()
+        requests = []
+        class RPC:
+            def __init__(self, home, runtime): pass
+            def __enter__(self): return self
+            def __exit__(self, *args): finished.set()
+            def request(self, method, params):
+                requests.append((method, params))
+                if method == 'account/login/start':
+                    return {'type': 'chatgptDeviceCode', 'loginId': 'job', 'userCode': 'TEST-1234',
+                            'verificationUrl': 'https://auth.openai.com/codex/device'}
+                return {}
+            def login_finished(self, cancel, login_id):
+                requests.append(('wait', login_id))
+                waiting.set()
+                cancel.wait(2)
+                return False
+        with patch.object(accounts_module, 'ManagedRPC', RPC):
+            manager.login({'name': 'Device', 'loginMethod': 'chatgptDeviceCode'})
+            self.assertTrue(waiting.wait(2))
+            view = manager.desktop_status()['enrollment']
+            self.assertEqual(view['userCode'], 'TEST-1234')
+            with self.assertRaises(ValueError):
+                manager.control({'action': 'cancelLogin', 'loginId': 'old'})
+            self.assertFalse(manager.login_cancel.is_set())
+            self.assertEqual(view['authUrl'], 'https://auth.openai.com/codex/device')
+            self.assertNotIn('TEST-1234', json.dumps(manager.public()))
+            self.assertNotIn('userCode', manager.control({'action': 'cancelLogin', 'loginId': view['id']})['enrollment'])
+            self.assertTrue(finished.wait(2))
+        self.assertEqual(requests, [('account/login/start', {'type': 'chatgptDeviceCode'}),
+                                    ('wait', 'job'), ('account/login/cancel', {'loginId': 'job'})])
+        self.assertEqual(manager.public()['accounts'], [])
+        self.assertEqual(manager.snapshot_files(), self.original)
+
+    def test_device_login_rejects_bad_responses_and_unrelated_notifications(self):
+        with self.assertRaises(ValueError):
+            self.manager.login({'name': 'Bad', 'loginMethod': 'apiKey'})
+        valid = {'type': 'chatgptDeviceCode', 'loginId': 'job', 'userCode': 'TEST-1234',
+                 'verificationUrl': 'https://auth.openai.com/codex/device'}
+        for change in ({'type': 'chatgpt'}, {'loginId': ''}, {'userCode': 'oops\nkey'},
+                       {'verificationUrl': 'https://attacker.invalid/'},
+                       {'verificationUrl': 'https://user@auth.openai.com:444/device'}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                accounts_module.login_challenge('chatgptDeviceCode', {**valid, **change})
+        rpc = ManagedRPC.__new__(ManagedRPC)
+        rpc.notifications = [{'method': 'account/login/completed', 'params': {'loginId': lid, 'success': ok}}
+                             for lid, ok in [('old', False), (None, False), ('job', True)]]
+        self.assertTrue(rpc.login_finished(threading.Event(), 'job'))
 
     def test_cancelling_login_does_not_publish_or_leave_credentials(self):
         entered=threading.Event();finished=threading.Event();manager=self.manager
@@ -710,7 +832,7 @@ class EnrollmentTests(unittest.TestCase):
                 if method=='account/login/start':return {'loginId':'fixture','authUrl':'https://auth.openai.com/authorize'}
                 if method=='account/login/cancel':return {}
                 raise AssertionError(method)
-            def login_finished(self,cancel):
+            def login_finished(self,cancel,login_id):
                 entered.set();cancel.wait(2);return False
         with patch('bridge.features.accounts.accounts.ManagedRPC',RPC):
             manager.login({'name':'Cancel'})

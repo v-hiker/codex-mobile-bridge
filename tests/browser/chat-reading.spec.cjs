@@ -73,6 +73,97 @@ test('notification detail consumes its completion before returning to a stale ac
   await expect(page.locator('#message')).toHaveValue('保留这份未发送草稿');
 });
 
+test('late native archive readiness shows saved content while the selected chat is still refreshing',async({page})=>{
+ await mount(page,{cached:false});
+ await page.evaluate(async()=>{
+  const f=readingFixture,previous=f.timeline;previous.dispose();f.release();await f.start;
+  let ready=false;
+  window.CodexBridgeNativeOffline={request:async event=>{
+    if(!ready)throw Error('Native archive unavailable');
+    if(event.type==='read')return {page:{recordPage:1,rows:f.rows.map((row,i)=>({...row,order:i})),turns:[],syncedAt:Date.now()}};
+    return {recordPages:1,clearRevision:'0',tombstones:{}};
+  }};
+  await BridgeChatSyncCache.bind({sessionSync:{version:1,gatewayId:'a'.repeat(32),identity:'b'.repeat(64)},listCacheIdentity:'late-native-document'});
+  await BridgeChatSyncCache.nativeReady;
+  ready=true;await BridgeChatSyncCache.nativeChanged();
+  const target={...previous.sync.target,scope:BridgeChatSync.scope('codex','local','reading-fixture'),
+    request:()=>new Promise(resolve=>f.releaseNetwork=()=>resolve(f.page))};
+  document.getElementById('messages').replaceChildren();
+  f.timeline=new ChatTimeline({url:action=>'/fixture/'+action,request:target.request,renderMeta(){},renderText:renderMarkdown,status(){},
+    syncTarget:target,initialSync:BridgeChatSync.begin(target,()=>true)});
+  f.start=f.timeline.start();
+ });
+ await expect(page.locator('#messages')).toContainText('缓存里的完整回答。');
+ await expect(page.locator('.chat-reading-feedback')).toContainText('正在刷新');
+ await expect(page.locator('#message')).toHaveValue('保留这份未发送草稿');
+ await page.evaluate(async()=>{readingFixture.releaseNetwork();await readingFixture.start;});
+ await expect(page.locator('#messages')).toContainText('缓存里的完整回答。');
+});
+
+test('Codex folds follow running steps and retain manual reading across reconnect and completion',async({page})=>{
+  await mount(page,{cached:false});
+  await page.evaluate(()=>{
+    const settings=BridgeAppearance.get();
+    for(const layout of ['narrow','wide'])Object.assign(settings.chatLayouts[layout],{processDefault:'running',runningDetails:'active'});
+    BridgeAppearance.commit(settings);
+    const f=readingFixture;
+    const rows=[{key:'ask',role:'user',text:'检查构建。'},{key:'unknown',role:'activity',kind:'step',text:'检查环境'},
+      {key:'live',role:'activity',kind:'commandExecution',status:'inProgress',text:'pwd'},
+      {key:'past',role:'activity',kind:'commandExecution',status:'completed',text:'ls'}];
+    f.show=(cached,finished=false)=>{
+      const items=finished?[...rows,{key:'answer',role:'assistant',phase:'final_answer',text:'构建完成。'}]:rows;
+      const data=items.map((row,order)=>({...row,turnId:'build',id:row.key,version:'v1',order}));
+      f.timeline.sync.accept({index:data,rows:data,turns:[{id:'build',status:finished?'completed':'inProgress'}],files:[],meta:{requests:[]}},{cached});
+    };
+    f.show(false);
+  });
+  const root=page.locator('#messages'),turn=root.locator('.chat-turn-completion');
+  const live=root.locator('[data-key=live]'),past=root.locator('[data-key=past]');
+  await expect(live).toHaveAttribute('open');await expect(root.locator('[data-key=unknown]')).not.toHaveAttribute('open');
+  await past.locator('summary').first().click();await expect(past).toHaveAttribute('open');
+  await turn.click();await expect(turn).toHaveAttribute('aria-expanded','false');
+  await page.evaluate(()=>{readingFixture.show(true);readingFixture.show(false);});
+  await expect(turn).toHaveAttribute('aria-expanded','false');
+  await turn.click();await expect(past).toHaveAttribute('open');
+  await page.evaluate(()=>{
+    const f=readingFixture;f.timeline.following=true;
+    const range=document.createRange();range.selectNodeContents(document.querySelector('[data-key=live] .activity-body'));
+    const selection=getSelection();selection.removeAllRanges();selection.addRange(range);f.show(false,true);
+  });
+  await expect(turn).toHaveAttribute('aria-expanded','true');
+  await expect(root.locator('[data-key=answer]')).toContainText('构建完成');
+  expect(await turn.evaluate(n=>n.__chatRetained)).toBe(true);
+  await expect(live).toHaveAttribute('open');
+  await page.evaluate(()=>{getSelection().removeAllRanges();readingFixture.timeline.collapseRetained();});
+  await expect(turn).toHaveAttribute('aria-expanded','true');
+  await expect(live).not.toHaveAttribute('open');await expect(past).toHaveAttribute('open');
+  await expect(page.locator('#message')).toHaveValue('保留这份未发送草稿');
+});
+
+test('cached running input stays above the timer as process pages and live history arrive',async({page})=>{
+ await mount(page,{cached:false});
+ await page.evaluate(()=>{
+  const f=readingFixture,s=f.timeline.sync;s.clearWindow();
+  f.question={key:'running-input',version:'v',role:'user',originalQuestion:true,turnId:'running',order:80,text:'执行中的原始输入'};
+  f.step={key:'running-step',version:'v',role:'assistant',phase:'commentary',turnId:'running',order:1,text:'正在执行当前任务。'};
+  f.turns=[{id:'running',status:'inProgress',startedAt:Date.now()-60000}];
+  s.accept({recordPage:1,index:[f.step,f.question],rows:[f.step,f.question],turns:f.turns},{cached:true});
+ });
+ const order=()=>page.locator('#messages > [data-key]').evaluateAll(nodes=>nodes.map(node=>node.dataset.key));
+ expect((await order())[0]).toBe('running-input');
+ await expect(page.locator('#messages .chat-turn-locator')).toHaveCount(1);
+ await page.evaluate(()=>{
+  const f=readingFixture;f.timeline.sync.accept({rows:[f.step,{...f.step,key:'next-step',order:2}],turns:f.turns});
+ });
+ expect((await order())[0]).toBe('running-input');
+ await page.evaluate(async()=>{
+  const f=readingFixture;f.page={index:[f.question,f.step],rows:[{...f.question,order:0},f.step],turns:f.turns,meta:{connected:true},files:[]};
+  f.release();await f.start;
+ });
+ expect((await order())[0]).toBe('running-input');
+ await expect(page.locator('#message')).toHaveValue('保留这份未发送草稿');
+});
+
 for(const native of [false,true])test((native?'native':'browser')+' saved complete reply paints before network and survives live promotion',async({page})=>{
   await mount(page,{long:true,savedBody:true,native});
   await expect(page.locator('#messages')).toContainText('FULL_REPLY_END');
@@ -200,6 +291,15 @@ test('a running turn without a final answer keeps its shaded locator through rec
   await timer.evaluate(n=>Promise.all(n.getAnimations({subtree:true}).map(a=>a.finished)));
   await page.screenshot({path:info.outputPath('running-without-final.png')});
   const start=await timer.evaluate(n=>n.__chatTurn.start);
+  // A deferred geometry pass must not expose an unshaded frame on each live update.
+  expect(await timer.evaluate(n=>{
+    const timeline=readingFixture.timeline;
+    for(let i=0;i<3;i++){
+      timeline.sync.paint({cached:false});
+      if(!n.isConnected||!n.classList.contains('is-stuck'))return false;
+    }
+    return true;
+  })).toBe(true);
   await page.evaluate(async()=>{
     const f=readingFixture,t=f.timeline;f.clockText=t.container.querySelector('.chat-turn-locator').textContent;
     t.readFeedback.begin('manual');
@@ -225,6 +325,48 @@ test('a running turn without a final answer keeps its shaded locator through rec
   await page.evaluate(()=>{const f=readingFixture;f.timeline.sync.accept({...f.runningPage,turns:[{id:'running-turn',status:'completed',startedAt:f.startTime,completedAt:f.startTime+130000}]});});
   await expect(page.locator('#messages .chat-turn-locator')).toHaveCount(0);
   await expect(page.locator('#messages .chat-turn-completion')).toContainText('2 分钟 10 秒');
+});
+
+test('earlier process pages keep the same visible step and defer closed command details',async({page})=>{
+  await mount(page,{cached:false});
+  await page.evaluate(async()=>{readingFixture.release();await readingFixture.start;});
+  const samples=await page.evaluate(async()=>{
+    const t=readingFixture.timeline,s=t.sync,frame=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+    const row=(key,role,text,extra={})=>({key,id:key,role,text,version:'v',turnId:'active',...extra});
+    const actions=(from,n)=>Array.from({length:n},(_,i)=>row('step'+(from+i),'activity','pwd\n\n/output-'+(from+i),
+      {kind:'commandExecution',activityInputLength:3,activityOutputOffset:5}));
+    const prose=key=>row(key,'assistant',Array(25).fill(key).join('\n\n'),{phase:'commentary'});
+    const rows=[row('input','user','任务输入'),prose('before'),...actions(80,40),prose('after')];
+    s.clearWindow();
+    s.accept({rows,index:rows,turns:[{id:'active',status:'inProgress',startedAt:Date.now()-70000}],meta:{connected:true,requests:[]},files:[]});
+    await frame();
+    const target=t.findNode('step90'),inner=target.__chatProcessGroup.__body,outer=t.viewport;
+    inner.scrollTop=250;
+    outer.scrollTop+=target.getBoundingClientRect().top-outer.getBoundingClientRect().top-140;
+    await frame();
+    t.following=false;t.anchor=t.capture();
+    const sample=()=>({key:t.capture().key,y:target.getBoundingClientRect().top,outer:outer.scrollTop,nested:inner.scrollTop>0});
+    const samples=[sample()];
+    for(let i=60;i>=0;i-=20){
+      s.rows.splice(2,0,...actions(i,20));s.paint({process:true});await frame();
+      samples.push(sample());
+    }
+    return samples;
+  });
+  const first=samples[0];
+  expect(first.key).toMatch(/^step/);
+  for(const sample of samples.slice(1)){
+    expect(sample.key).toBe(first.key);
+    expect(Math.abs(sample.y-first.y)).toBeLessThanOrEqual(1);
+    if(first.nested)expect(Math.abs(sample.outer-first.outer)).toBeLessThanOrEqual(1);
+  }
+  await expect(page.locator('#messages details.activity')).toHaveCount(120);
+  await expect(page.locator('#messages .chat-activity-card')).toHaveCount(0);
+  const step=page.locator('#messages [data-key=step90]');
+  await step.locator(':scope > summary').click();
+  await expect(step.locator('[data-part=input] pre')).toHaveText('pwd');
+  await expect(step.locator('[data-part=output] pre')).toHaveText('/output-90');
+  await expect(page.locator('#messages .chat-activity-card')).toHaveCount(2);
 });
 
 test('automatic reply completion above the reading position does not move the visible message',async({page})=>{

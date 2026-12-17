@@ -22,6 +22,8 @@
 
 # Codex Mobile Bridge · A remote workbench for desktop agents
 
+> **v2.2.4-preview.1** lets you add accounts before switching and improves Codex SSH reconnection, Antigravity quota tracking and long chats. Read the [upgrade notes](RELEASE_NOTES.md#v224-preview1) before trying it. v2.2.3 remains the latest stable release.
+
 > **v2.2.3 stable:** Cloud access and HarmonyOS packages, a new gateway overview, better chat reading and custom layouts, and improved native connections, live updates and mobile recovery. Update the gateway and mobile app together. See the [release notes](RELEASE_NOTES.md#v223).
 
 > **v2.2.2 stable:** [Download](https://github.com/try2love/codex-mobile-bridge/releases/tag/v2.2.2) · [Release notes](RELEASE_NOTES.md). Recommended for the latest Codex App native connection, full-history downloads, offline reading and queued messages, with Antigravity, gateway version management and one-click legacy-credential migration improvements. Install in place to retain connections and drafts.
@@ -243,10 +245,10 @@ View remaining percentages, reset times and available usage resets. In v2.0.0, r
 
 ### Login validity and device access
 
-- Web sign-in defaults to **Remember me (7 days)**. It keeps a login cookie, not the plaintext password, and renews during authenticated use; inactivity beyond the expiry requires sign-in. Uncheck it to use the normal validity with a browser-session cookie.
+- Web sign-in selects **Remember me** by default. Authenticated visits renew the login cookie. By default it expires after 7 days of inactivity. Uncheck the box for a standard browser session.
 - Five consecutive password failures automatically block the source IP. The page shows remaining attempts; counts and blocks survive restarts. Successful authentication resets the count. Unblock and reset attempts only under **Login and devices → Automatically blocked IPs** in the desktop app.
 - **Notifications → Login security notifications** is enabled by default and uses enabled PushPlus, Bark and ntfy channels. Disabling alerts does not disable blocking.
-- Set standard login validity under **Login and devices → Login validity (hours)** to an integer from 0 to 87600, then restart the gateway. The default is 12 hours; 0 sets no server expiry. A finite deadline starts at login and does not slide with activity.
+- Under **Sign-in & devices → Login authentication → Session duration**, set separate durations for standard web sessions, remembered logins and mobile apps. Enter 0 to 87,600 whole hours. Zero disables automatic expiry. Standard web sessions default to 12 hours. Mobile sessions have no automatic expiry by default. A finite mobile session expires a fixed time after sign-in or QR pairing, even during active use. After restarting the gateway, new logins and pairings use the new settings. Existing logins retain their original terms.
 - Normal gateway restarts and App updates preserve unexpired logins. Changing the account or login mode revokes earlier logins. A password change revokes all logins by default; uncheck **Also revoke all bound phones** to retain only current, valid logins marked as trusted phones. Ordinary browser logins must sign in again. This mark uses the existing mobile User-Agent check and is not an unforgeable device identity. Stop the gateway before saving a password change that keeps these logins. Logout, clearing browser cookies or changing hostnames requires signing in again; browsers may also remove long-unused cookies.
 - **Signed-in devices** shows browser login records, IPs, browser identifiers, login/expiry times and last activity (updated at most once a minute). **Revoke login** removes one login; **Block this IP** revokes every login at that IP and prevents new logins.
 - The optional allowlist accepts only listed IPs; the blocklist takes priority. Enter exact IPv4 or IPv6 addresses, one per line. Rules apply immediately and can always be changed in the local desktop App.
@@ -635,6 +637,8 @@ packaged users do not install Python dependencies themselves.
 
 For packaging, use a project-local Python environment on the target OS:
 
+macOS builds target 13.0. Create the environment with a compatible CPython 3.13 distribution, such as a Python.org universal build or Python Build Standalone, rather than the Python bundled with Xcode. Mac builds also require Go 1.27.3 to compile the locked Cloudflare source for older systems. The build checks Python's deployment target, and package verification checks every native helper and dependency. An environment variable alone cannot lower an existing binary's OS requirement.
+
 ```sh
 python -m pip install -r requirements-desktop.txt
 python scripts/build-desktop.py
@@ -651,6 +655,8 @@ npm run test:desktop
 Report the OS, App/runtime version, branch/commit and redacted reproduction steps when opening an issue. Include logs without credentials or private chat content. Current verification boundaries are recorded in [VERIFICATION.md](VERIFICATION.md).
 
 ## Acknowledgements
+
+v2.2.4-preview.1 thanks [@mc373906408](https://github.com/mc373906408) for SSH, cloud connections and host file references, [@windowmmk](https://github.com/windowmmk) for Antigravity and long chats, and [@heiqiu47](https://github.com/heiqiu47) for gateway settings and device management. See the [release notes](RELEASE_NOTES.md#v224-preview1).
 
 v2.2.3 thanks [@TheRealKamisama](https://github.com/TheRealKamisama) for native Codex image generation support in [PR #283](https://github.com/try2love/codex-mobile-bridge/pull/283); subsequent lazy loading and display-setting improvements are retained separately. Thanks to [@mc373906408](https://github.com/mc373906408), [@heiqiu47](https://github.com/heiqiu47), [@windowmmk](https://github.com/windowmmk) and [@ufomaker](https://github.com/ufomaker) for cloud, gateway, native-client and mobile contributions. See the [release notes](RELEASE_NOTES.md#v223) for attribution.
 

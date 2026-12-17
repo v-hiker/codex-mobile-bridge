@@ -19,6 +19,60 @@ async function fixture(){
 }
 const message=(key,text,order,extra={})=>({key,version:'v1',role:extra.role||'assistant',text,order,row:{role:'assistant',order,...extra}});
 
+test('listed titles survive without a body and never restore cleared turns',async()=>{
+ const f=await fixture();
+ try{
+  const listing={clearRevision:f.account.revision,sessions:[{id:f.session,title:'Listed'}]};
+  await f.archive.catalog(f.account,listing);
+  await f.archive.catalog(f.account,listing);
+  assert.equal((await f.archive.available()).length,1);
+  assert.equal((await f.archive.list(f.account)).sessions.length,1);
+  assert.equal((await f.archive.page(f.account,f.session,{})).gaps,true);
+  await f.merge({turns:[{id:'one',questionTime:25,messages:[message('key','read this',1)]}]});
+  await f.archive.clear(f.account,10,30);
+  const account=await f.archive.account(f.account.id);
+  await assert.rejects(f.archive.catalog(account,listing));
+  await f.archive.catalog(account,{...listing,clearRevision:account.revision});
+  assert.equal((await f.archive.list(account)).sessions.length,0);
+ }finally{f.close();}
+});
+
+test('retained history reports channel and quantities and stays readable without a linked route',async()=>{
+ const f=await fixture();
+ try{
+  await f.merge({turns:[{id:'old',questionTime:10,messages:[message('a','One',0)]},{id:'new',questionTime:30,messages:[message('b','Two',0)]}]});
+  const [before]=await f.archive.available();
+  const body=f.sql.prepare('SELECT content FROM records').all().reduce((n,row)=>n+Buffer.byteLength(row.content),0);
+  assert.equal(before.bytes,body);
+  assert.equal(before.summary('zh'),'gateway.example\n1 个会话，2 轮交互，约 '+body+' B');
+  const part='附件📄';
+  f.sql.prepare('INSERT INTO parts(account,session,key,offset,version,content) VALUES(?,?,?,?,?,?)').run(f.account.id,f.session,'a',0,'v1',part);
+  f.sql.prepare('INSERT INTO chunks VALUES(?,?,?,?)').run(f.account.id,'blob',0,Buffer.alloc(1024));
+  await f.archive.unlinkRoute('https://gateway.example');
+  const [retained]=await f.archive.available();
+  assert.equal(retained.bytes,body+Buffer.byteLength(part)+1024);
+  const size=(retained.bytes/1024).toFixed(1)+' KB';
+  assert.equal(retained.summary('zh'),'gateway.example（已移除）\n1 个会话，2 轮交互，约 '+size);
+  assert.equal(retained.summary('en'),'gateway.example (removed)\n1 chat, 2 turns, ~'+size);
+  assert.equal((await f.archive.list(retained)).composerWritable,false);
+  assert.equal((await f.archive.page(retained,f.session,{})).rows.length,2);
+ }finally{f.close();}
+});
+
+test('selective cache cleanup preserves bindings, composer drafts and queued messages',async()=>{
+ const f=await fixture();
+ try{
+  await f.merge({turns:[{id:'old',questionTime:10,messages:[message('old-answer','Old',0)]},{id:'new',questionTime:30,messages:[message('new-answer','New',0)]}]});
+  const value={title:'Keep',draft:{text:'Unsent draft'},outbox:[{id:'pending',text:'Queued'}]};
+  await f.archive.composer(f.account,'composerWrite',{sessionId:f.session,revision:0,value});
+  await f.archive.clear(f.account,0,20);
+  const retained=await f.archive.account(f.account.id);
+  assert.equal(retained.status,'valid');assert.equal((await f.archive.forAddress('https://gateway.example')).id,f.account.id);
+  assert.deepEqual(JSON.parse(JSON.stringify((await f.archive.composer(retained,'composerRead',{sessionId:f.session})).value)),value);
+  assert.equal(f.sql.prepare('SELECT COUNT(*) AS n FROM records').get().n,1);
+ }finally{f.close();}
+});
+
 test('Harmony archive pages native records and preserves Unicode body chunks without reading one chat JSON',async()=>{
  const f=await fixture();
  try{
@@ -41,6 +95,27 @@ test('Harmony process paging keeps source positions and complete expanded proces
   let after=null,steps=[];
   do{const page=await f.archive.page(f.account,f.session,{mode:'process',key:group.key,...(after?{after}:{})});steps.push(...page.rows.map(row=>row.text));after=page.next;}while(after);
   assert.deepEqual(steps,Array.from({length:120},(_,i)=>'Step '+i));
+ }finally{f.close();}
+});
+test('older local process pages keep the first step and steps displaced past a late final answer',async()=>{
+ const f=await fixture();
+ try{
+  const merge=messages=>f.merge({turns:[{id:'turn',questionTime:123,messages}]});
+  const header=(key,order)=>message(key,'',order,{role:'activity',kind:'processPage'});
+  const step=(key,order)=>message(key,key,order,{role:'activity',kind:'commandExecution'});
+  await merge([message('q','question',-50,{role:'user'}),header('process-a',-49),step('one',-48),
+    message('note','changed',-47,{role:'error'}),header('process-b',-46)]);
+  await merge(Array.from({length:46},(_,i)=>step('old-'+i,i)));
+  await merge([message('a','final',-1,{phase:'final_answer',turnStatus:'completed'})]);
+  const read=(key,after)=>f.archive.page(f.account,f.session,{mode:'process',key,after});
+  assert.deepEqual(Array.from((await read('process-a')).rows,r=>r.key),['one']);
+  const page=await read('process-b');
+  assert.equal(page.rows.length,40);
+  assert.equal(page.rows[0].key,'old-0');
+  assert.equal((await read('process-b',page.next)).rows.at(-1).key,'old-45');
+  await merge([header('process-zero',0)]);
+  assert.equal((await read('process-zero')).rows[0].key,'old-0');
+  assert.equal((await read('process-b')).rows.length,0);
  }finally{f.close();}
 });
 test('Harmony clearing rejects late writes and stale cursors while retaining other dates and identities',async()=>{
@@ -185,5 +260,25 @@ test('self-hosted handoff links the existing archive only after fresh native ide
   await b.bridge.move('https://gateway.example');const linked=await f.archive.forAddress(target);assert.equal(linked.id,old.id);
   target='https://other.example';b.bridge.http.json=async()=>({...b.proof,sessionSync:{...b.proof.sessionSync,identity:'c'.repeat(64)}});
   await assert.rejects(b.bridge.move('https://gateway.example'));assert.equal(await f.archive.forAddress(target),null);
+ }finally{f.close();}
+});
+
+test('a retained record has one last verified channel across migration, switching and removal',async()=>{
+ const f=await fixture();
+ try{
+  await f.merge({turns:[{id:'t',questionTime:1,messages:[message('a','A',0)]}]});
+  const bind=url=>f.archive.bind(url,'Computer',f.account.gateway,f.account.identity);
+  const local='http://192.168.1.9:8787',domain='https://custom.example',tunnel='https://temporary.example/d/'+'d'.repeat(32);
+  await bind(local);await bind(domain);await bind(tunnel);await bind(local);
+  f.sql.exec('DROP TABLE archive_channels');
+  await f.archive.init();
+  const current=async()=>(await f.archive.available())[0].summary('zh').split('\n')[0];
+  assert.equal(await current(),'192.168.1.9:8787');
+  await bind(tunnel);assert.equal(await current(),'temporary.example');
+  for(const url of [local,domain,tunnel,'https://gateway.example'])await f.archive.unlinkRoute(url);
+  assert.equal(await current(),'temporary.example（已移除）');
+  assert.equal(await f.archive.forAddress(tunnel),null);
+  const [saved]=await f.archive.available();
+  assert.equal((await f.archive.page(saved,f.session,{})).rows.length,1);
  }finally{f.close();}
 });

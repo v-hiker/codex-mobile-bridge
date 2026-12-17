@@ -2,6 +2,7 @@
 import copy
 import json
 import math
+import re
 import threading
 from pathlib import Path
 
@@ -10,6 +11,10 @@ from bridge.features.notifications.channels import write_json
 KEYS = frozenset(('appearance', 'composer-preferences', 'list-preferences'))
 _LEGACY_LIST_MODES = frozenset(('recent', 'project'))
 _LEGACY_LIST_SOURCES = frozenset(('all', 'desktop', 'cli', 'ide', 'wsl'))
+LIST_KEY = re.compile(r'list-(source|mode):((?:codex|claude|deepseek)(?::[0-9a-f]{32})?|antigravity|zcode)')
+SOURCES = {'codex': ('all', 'desktop', 'cli', 'ide', 'wsl'),
+           'claude': ('all', 'code', 'cowork', 'cli'),
+           'antigravity': ('all', 'app', 'cli', 'ide')}
 MAX_BYTES = 64 * 1024
 MAX_DEPTH = 16
 
@@ -31,11 +36,25 @@ def _validate(value, depth=0):
         raise ValueError('显示设置数值无效')
 
 
+def _valid_setting(key, value):
+    if key in KEYS:
+        return True
+    match = LIST_KEY.fullmatch(key) if isinstance(key, str) else None
+    if not match or set(value) != {'value'}:
+        return False
+    field, client = match.groups()
+    if field == 'mode':
+        return value['value'] in ('recent', 'project')
+    return value['value'] in SOURCES.get(client.split(':')[0], ())
+
+
 def _record(revision, values):
-    if type(revision) is not int or revision < 0 or not isinstance(values, dict) or set(values) - KEYS:
+    if type(revision) is not int or revision < 0 or not isinstance(values, dict):
         raise ValueError('显示设置格式无效')
     if any(not isinstance(value, dict) for value in values.values()):
         raise ValueError('显示设置必须为对象')
+    if not all(_valid_setting(key, value) for key, value in values.items()):
+        raise ValueError('显示设置请求无效')
     _validate(values)
     record = {'revision': revision, 'values': values}
     try:
@@ -100,7 +119,7 @@ class DisplayPreferences:
 
     def update(self, body):
         if (not isinstance(body, dict) or set(body) - {'key', 'value', 'ifAbsent'} or
-                not isinstance(body.get('key'), str) or body['key'] not in KEYS or
+                not isinstance(body.get('key'), str) or
                 not isinstance(body.get('value'), dict) or type(body.get('ifAbsent', False)) is not bool):
             raise ValueError('显示设置请求无效')
         # Validate even an ignored import: this endpoint accepts display JSON only.

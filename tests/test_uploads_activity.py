@@ -2,6 +2,7 @@ import base64
 import copy
 import http.client
 import json
+import os
 import time
 import unittest
 import uuid
@@ -368,6 +369,40 @@ class UploadActivityTests(unittest.TestCase):
             with session.condition:
                 session.state = evidence_state;session.changed()
             self.assertEqual(Path(self.bridge.desktop_image_preview(THREAD, image_id)[0]['previewPath']), outside.resolve())
+
+    def test_image_reads_follow_visible_saved_prefix_but_not_superseded_turns(self):
+        session = self.bridge.session(THREAD)
+        workspace = self.root / 'workspace'
+        workspace.mkdir(exist_ok=True)
+        image = workspace / 'earlier.png'
+        image.write_bytes(PNG)
+        # Artifact IDs use host-normalized paths. Desktop previews use the resolved path spelling.
+        artifact_id = hashlib.sha256(os.path.normcase(str(image.resolve())).encode()).hexdigest()
+        identifier = hashlib.sha256(str(image.resolve()).encode()).hexdigest()
+        viewed = self.root / 'viewed.png'
+        viewed.write_bytes(PNG)
+        view_id = hashlib.sha256(str(viewed.resolve()).encode()).hexdigest()
+        saved = {'turnId': 'earlier', 'status': 'completed', 'items': [
+            {'type': 'userMessage', 'id': 'ask', 'content': [{'type': 'localImage', 'path': str(image)}]},
+            {'type': 'ImageView', 'id': 'view', 'path': str(viewed)},
+            {'type': 'agentMessage', 'id': 'reply', 'text': f'![earlier]({image})'}]}
+        last = {'turnId': 'last', 'status': 'inProgress', 'items': []}
+        with session.condition:
+            session.state = {'id': THREAD, 'cwd': str(workspace), 'turns': [last],
+                             'turnsPagination': {'hasLoadedOldest': False}}
+            session.set_history({'id': THREAD, 'cwd': str(workspace), 'turns': [saved, last]})
+            session.changed()
+        self.assertEqual(self.bridge.artifact(THREAD, artifact_id)['path'], image)
+        for key, target in ((identifier, image), (view_id, viewed)):
+            self.assertEqual(Path(self.bridge.desktop_image_preview(THREAD, key)[0]['previewPath']), target)
+        with session.condition:
+            session.state['turns'].insert(0, dict(saved, items=[]))
+            session.changed()
+        with self.assertRaises(KeyError):
+            self.bridge.artifact(THREAD, artifact_id)
+        for key in (view_id, identifier):
+            with self.assertRaises(KeyError):
+                self.bridge.desktop_image_preview(THREAD, key)
 
     def test_timeline_annotates_only_ledger_image_attachments(self):
         image = self.upload('photo.png', PNG)

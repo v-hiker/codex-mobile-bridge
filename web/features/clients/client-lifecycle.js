@@ -4,6 +4,8 @@ const ClientIdentity=(()=>{
   const entry=id=>typeof id==='string'&&/^(claude|deepseek):[0-9a-f]{32}$/.test(id);
   const family=id=>entry(id)?id.split(':')[0]:typeof id==='string'&&/^wsl-claude:[0-9a-f]{32}$/.test(id)?'claude':typeof id==='string'&&/^(codex|wsl):[0-9a-f]{32}$/.test(id)?'codex':id;
   const desktop=id=>entry(id)||['claude','deepseek','zcode','antigravity'].includes(id);
+  const codexSsh=(host,provider)=> (!provider||provider==='codex')&&typeof host==='string'&&host.length>0&&
+    host!=='local'&&!host.startsWith('codex:')&&!host.startsWith('wsl:');
   function path(id,action,sessionId=null,extra={}){
     if(!desktop(id))throw Error('未知客户端接入');
     const query=new URLSearchParams(extra);
@@ -11,7 +13,7 @@ const ClientIdentity=(()=>{
     if(entry(id))query.set('entry',id);
     return '/api/desktop-sessions/'+family(id)+'/'+action+(query.toString()?'?'+query:'');
   }
-  return {entry,family,desktop,path};
+  return {entry,family,desktop,codexSsh,path};
 })();
 const ClientLifecycle=(()=>{
   let sequence=0;
@@ -24,7 +26,7 @@ const ClientLifecycle=(()=>{
     const background=client.backgroundRunning&&client.mainRunning===false,ready=client.connected===true||setup==='session-access'||client.pipeReady===true;
     let label,reason=client.reason||'',pending=false,action=false;
     if(setup==='recovery-required'||(background&&!waiting&&!client.pendingEnable))label=background?'后台运行，桌面未打开':'需要恢复连接';
-    else if(ready)label='已连接';
+    else if(ready){label='已连接';if(reason==='接入配置已就绪')reason='';}
     else if(client.pendingEnable){const wsl=['wsl-cli','wsl-claude-cli'].includes(client.kind);label=wsl?'正在连接，请稍候…':'正在启动应用…';reason=wsl?'正在启动 WSL 并读取接入状态。':'正在等待客户端连接，完成后会自动显示聊天。';pending=true;}
     else if(waiting){label=({'needs-screen-saver':'等待退出屏保','needs-unlock':'等待解锁','needs-desktop':'等待桌面恢复'})[setup]||
       (stage==='starting'?'正在启动应用…':'正在连接，请稍候…');pending=true;}
@@ -55,12 +57,14 @@ const ClientLifecycle=(()=>{
     const payload={provider:client.kind==='wsl-claude-cli'?'claude':'codex',entry:client.id,action:'connect'};
     return request(signal=>operation(payload,signal),options);
   }
-  function request(operation,{timeout=45000,uncertain=true,message='操作结果尚未确认，请刷新状态后再重试。'}={}){
+  function request(operation,{timeout=45000,uncertain=true,message='操作结果尚未确认，请刷新状态后再重试。',signal}={}){
     const controller=typeof AbortController!=='undefined'?new AbortController():null;let timer;
+    const abort=()=>controller?.abort();
+    if(signal?.aborted)abort();else signal?.addEventListener('abort',abort,{once:true});
     return new Promise((resolve,reject)=>{
       timer=setTimeout(()=>{reject(Object.assign(Error(message),{uncertain}));controller?.abort();},timeout);
       try{Promise.resolve(operation(controller?.signal)).then(resolve,reject);}catch(error){reject(error);}
-    }).finally(()=>clearTimeout(timer));
+    }).finally(()=>{clearTimeout(timer);signal?.removeEventListener('abort',abort);});
   }
   async function toggleRequest(client,payload,operation,options){
     const supported=client?.id==='codex'&&client.quitConfirmationSupported===true&&payload.enabled===false&&payload.quitDesktop===true&&!payload.forceDesktop;
@@ -180,7 +184,9 @@ const ClientLifecycle=(()=>{
       current=client;onSelect=select;const modes=connectionModes(client),next=modes.map(mode=>mode.id).join('|');field.hidden=modes.length<2;title.textContent=BridgeI18n.t('连接方式');
       for(const mode of modes){
         let button=buttons.get(mode.id);if(!button){button=document.createElement('button');button.type='button';button.dataset.connectionMode=mode.id;button.onclick=()=>{if(!button.disabled)onSelect?.(mode.id);};buttons.set(mode.id,button);}
-        const selected=mode.id===current.connectionMode;button.textContent=BridgeI18n.t(mode.label);button.setAttribute('aria-pressed',String(selected));button.disabled=disabled||mode.available===false||mode.configured!==true||selected&&connection(current).ready;button.title=BridgeI18n.t(mode.reason||mode.description||'');
+        const selected=mode.id===current.connectionMode,label=BridgeI18n.t(mode.label);
+        if(button.textContent!==label)button.textContent=label;
+        button.setAttribute('aria-pressed',String(selected));button.disabled=disabled||mode.available===false||mode.configured!==true||selected&&connection(current).ready;button.title=BridgeI18n.t(mode.reason||mode.description||'');
       }
       if(order!==next){options.replaceChildren(...modes.map(mode=>buttons.get(mode.id)));order=next;}
       const selected=modes.find(mode=>mode.id===client?.connectionMode),messages=[selected?.description,...modes.filter(mode=>mode.available===false||mode.configured!==true).map(mode=>mode.reason||'请先在电脑网关中配置此连接方式。')].filter(Boolean);

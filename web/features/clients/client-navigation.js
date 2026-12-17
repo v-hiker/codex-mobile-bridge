@@ -629,6 +629,12 @@ function chatProjectSummary(node,project,row,count=0){
 function isCodexEntry(id){return typeof id==='string'&&/^(?:wsl|codex):[0-9a-f]{32}$/.test(id);}
 function isCodexClient(id){return id==='codex'||isCodexEntry(id);}
 
+// Keep the pressed text node alive across status refreshes. Replacing it
+// between pointerdown and pointerup can cancel the click in WebKit.
+function updateNavigationLabel(node,label){
+  if(node.textContent!==label)node.textContent=label;
+}
+
 class ClientNavigation {
   constructor({view,request,notify}) {
     Object.assign(this,{view,request,notify});this.clients=[];this.revision=0;this.pending=new Set();this.restoreClientSelection();
@@ -690,6 +696,13 @@ class ClientNavigation {
     mobileShortcutsRow.append(mobileShortcutsCaption,mobileShortcutsBox);this.mobileShortcutsRow=mobileShortcutsRow;this.mobileShortcutsBox=mobileShortcutsBox;
     const messageAction=document.getElementById('open-message-management'),oldMessageRow=messageAction.parentElement;
     this.settingsActions.append(...['cli-connections-button','history-transfer-open','transfer-usage','open-message-management'].map(id=>document.getElementById(id)));
+    const markRead=make('全部已读',async()=>{
+      if(!this.provider||markRead.disabled)return;
+      markRead.disabled=true;
+      try{await this.markAllRead();}finally{markRead.disabled=false;}
+    });
+    markRead.id='mark-all-read';markRead.hidden=true;this.heading.querySelector('.list-actions').prepend(markRead);
+    this.view.onIndicatorsChanged=()=>this.syncReadAction();
     if(!oldMessageRow.children.length)oldMessageRow.remove();
     this.initSettingsDialog(settings,{preferences,oldShortcuts,switchPreferences,bottomShortcutRows,swipeRow,desktopFooterRow,mobileSwitchRow,mobileShortcutsRow});
     this.bindSettingsShortcut();
@@ -1138,6 +1151,7 @@ class ClientNavigation {
     if(data.instanceError&&data.instanceError!==this.instanceError)this.notify(data.instanceError);this.instanceError=data.instanceError||'';
     this.clientsKnown=true;
     this.clients=data.clients;this.wslSupported=data.wslSupported??this.wslSupported;this.gatewayRunning=data.gatewayRunning??this.gatewayRunning;
+    this.enabledClients=this.managementClients().filter(client=>client.enabled).map(client=>client.id);
     this.windowsSession=data.windowsSession??this.windowsSession;
     this.syncViewClients();
     this.syncSwitchPreferences();
@@ -1190,11 +1204,45 @@ class ClientNavigation {
     await this.onApplicationChange?.(previous,id,{activate,loadList,...(id==='codex'?{host:host||'local'}:{})});await ready;
   }
   acknowledgeList(provider,value){
-    if(provider?.startsWith('wsl:')||this.listReadDone||provider!==this.provider||document.hidden||document.getElementById('app').hidden||value.connected===false||value.complete===false||value.unavailableHosts?.length)return;
+    if(provider?.startsWith('wsl:')||provider!==this.provider||document.hidden||document.getElementById('app').hidden||value.connected===false||value.complete===false||value.unavailableHosts?.length)return;
     const list=isCodexClient(provider)?this.sidebar:this.view.list;if(list?.getBoundingClientRect().width===0)return;
     const visit=this.listVisit;const read=value.notificationRead;if(!read||!Number.isSafeInteger(read.cursor))return;
+    const client=this.activeClient();
+    const body={provider,streamId:read.streamId,through:read.cursor,...(provider==='codex'?{entry:client}:{})};
+    this.listBookmark={client,visit,body};
+    if(this.listReadDone)return;
     this.listReadDone=true;
-    this.request('/api/mobile/events/read',{provider,streamId:read.streamId,through:read.cursor}).catch(()=>{if(this.provider===provider&&this.listVisit===visit)this.listReadDone=false;});
+    this.request('/api/mobile/events/read',body).catch(()=>{if(this.provider===provider&&this.listVisit===visit)this.listReadDone=false;});
+  }
+  syncReadAction(){
+    const rows=isCodexClient(this.provider)?document.getElementById('sessions'):this.view.rowsRoot;
+    document.getElementById('mark-all-read').hidden=!this.provider||!rows.querySelector(
+      '.session-indicator.completed,.session-indicator.ended,.session-indicator.unknown');
+  }
+  async markAllRead(){
+    const client=this.activeClient(),provider=this.provider,visit=this.listVisit,bookmark=this.listBookmark;
+    const current=()=>client===this.activeClient()&&visit===this.listVisit&&!document.hidden&&!document.getElementById('app').hidden;
+    if(!client||!current())return;
+    const count=this.readIndicators(client);
+    if(window.OfflineChatReader?.enabled||window.OfflineChatReader?.cold){
+      this.notify(count?'已清除本机未读标记':'暂无未读标记');return;
+    }
+    try{
+      // A completion can repaint the dots without a complete list reload. For
+      // an explicit click take a fresh cursor, without requesting event bodies.
+      const {streamId,cursor}=await this.request('/api/mobile/events?after='+Number.MAX_SAFE_INTEGER);
+      if(!current())return;
+      const previous=bookmark?.client===client&&bookmark.visit===visit?bookmark.body:null;
+      if(!streamId||typeof streamId!=='string'||!Number.isSafeInteger(cursor)||cursor<0||
+         previous&&(streamId!==previous.streamId||cursor<previous.through))throw Error('Invalid inbox checkpoint');
+      await this.request('/api/mobile/events/read',{provider,streamId,through:cursor,...(provider==='codex'?{entry:client}:{})});
+      if(current())this.notify('当前客户端已全部标为已读');
+    }catch{
+      if(current()){
+        this.listReadDone=false;
+        this.notify('本机未读标记已清除，刷新列表可重试通知同步');
+      }
+    }
   }
   acknowledgeChat(host,threadId,read){
     if(document.hidden||document.getElementById('app').hidden||!read||read.host!==host||read.threadId!==threadId||
@@ -1311,7 +1359,7 @@ class ClientNavigation {
     const collapsed=this.preference('chat-list-collapsed',undefined,false),label=BridgeI18n.t(collapsed?'展开聊天列表':'收起聊天列表');
     if(collapsed&&(this.sidebar.contains(document.activeElement)||this.view.list.contains(document.activeElement)))this.listToggle.focus();
     document.getElementById('app').classList.toggle('chat-list-collapsed',collapsed);
-    this.listToggle.textContent=collapsed?'›':'‹';this.listToggle.title=label;this.listToggle.setAttribute('aria-label',label);this.listToggle.setAttribute('aria-expanded',String(!collapsed));
+    updateNavigationLabel(this.listToggle,collapsed?'›':'‹');this.listToggle.title=label;this.listToggle.setAttribute('aria-label',label);this.listToggle.setAttribute('aria-expanded',String(!collapsed));
   }
   paint(){
     this.paintChatList();
@@ -1345,9 +1393,12 @@ class ClientNavigation {
     if(this.footerDisclosure&&compactDesktop&&showFooter)this.footerDisclosure.open=true;
     const dockState=this.navigation?.hidden?'none':(!this.footer.hidden&&!this.switchDock.hidden)?'both':!this.switchDock.hidden?'pill':!this.footer.hidden?'functions':'none';
     if(document.documentElement?.dataset)document.documentElement.dataset.mobileDock=dockState;
-    this.account.textContent=BridgeI18n.t('账号管理');this.account.removeAttribute('data-i18n');this.notifications.textContent=BridgeI18n.language()==='en'?'Push alerts':'第三方通知';this.notifications.removeAttribute('data-i18n');this.notifications.setAttribute('aria-label',BridgeI18n.t('第三方通知'));this.home.textContent=BridgeI18n.language()==='en'?'Computers':'返回电脑列表';
+    const alerts=BridgeI18n.language()==='en'?'Push alerts':'第三方通知';
+    updateNavigationLabel(this.account,BridgeI18n.t('账号管理'));this.account.removeAttribute('data-i18n');
+    updateNavigationLabel(this.notifications,alerts);this.notifications.removeAttribute('data-i18n');this.notifications.setAttribute('aria-label',BridgeI18n.t('第三方通知'));
+    updateNavigationLabel(this.home,BridgeI18n.language()==='en'?'Computers':'返回电脑列表');
     if(this.settingsAccounts){this.settingsAccounts.textContent=BridgeI18n.t('账号管理');this.settingsAccounts.setAttribute('aria-label',BridgeI18n.t('账号管理'));}
-    this.switchToggle.textContent=BridgeI18n.t(collapsed?'显示底部 APP 图标':'隐藏底部 APP 图标');this.switchToggle.setAttribute('aria-expanded',String(!collapsed));this.switchToggle.setAttribute('aria-label',BridgeI18n.t(collapsed?'展开应用图标':'收起应用图标'));this.switchToggle.title=this.switchToggle.getAttribute('aria-label');this.settingsNotifications.textContent=BridgeI18n.language()==='en'?'Push alerts':'第三方通知';
+    updateNavigationLabel(this.switchToggle,BridgeI18n.t(collapsed?'显示底部 APP 图标':'隐藏底部 APP 图标'));this.switchToggle.setAttribute('aria-expanded',String(!collapsed));this.switchToggle.setAttribute('aria-label',BridgeI18n.t(collapsed?'展开应用图标':'收起应用图标'));this.switchToggle.title=this.switchToggle.getAttribute('aria-label');updateNavigationLabel(this.settingsNotifications,alerts);
     const hostText=this.computerName?.textContent?.trim();
     this.clientPicker.title=hostText?[badgeName,hostText].join(' · '):badgeName;
     this.clientPicker.disabled=enabled.length<2&&!window.BridgeMobileChannels;switchChanged ||= switchWasHidden!==this.switchDock.hidden;
@@ -1355,6 +1406,7 @@ class ClientNavigation {
     visible.forEach((client,index)=>{let button=this.switchNodes.get(client.id);if(!button){button=document.createElement('button');button.type='button';button.dataset.clientId=client.id;button.onclick=()=>this.choose(client.id).catch(e=>this.notify(e.message));this.switchNodes.set(client.id,button);}if(button.dataset.name!==client.name){button.replaceChildren(this.icon(client.id),document.createTextNode(client.name));button.dataset.name=client.name;switchChanged=true;}button.classList.toggle('selected',client.id===this.activeClient());button.setAttribute('aria-pressed',String(client.id===this.activeClient()));if(this.switcher.children[index]!==button){this.switcher.insertBefore(button,this.switcher.children[index]||null);switchChanged=true;}});
     if(switchChanged)this.restoreSwitchPosition();else this.paintSwitchOverflow();this.paintClientPicker();
     document.getElementById('desktop-backend').hidden=true;
+    this.syncReadAction();
     document.getElementById('new-chat').disabled=!provider||row?.capabilities?.create===false||this.view.previewOnly===true;document.getElementById('new-chat').hidden=false;
     this.sidebar.classList.toggle('no-client',!provider);document.getElementById('app').classList.toggle('no-enabled-client',!provider);
     let empty=this.sidebar.querySelector('.no-client-message');if(!empty){empty=document.createElement('p');empty.className='no-client-message muted';empty.dataset.i18n='尚未启用应用，请打开应用管理。';this.heading.after(empty);}empty.textContent=BridgeI18n.t(empty.dataset.i18n||'尚未启用应用，请打开应用管理。');empty.hidden=!!provider;this.renderManager();
@@ -1382,8 +1434,12 @@ class ClientNavigation {
     dialog.addEventListener('close',()=>{this.clientPicker.setAttribute('aria-expanded','false');this.pickerDialog=null;this.pickerRows=null;this.clientPicker.focus();},{once:true});dialog.showModal();this.paintClientPicker();window.BridgeMobileChannels?.mount(dialog);
   }
   paintClientPicker(){
-    if(!this.pickerDialog?.open)return;this.pickerRows.replaceChildren();
-    for(const client of this.clients.filter(row=>row.enabled)){const button=document.createElement('button'),name=document.createElement('span'),check=document.createElement('span');button.type='button';button.dataset.clientId=client.id;name.textContent=client.name;check.textContent=client.id===this.activeClient()?'✓':'';check.setAttribute('aria-hidden','true');button.setAttribute('aria-pressed',String(client.id===this.activeClient()));button.append(this.icon(client.id),name,check);button.onclick=()=>{this.pickerDialog.close();this.choose(client.id).catch(error=>this.notify(error.message));};this.pickerRows.append(button);}
+    if(!this.pickerDialog?.open)return;
+    const clients=this.clients.filter(row=>row.enabled);
+    const signature=JSON.stringify([this.activeClient(),clients.map(({id,name})=>[id,name])]);
+    if(this.pickerRows.dataset.signature===signature)return;
+    this.pickerRows.dataset.signature=signature;this.pickerRows.replaceChildren();
+    for(const client of clients){const button=document.createElement('button'),name=document.createElement('span'),check=document.createElement('span');button.type='button';button.dataset.clientId=client.id;name.textContent=client.name;check.textContent=client.id===this.activeClient()?'✓':'';check.setAttribute('aria-hidden','true');button.setAttribute('aria-pressed',String(client.id===this.activeClient()));button.append(this.icon(client.id),name,check);button.onclick=()=>{this.pickerDialog.close();this.choose(client.id).catch(error=>this.notify(error.message));};this.pickerRows.append(button);}
   }
   managementState(client){
     if(this.operationFailures?.get(client.id)?.uncertain)return '结果待确认';
@@ -1411,15 +1467,16 @@ class ClientNavigation {
           parent=groups.get(client.parentId);
         }
         const row=document.createElement('div');row.className='client-management-row';row.dataset.clientId=client.id;
-        const text=document.createElement('span'),name=document.createElement('strong'),description=client.description?document.createElement('small'):null,status=document.createElement('small'),reason=document.createElement('small'),control=document.createElement('span'),label=document.createElement('span'),toggle=document.createElement('button');
-        status.setAttribute('role','status');text.append(name);if(description)text.append(description);text.append(status,reason);
-        let methodsControl=null;
-        if(ClientLifecycle.connectionModes(client).length>1){const methods=document.createElement('div');text.append(methods);methodsControl=ClientLifecycle.mountConnectionModes(methods);}
+        const text=document.createElement('span'),name=document.createElement('strong'),description=client.description?document.createElement('small'):null,status=document.createElement('small'),reason=document.createElement('small'),control=document.createElement('span'),label=document.createElement('span'),toggle=document.createElement('button'),actions=document.createElement('span');
+        status.setAttribute('role','status');reason.className='client-management-reason';text.append(name);if(description)text.append(description);text.append(status);
+        let methodsControl=null,methods=null;
+        if(ClientLifecycle.connectionModes(client).length>1){methods=document.createElement('div');methods.className='client-management-methods';methodsControl=ClientLifecycle.mountConnectionModes(methods);}
         control.className='client-management-control';label.className='client-toggle-status';label.setAttribute('role','status');
+        actions.className='client-management-actions';
         toggle.type='button';toggle.className='client-management-switch';toggle.setAttribute('role','switch');toggle.append(document.createElement('span'));
-        control.append(toggle,label);row.append(this.icon(client.id),text,control);
+        control.append(toggle,label);row.append(this.icon(client.id),text,reason);if(methods)row.append(methods);row.append(actions,control);
         if(parent)parent.append(row);else top.push(row);
-        const entry={row,name,description,status,reason,control,toggle,label,methodsControl,actionEntries:[],client};
+        const entry={row,name,description,status,reason,control,actions,toggle,label,methodsControl,actionEntries:[],client};
         toggle.onclick=()=>this.toggle(entry.client.id,!entry.client.enabled).catch(error=>this.notify(error.message));
         rows.set(client.id,entry);
       }
@@ -1429,15 +1486,16 @@ class ClientNavigation {
     for(const client of clients){
       const entry=manager.rows.get(client.id);if(!entry)continue;
       entry.client=client;
-      const {name,description,status,reason,control,toggle,label,methodsControl}=entry;
+      const {name,description,status,reason,actions,toggle,label,methodsControl}=entry;
       const state=this.connection(client),failure=this.operationFailures?.get(client.id),message=failure?ClientLifecycle.failureMessage(failure):state.reason;
       const nextName=client.parentId==='codex'&&client.id==='codex'?'APP / CLI':client.name;
       if(name.textContent!==nextName)name.textContent=nextName;
       if(description){const descText=BridgeI18n.t(client.description);if(description.textContent!==descText)description.textContent=descText;}
-      const statusText=BridgeI18n.t(state.label)+(state.modeLabel?' · '+BridgeI18n.t(state.modeLabel):'');
+      const statusText=BridgeI18n.t(state.label)+(state.modeLabel?' / '+BridgeI18n.t(state.modeLabel):'');
       if(status.textContent!==statusText)status.textContent=statusText;
       status.setAttribute('aria-busy',String(state.waiting));
       status.classList.toggle('client-connection-waiting',state.waiting);
+      status.classList.toggle('client-ready',state.ready&&!failure);
       status.dataset.status=state.ready?'ready':state.error?'error':state.waiting?'waiting':client.running?'running':'idle';
       const reasonText=BridgeI18n.t(message);
       if(reason.textContent!==reasonText)reason.textContent=reasonText;
@@ -1448,15 +1506,13 @@ class ClientNavigation {
       toggle.setAttribute('aria-label',BridgeI18n.t('启用')+' '+client.name);
       toggle.setAttribute('aria-busy',String(this.pending.has(client.id)));
       toggle.disabled=(!client.enabled&&!(client.selectable??client.configured))||this.pending.size>0||!!this.choosing||this.hasUncertain();
+      label.hidden=!toggle.disabled&&this.gatewayRunning!==false;
       methodsControl?.update(client,{disabled:this.pending.size>0||!!this.choosing||this.hasUncertain(),select:mode=>this.selectConnectionMode(client.id,mode).catch(error=>this.notify(error.message))});
       const actionSpecs=[];
       if(!window.BridgeSharedRelay&&!failure&&(state.canConnectWsl||this.connectingWsl===client.id)&&this.gatewayRunning!==false){
         actionSpecs.push({key:'wsl',className:'client-action-primary',text:BridgeI18n.t(this.connectingWsl===client.id?'正在连接，请稍候…':'启动并连接 WSL'),disabled:this.pending.size>0||!!this.choosing||this.hasUncertain(),onClick:()=>this.connectWsl(client.id).catch(error=>this.notify(error.message))});
       }
       const family=ClientIdentity.family(client.id),restartable=['codex','deepseek','claude'].includes(family)&&!['wsl-cli','wsl-claude-cli'].includes(client.kind)&&client.bindingMode!=='manual'&&client.canQuitDesktop!==false&&this.gatewayRunning!==false&&client.installed!==false&&client.running===true&&(client.enabled||(client.selectable??client.configured))&&!state.waiting&&!failure&&!state.canInitialize&&!state.canStartDesktop&&(family!=='deepseek'||state.ready||client.canForceQuit===true);
-      if(client.enabled){
-        actionSpecs.push({key:'open',className:'client-action-primary',text:BridgeI18n.t('查看聊天'),disabled:false,onClick:()=>{manager.dialog.close();this.choose(client.id).catch(error=>this.notify(error.message));}});
-      }
       if(restartable){
         const reconnectRestart=!state.ready||client.desktopRestartRecommended===true;
         actionSpecs.push({key:'restart',className:reconnectRestart?'client-action-primary':'client-action-secondary',text:BridgeI18n.t(reconnectRestart?'重启并接入':'重启 App'),disabled:this.pending.size>0||!!this.choosing||this.hasUncertain(),onClick:()=>this.restart(client.id).catch(error=>this.notify(error.message))});
@@ -1484,18 +1540,21 @@ class ClientNavigation {
         entry.actionEntries.forEach((item,idx)=>{const spec=actionSpecs[idx],button=item.button;if(button.className!==spec.className)button.className=spec.className;if(button.textContent!==spec.text)button.textContent=spec.text;button.disabled=!!spec.disabled;button.onclick=spec.onClick;});
       }else{
         entry.actionEntries=actionSpecs.map(spec=>{const button=document.createElement('button');button.type='button';button.className=spec.className;button.textContent=spec.text;button.disabled=!!spec.disabled;button.onclick=spec.onClick;return {key:spec.key,button};});
-        control.replaceChildren(toggle,label,...entry.actionEntries.map(item=>item.button));
+        actions.replaceChildren(...entry.actionEntries.map(item=>item.button));
       }
     }
+    if(note.parentElement&&this.gatewayRunning===false)note.parentElement.open=true;
     const nextNote=BridgeI18n.t(this.gatewayRunning===false?'网关未启动，开关仅保存下次启动时的选择，不会打开或退出应用。':'安装和登录请在电脑端完成。关闭接入可保留或退出电脑 App。macOS Claude 默认后台启动并尝试恢复已有连接；“初始化连接”经确认后使用电脑前台。Windows 优先尝试后台初始化。')+' '+BridgeI18n.t(ClientLifecycle.sessionNotice(this.windowsSession));
     if(note.textContent!==nextNote)note.textContent=nextNote;
   }
   openManager(){
     if(this.manager?.dialog.open)return;
-    const dialog=this.view.dialog('应用管理'),list=document.createElement('div'),note=document.createElement('p');note.className='muted';
-    dialog.classList?.add?.('client-management-dialog');
+    const dialog=this.view.dialog('应用管理'),list=document.createElement('div'),note=document.createElement('p');
+    dialog.classList?.add?.('client-manager','client-management-dialog');list.className='client-management-list';note.className='muted';
+    const help=document.createElement('details'),summary=document.createElement('summary');
+    help.className='client-management-help';summary.textContent=BridgeI18n.t('查看详情');help.append(summary,note);
     if(this.wslSupported){const scan=document.createElement('button');scan.type='button';scan.className='client-management-scan';scan.textContent=BridgeI18n.t('扫描 WSL 应用');scan.onclick=()=>this.scanWsl(scan);dialog.append(scan);}
-    const title=dialog.querySelector('.picker-head h2');title.classList.add('dialog-content-start');title.tabIndex=-1;title.autofocus=true;dialog.append(list,note);this.manager={dialog,list,note};
+    const title=dialog.querySelector('.picker-head h2');title.classList.add('dialog-content-start');title.tabIndex=-1;title.autofocus=true;dialog.append(list,help);this.manager={dialog,list,note};
     this.createNetworkAdaptation();
     dialog.addEventListener('close',()=>{if(this.manager?.dialog===dialog)this.manager=null;});dialog.showModal();this.renderManager();this.refresh();this.readNetworkAdaptation();
   }

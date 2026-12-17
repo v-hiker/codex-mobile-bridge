@@ -4,6 +4,7 @@ import hashlib
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -94,10 +95,19 @@ with zipfile.ZipFile(work/'unsigned.apk','a') as archive:
     archive.write(ROOT/'mobile/NOTICE.md','assets/NOTICE.md')
     archive.write(ROOT/'mobile/licenses/ZXing-LICENSE.txt','assets/ZXing-LICENSE.txt')
 run(build_tools/'zipalign','-f','4',work/'unsigned.apk',work/'aligned.apk')
+# Test the actual packaged DEX. Keeping the method name alone does not expose it to WebView.
+dump = subprocess.check_output([build_tools/'dexdump', '-a', work/'aligned.apk'], env=env, cwd=ROOT)
+local_host = b'Lio/github/try2love/codexbridge/OfflinePages$LocalHost;'
+descriptor = re.search(rb"Class descriptor\s*:\s*'" + re.escape(local_host) + rb"'", dump)
+annotations = dump[:descriptor.start()].rsplit(b'Class descriptor', 1)[-1] if descriptor else b''
+if not re.search(
+        rb"Annotations on method #\d+ 'postMessage'\s+VISIBILITY_RUNTIME Landroid/webkit/JavascriptInterface;", annotations):
+    raise SystemExit('Missing runtime @JavascriptInterface on OfflinePages.LocalHost.postMessage')
+del dump, annotations
 default_dir = ROOT/'dist'/('mobile-fork' if options.variant == 'fork' else 'mobile-preview')
 out = (options.output_dir or default_dir).resolve()
 out.mkdir(parents=True,exist_ok=True)
-version = json.loads((ROOT/'package.json').read_text())['version']
+version = json.loads((ROOT/'package.json').read_text(encoding='utf-8'))['version']
 apk = out/('Codex-Mobile-Bridge-'+version+'-Android.apk')
 run(build_tools/'apksigner','sign','--ks',key,'--ks-pass','env:'+options.store_pass_env,'--out',apk,work/'aligned.apk')
 run(build_tools/'apksigner','verify','--verbose',apk)

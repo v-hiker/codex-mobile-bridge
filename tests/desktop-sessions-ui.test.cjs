@@ -48,6 +48,7 @@ function fixture({storage=new Map(),sessionStore=new Map()}={}){
   insertBefore(n,next){n.remove();n.parentElement=this;const i=this.children.indexOf(next);this.children.splice(i<0?this.children.length:i,0,n);}
   add(option){this.append(option);if(this.children.length===1)this.value=option.value;}
   setAttribute(k,v){this.attributes[k]=String(v);if(k==='class')this.className=v;if(k.startsWith('data-'))this.dataset[k.slice(5).replace(/-([a-z])/g,(_,c)=>c.toUpperCase())]=v;}
+  hasAttribute(k){return Object.hasOwn(this.attributes,k);}
   getAttribute(k){return this.attributes[k];}removeAttribute(k){delete this.attributes[k];}addEventListener(type,fn){this['on'+type]=fn;}removeEventListener(type,fn){if(this['on'+type]===fn)this['on'+type]=null;}
   matches(selector){return selector.split(',').some(s=>{s=s.trim();if(s==='input:checked')return this.tagName==='INPUT'&&this.checked;if(s.startsWith('.'))return s.slice(1).split('.').every(name=>this.classList.contains(name));if(s.startsWith('#'))return this.id===s.slice(1);const attr=s.match(/^\[([^=\]]+)(?:="?([^"\]]+)"?)?\]$/);if(attr){const value=attr[1].startsWith('data-')?this.dataset[attr[1].slice(5).replace(/-([a-z])/g,(_,c)=>c.toUpperCase())]:this.attributes[attr[1]];return attr[2]===undefined?value!==undefined:value===attr[2];}return this.tagName===s.toUpperCase();});}
   closest(selector){return this.matches(selector)?this:this.parentElement?.closest(selector)||null;}
@@ -265,7 +266,10 @@ test('ZCode project image exposes both the shared image viewer and the session f
 test('shared task indicator separates native work, approvals, stale reads and completion',async()=>{
  const ui=await opened(),view=ui.view,apply=(status,requests=[])=>view.applyDetail({connected:true,session:{id:'a',title:'Chat',status,requests},messages:[]});
  apply('active');assert.equal(view.progress.dataset.state,'working');assert.equal(view.progress.hidden,false);assert.ok(view.messageList.children.includes(view.progress));
- apply('active',[{id:'approval',tool:'Confirm',input:{}}]);assert.equal(view.progress.dataset.state,'waiting');
+ const showProgress=(focus,requests=[])=>view.applyDetail({connected:true,session:{id:'a',status:'active',requests,liveProgress:{focus,steps:[{title:'Run tests',status:'in_progress'}]}},messages:[]});
+ showProgress('Read files');assert.match(view.progress.textContent,/Read files/);
+ showProgress('');assert.match(view.progress.textContent,/Run tests/);
+ showProgress('Read files',[{id:'approval',tool:'Confirm',input:{}}]);assert.equal(view.progress.dataset.state,'waiting');assert.doesNotMatch(view.progress.textContent,/Read files/);
  view.staleDetail();assert.equal(view.progress.dataset.state,'unknown');assert.doesNotMatch(view.progress.textContent,/正在工作/);
  apply('blocked');assert.equal(view.progress.dataset.state,'blocked');apply('idle');assert.equal(view.progress.hidden,true);
  view.provider='future-agent';apply('active');assert.equal(view.progress.dataset.state,'working');assert.match(view.progress.textContent,/future-agent/);
@@ -529,7 +533,15 @@ test('project rows contain only the title while recent rows retain source and lo
  assert.equal(view.rowsRoot.querySelectorAll('.session').find(node=>node.dataset.id==='wsl').querySelector('small').textContent,'Ubuntu · /wsl');
  assert.equal(view.rowsRoot.querySelectorAll('.session').find(node=>node.dataset.id==='wsl').querySelector('.ds-session-type').textContent,'CLI · WSL');
 });
-test('Claude type choice survives provider switches but not loss of that type',async()=>{
+test('a partial list never erases the preferred Claude source',async()=>{
+ const {view}=fixture();await view.choose('claude',{loadList:false});
+ const code={id:'code',title:'Code',backend:'code'},cli={id:'cli',title:'CLI',backend:'cli'};
+ view.rows=[code,cli];view.renderList();view.surface.value='code';view.surface.onchange();
+ for(const partial of [[],[cli]]){view.rows=partial;view.renderList();assert.equal(view.surface.hidden,true);}
+ view.rows=[code,cli];view.renderList();assert.equal(view.surface.value,'code');
+ assert.deepEqual(view.rowsRoot.querySelectorAll('.session').map(n=>n.dataset.id),['code']);
+});
+test('Claude type choice survives provider switches',async()=>{
  const ui=fixture();ui.setHandler(async url=>({sessions:url.includes('/claude/')?[{id:'code',title:'Code',backend:'code'},{id:'cowork',title:'Cowork',backend:'cowork'}]:[]}));await ui.view.choose('claude');ui.view.surface.value='cowork';ui.view.surface.onchange();await ui.view.choose('deepseek');assert.equal(ui.view.surface.hidden,true);await ui.view.choose('claude');assert.equal(ui.view.surface.value,'cowork');assert.deepEqual(ui.view.rowsRoot.querySelectorAll('.session').map(n=>n.dataset.id),['cowork']);
 });
 test('workspace tabs use the real Workbench provider routes and split behavior',async()=>{
@@ -2605,7 +2617,6 @@ test('project list renders empty server-discovered native projects without remov
  added.add('antigravity',{projectKey:'app:E:\\proj\\Active',host:'local',cwd:'E:\\proj\\Active',projectName:'Active'});
  added.add('antigravity',{projectKey:'app:E:\\proj\\ZeroServer',host:'local',cwd:'e:/proj/zeroserver/',projectName:'ZeroServerDup',surface:'app'});
  added.add('antigravity',{projectKey:'app:E:\\proj\\ManualOnly',host:'local',cwd:'E:\\proj\\ManualOnly',projectName:'ManualOnly',surface:'app',addedAt:5});
- view.listMode.value='project';
  ui.setHandler(async url=>{
   if(url.includes('/projects'))return {projects:[
    {key:'app:E:\\proj\\Active',name:'Active',cwd:'E:\\proj\\Active',surface:'app',host:'local'},
@@ -2624,6 +2635,7 @@ test('project list renders empty server-discovered native projects without remov
   };
  });
  await view.choose('antigravity');
+ view.listMode.value='project';view.renderList();
  const groups=[...view.rowsRoot.querySelectorAll('.project-group')];
  assert.deepEqual(groups.map(g=>g.querySelector('.project-group-name').textContent),['ZeroServer','Active','ZeroOlder','ManualOnly']);
  assert.equal(groups[0].dataset.emptyProject,'true');
@@ -2650,4 +2662,35 @@ test('project list renders empty server-discovered native projects without remov
  assert.ok(projectSelect);
  assert.equal(projectSelect.value,'app:E:\\proj\\ZeroServer');
  dialog.close();
+});
+
+test('antigravity liveProgressStrip renders active focus and steps checklist, preserves open state, and hides when idle or stale',async()=>{
+ const ui=fixture(),view=ui.view;await view.choose('antigravity');await view.open('a');
+ const activeDetail={
+  session:{id:'a',title:'AGY',status:'active',liveProgress:{focus:'Verifying edits',steps:[{title:'Edit model',status:'done'},{title:'Run tests',status:'in_progress'}]}},
+  capabilities:{send:true},
+  messages:[],
+ };
+ view.applyDetail(activeDetail);
+ assert.equal(view.liveProgressStrip.hidden,false);
+ assert.match(view.liveProgressStrip.textContent,/Verifying edits/);
+ assert.doesNotMatch(view.progress.textContent,/Verifying edits/);
+ assert.match(view.liveProgressStrip.textContent,/1\/2/);
+ const details=view.liveProgressStrip.querySelector('.ds-live-progress-details');
+ assert.ok(details);details.open=true;
+ view.applyDetail({
+  ...activeDetail,
+  session:{...activeDetail.session,liveProgress:{focus:'Verifying edits',steps:[{title:'Edit model',status:'done'},{title:'Run tests',status:'done'}]}},
+ });
+ assert.equal(view.liveProgressStrip.querySelector('.ds-live-progress-details').open,true);
+ assert.match(view.liveProgressStrip.textContent,/2\/2/);
+ view.applyDetail({...activeDetail,session:{...activeDetail.session,requests:[{id:'approval',tool:'Confirm',input:{}}]}});
+ assert.equal(view.liveProgressStrip.hidden,true);
+ assert.equal(view.progress.dataset.state,'waiting');
+ view.applyDetail(activeDetail);
+ assert.equal(view.liveProgressStrip.hidden,false);
+ view.staleDetail();
+ assert.equal(view.liveProgressStrip.hidden,true);
+ view.applyDetail({session:{id:'a',title:'AGY',status:'idle',liveProgress:{focus:'Old',steps:[]}},capabilities:{send:true},messages:[]});
+ assert.equal(view.liveProgressStrip.hidden,true);
 });

@@ -114,6 +114,8 @@ def project_snapshot(snapshot, workspace, reply_models=None):
             if reply_models:
                 message.update(reply_models.get(row.get('entityId'), {}))
         if row['kind'] == 'toolCall':
+            if isinstance(row.get('status'), str):
+                message['status'] = row['status']
             fields = [value if isinstance(value, str) else json.dumps(value, ensure_ascii=False) if value else ''
                       for value in (row.get('inputText') or row.get('input'), row.get('output'), row.get('error'))]
             message.update(title=row.get('toolName', '执行过程'), text='\n'.join(value for value in fields if value),
@@ -134,6 +136,7 @@ def project_snapshot(snapshot, workspace, reply_models=None):
     control = _dict(snapshot.get('control'))
     config = _dict(snapshot.get('config'))
     queue_items = _dict(snapshot.get('queue')).get('items')
+    compact_allowed = _dict(_dict(snapshot.get('availability')).get('compact')).get('allowed')
     works = control.get('activeWorks')
     latest_header = next((row for row in reversed(snapshot['rows']['window']) if row['kind'] == 'turnHeader'), None)
     latest_turn = turns[-1]['status'] if turns else None
@@ -199,8 +202,9 @@ def project_snapshot(snapshot, workspace, reply_models=None):
                              'attachments': True, 'uploadFiles': True, 'resume': True, 'models': True, 'effort': True,
                              'projectReferences': project_available,
                              'queue': send_modes['queue'], 'steer': send_modes['steer'], 'skills': True, 'permissions': config.get('mode') in ACCESS,
-                             'tasks': True, 'rename': True, 'fork': True, 'editMessage': True, 'compact': runtime_known and not active and not queue_items and
-                             _dict(_dict(snapshot.get('availability')).get('compact')).get('allowed') is True,
+                             'tasks': True, 'rename': True, 'fork': True, 'editMessage': True,
+                             'compactSupported': runtime_known and isinstance(compact_allowed, bool),
+                             'compact': runtime_known and not active and compact_allowed is True,
                              'plan': True, 'goal': True, 'goalEdit': False, 'create': True}}
     if not project_available:
         value['notice'] = '原项目目录已不可用；文字会话仍可继续，项目文件和 Git 暂不可用。'
@@ -415,6 +419,12 @@ class ZCodePrototype(ZCodeDesktop):
             raise BridgeUnavailable('ZCode 原 App 未确认连接。')
         self._adopt_process(owner)
         self.application_create = result.get('canCreate') is True
+
+    def desktop_reloaded(self, owner, *, can_create):
+        # The OS process survives a renderer reload, its conversation leases do not.
+        self.release_window()
+        self._adopt_process(None)
+        self._confirm_application(owner, {'ready': True, 'canCreate': can_create})
 
     def start_private_application(self, owner):
         # Only the verified gateway-owned original may enter this state. Inventory
@@ -855,7 +865,9 @@ class ZCodePrototype(ZCodeDesktop):
             models = native_reply_models(self.home, sid, workspace, (row.get('entityId') for row in
                 snapshot['rows']['window'] if row['kind'] == 'assistantText' and row.get('visibility') == 'visible'))
             value = project_snapshot(snapshot, workspace, models)
-            value['capabilities'].update(result.get('capabilities', {}))
+            advertised = result.get('capabilities', {})
+            value['capabilities']['compact'] &= advertised.get('compact', True) is True
+            value['capabilities'].update({k: v for k, v in advertised.items() if k not in ('compact', 'compactSupported')})
             if not _project_available(workspace):
                 value['capabilities']['projectReferences'] = False
             if not value['session']['runtimeKnown']:

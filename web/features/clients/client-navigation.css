@@ -63,6 +63,7 @@
 
 /* The shared client shell preserves item nodes and scroll across provider changes. */
 .list-heading h2{min-width:0;max-width:none}
+.list-heading #mark-all-read{min-height:44px;padding:6px 4px;font-size:12px;white-space:nowrap;flex:none}
 .client-picker{display:flex;align-items:center;gap:6px;min-width:0;padding:4px 8px 4px 4px;margin-left:-4px;border-radius:10px;color:inherit;font:inherit;font-weight:inherit;text-align:left}
 .client-picker:not(:disabled):hover{background:color-mix(in srgb,var(--text) 5.5%,transparent)}
 .client-picker:disabled{opacity:1;cursor:default}

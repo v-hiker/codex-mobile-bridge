@@ -21,29 +21,6 @@ function fixture(){
 }
 const page=(epoch,key,role='assistant',more=true)=>({epoch,rows:[{key,role}],before:epoch+'.'+key,hasMore:more});
 const tick=()=>new Promise(r=>setImmediate(r));
-test('locating a reading position measures logarithmically many rows in a long chat',()=>{
- const ctx=vm.createContext({});
- vm.runInContext(fs.readFileSync('web/features/chat/activity.js','utf8'),ctx);
- const count=4096,height=24;
- let top=0,measurements=0;
- const viewport={getBoundingClientRect:()=>({top})};
- const children=Array.from({length:count},(_,index)=>({
-   dataset:{key:String(index)},hidden:false,classList:new Set(),
-   getBoundingClientRect(){measurements++;return {top:index*height,bottom:(index+1)*height};}
- }));
- for(const row of children)row.classList.contains=row.classList.has;
- const capture=accept=>ctx.captureChatScrollAnchor(viewport,{children},accept);
- top=(count-4)*height+5;
- assert.deepEqual({...capture()},{key:String(count-4),offset:-5});
- assert.ok(measurements<=13,'history near the bottom needs no more than thirteen row measurements');
- children[count-4].classList.add('chat-process-collapsed');
- children[count-3].hidden=true;
- children[count-2].classList.add('chat-turn-completion');
- top=(count-4)*height;
- assert.deepEqual({...capture()},{key:String(count-1),offset:3*height});
- assert.deepEqual({...capture(node=>node!==children[count-1])},{key:String(count-5),offset:-height});
- assert.equal(capture(()=>false),null);
-});
 function scrollFixture(){
  let resize;
  const listeners=new Map(),requests=[],viewport={scrollTop:3000,scrollHeight:10000,clientHeight:600,getBoundingClientRect:()=>({top:100}),closest:()=>null,

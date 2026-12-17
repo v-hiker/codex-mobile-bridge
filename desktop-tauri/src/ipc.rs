@@ -62,6 +62,7 @@ pub async fn bridge_invoke(
     state: State<'_, Arc<AppState>>,
     channel: String,
     payload: Option<Value>,
+    directory: Option<String>,
 ) -> Result<Value, String> {
     authorize(&webview)?;
     let st = state.inner().clone();
@@ -576,6 +577,39 @@ pub async fn bridge_invoke(
             Ok(json!({ "message": "已打开 Tailscale 授权页面。" }))
         }
         "bridge:read-credentials" => {
+            if payload
+                .as_ref()
+                .and_then(|v| v.get("channel"))
+                .and_then(|c| c.as_str())
+                == Some("login")
+            {
+                let obj = payload
+                    .as_ref()
+                    .and_then(|v| v.as_object())
+                    .ok_or_else(|| "设置已变化，请关闭后重新打开。".to_string())?;
+                let rev = st.profile_revision.load(Ordering::SeqCst);
+                let data_dir_ok = obj
+                    .get("dataDir")
+                    .and_then(|d| d.as_str())
+                    .map(|d| PathBuf::from(d) == st.data_dir())
+                    .unwrap_or(false);
+                let has_pwd_rev = obj
+                    .get("passwordRevision")
+                    .and_then(|r| r.as_str())
+                    .map(|r| !r.is_empty())
+                    .unwrap_or(false);
+                if !data_dir_ok || !has_pwd_rev || obj.len() != 3 {
+                    return Err("设置已变化，请关闭后重新打开。".to_string());
+                }
+                let res = st
+                    .worker("read-credentials", payload)
+                    .await
+                    .map_err(|e| e.message)?;
+                if st.profile_revision.load(Ordering::SeqCst) != rev {
+                    return Err("设置已变化，请关闭后重新打开。".to_string());
+                }
+                return Ok(res);
+            }
             if let Some(id) = payload
                 .as_ref()
                 .and_then(|v| v.get("id"))
@@ -1144,12 +1178,109 @@ pub async fn bridge_invoke(
             let Some(action) = other.strip_prefix("bridge:") else {
                 return Err("未知操作".to_string());
             };
+            let check_directory = matches!(
+                action,
+                "auth-settings"
+                    | "startup-settings"
+                    | "notification-settings"
+                    | "save"
+                    | "transfer-settings"
+                    | "logs"
+                    | "test-notification"
+                    | "webhook-endpoint"
+            ) || crate::state::is_account_command(action, payload.as_ref())
+                || (action == "devices"
+                    && (directory.is_some()
+                        || payload
+                            .as_ref()
+                            .and_then(|v| v.get("action"))
+                            .and_then(|a| a.as_str())
+                            != Some("list")));
+            if check_directory && directory.as_deref().map(PathBuf::from) != Some(st.data_dir()) {
+                return Err("网关资料目录已变化，请重新打开管理页。".to_string());
+            }
+            if action == "save" {
+                let has_pwd_change = payload
+                    .as_ref()
+                    .and_then(|v| v.get("passwordChange"))
+                    .map(|v| !v.is_null() && v != &Value::Bool(false))
+                    .unwrap_or(false);
+                let has_auth_pwd = payload
+                    .as_ref()
+                    .and_then(|v| v.get("auth"))
+                    .and_then(|a| a.get("password"))
+                    .map(|v| !v.is_null() && v != &Value::Bool(false) && v.as_str() != Some(""))
+                    .unwrap_or(false);
+                if has_pwd_change || has_auth_pwd {
+                    return Err("请在登录验证中单独修改密码。".to_string());
+                }
+            }
             if action == "desktop-sessions" {
                 let sub = payload
                     .as_ref()
                     .and_then(|v| v.get("action"))
                     .and_then(|a| a.as_str())
                     .unwrap_or("");
+                if sub == "activate-zcode-desktop" {
+                    return Err("登录方式未通过验证".to_string());
+                }
+                if sub == "accounts" {
+                    if let Some(op) = payload
+                        .as_ref()
+                        .and_then(|v| v.get("operation"))
+                        .and_then(|o| o.as_str())
+                        .filter(|o| o.starts_with("login-"))
+                    {
+                        if st.updater.busy() {
+                            return Err("正在更新应用，请稍候。".to_string());
+                        }
+                        let provider = payload
+                            .as_ref()
+                            .and_then(|v| v.get("provider"))
+                            .and_then(|p| p.as_str())
+                            .unwrap_or("");
+                        if provider == "zcode" {
+                            return Err("当前版本在 Windows Tauri 模式下暂不支持 ZCode 内部浏览器远控，请使用本地直连或 Electron 构建。".to_string());
+                        }
+                        if op == "login-open" {
+                            if provider != "deepseek" {
+                                return Err("登录方式未通过验证".to_string());
+                            }
+                            let val = st
+                                .worker(action, payload.clone())
+                                .await
+                                .map_err(|e| e.message)?;
+                            if directory.as_deref().map(PathBuf::from) != Some(st.data_dir()) {
+                                return Err("登录方式未通过验证".to_string());
+                            }
+                            let url_str = val
+                                .get("url")
+                                .and_then(|u| u.as_str())
+                                .ok_or_else(|| "登录方式未通过验证".to_string())?;
+                            if url_str.len() > 8192
+                                || url_str.contains('\\')
+                                || url_str.contains('#')
+                                || url_str.chars().any(|c| c.is_whitespace())
+                            {
+                                return Err("登录方式未通过验证".to_string());
+                            }
+                            let parsed = Url::parse(url_str)
+                                .map_err(|_| "登录方式未通过验证".to_string())?;
+                            if parsed.scheme() != "https"
+                                || parsed.host_str() != Some("platform.deepseek.com")
+                                || parsed.path() != "/dsh/authorize"
+                                || !parsed.username().is_empty()
+                                || parsed.password().is_some()
+                                || parsed.port().is_some()
+                            {
+                                return Err("登录方式未通过验证".to_string());
+                            }
+                            open_external_url(parsed.as_str())
+                                .map_err(|_| "无法打开登录页，请重试".to_string())?;
+                            return Ok(json!({ "opened": true }));
+                        }
+                    }
+                }
                 if sub.starts_with("zcode-official-") {
                     // Preserve ZCode official experimental check cleanly without crashing
                     return Err("当前版本在 Windows Tauri 模式下暂不支持 ZCode 内部浏览器远控，请使用本地直连或 Electron 构建。".to_string());
@@ -1190,7 +1321,33 @@ pub async fn bridge_invoke(
                 if st.updater.busy() && sub != "list" {
                     return Err("正在更新应用，请稍候。".to_string());
                 }
-                if sub == "openLogin" {
+                if sub == "scanAuth" {
+                    return Err("请通过文件选择器导入登录".to_string());
+                }
+                if sub == "chooseAuthFile" {
+                    let revision = st.profile_revision.load(Ordering::SeqCst);
+                    let picked = rfd::FileDialog::new()
+                        .add_filter("Codex auth.json", &["json"])
+                        .pick_file();
+                    if st.profile_revision.load(Ordering::SeqCst) != revision {
+                        return Err("网关资料目录已变化，请重新打开管理页。".to_string());
+                    }
+                    let entry = payload
+                        .as_ref()
+                        .and_then(|v| v.get("entry"))
+                        .and_then(|e| e.as_str())
+                        .unwrap_or("desktop");
+                    let req = match picked {
+                        Some(path) => json!({
+                            "action": "scanAuth",
+                            "entry": entry,
+                            "source": path.to_string_lossy().into_owned(),
+                        }),
+                        None => json!({ "action": "list", "entry": entry }),
+                    };
+                    return st.worker("accounts", Some(req)).await.map_err(|e| e.message);
+                }
+                if matches!(sub, "openLogin" | "copyLoginCode" | "copyLoginLink") {
                     let entry = payload.as_ref().and_then(|v| v.get("entry")).cloned();
                     let list_req = match entry {
                         Some(e) => json!({ "action": "list", "entry": e }),
@@ -1200,19 +1357,26 @@ pub async fn bridge_invoke(
                         .worker("accounts", Some(list_req))
                         .await
                         .map_err(|e| e.message)?;
-                    let phase = val
-                        .get("enrollment")
-                        .and_then(|e| e.get("phase"))
-                        .and_then(|p| p.as_str());
-                    let auth_url = val
-                        .get("enrollment")
+                    let login = val.get("enrollment");
+                    let phase = login.and_then(|e| e.get("phase")).and_then(|p| p.as_str());
+                    let auth_url = login
                         .and_then(|e| e.get("authUrl"))
                         .and_then(|u| u.as_str())
                         .unwrap_or("");
+                    let login_id_mismatch = payload
+                        .as_ref()
+                        .and_then(|v| v.get("loginId"))
+                        .and_then(|id| id.as_str())
+                        .map(|expected| login.and_then(|e| e.get("id")).and_then(|i| i.as_str()) != Some(expected))
+                        .unwrap_or(false);
                     let parsed =
                         Url::parse(auth_url).map_err(|_| "登录已过期，请重新登录".to_string())?;
                     if phase != Some("waiting")
+                        || login_id_mismatch
                         || parsed.scheme() != "https"
+                        || !parsed.username().is_empty()
+                        || parsed.password().is_some()
+                        || parsed.port().is_some()
                         || !matches!(
                             parsed.host_str(),
                             Some("auth.openai.com" | "chatgpt.com" | "auth0.openai.com")
@@ -1220,11 +1384,33 @@ pub async fn bridge_invoke(
                     {
                         return Err("登录已过期，请重新登录".to_string());
                     }
-                    open_external_url(parsed.as_str())?;
+                    if sub == "copyLoginCode" {
+                        let method = login
+                            .and_then(|e| e.get("loginMethod"))
+                            .and_then(|m| m.as_str());
+                        let user_code = login
+                            .and_then(|e| e.get("userCode"))
+                            .and_then(|c| c.as_str())
+                            .unwrap_or("");
+                        if method != Some("chatgptDeviceCode")
+                            || !(4..=32).contains(&user_code.len())
+                            || !user_code.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+                        {
+                            return Err("登录已过期，请重新登录".to_string());
+                        }
+                        set_clipboard_text(user_code)?;
+                    } else if sub == "copyLoginLink" {
+                        set_clipboard_text(parsed.as_str())?;
+                    } else {
+                        open_external_url(parsed.as_str())?;
+                    }
                     return Ok(val);
                 }
             }
-            if action == "network-settings" {
+            if matches!(
+                action,
+                "network-settings" | "change-password" | "retry-password-start"
+            ) {
                 if let Some(dir) = payload
                     .as_ref()
                     .and_then(|v| v.get("dataDir"))
@@ -1255,6 +1441,25 @@ pub async fn bridge_invoke(
             }
 
             let mut worker_payload = payload.clone();
+            let startup_login = if action == "startup-settings" {
+                payload
+                    .as_ref()
+                    .and_then(|v| v.get("loginStartup"))
+                    .map(|v| {
+                        v.as_bool()
+                            .ok_or_else(|| "登录自启开关格式错误".to_string())
+                    })
+                    .transpose()?
+            } else {
+                None
+            };
+            if startup_login == Some(true) {
+                if let Some(ref mut val) = worker_payload {
+                    if let Some(obj) = val.as_object_mut() {
+                        obj.insert("autoStart".to_string(), Value::Bool(true));
+                    }
+                }
+            }
             let save_login_startup = if action == "save" {
                 payload
                     .as_ref()
@@ -1324,6 +1529,37 @@ pub async fn bridge_invoke(
                 }
             }
 
+            if action == "change-password"
+                && value
+                    .get("confirmation")
+                    .map(|v| !v.is_null() && v != &Value::Bool(false))
+                    .unwrap_or(false)
+            {
+                return Ok(value);
+            }
+
+            if action == "startup-settings" {
+                let res: Result<(), String> = (|| {
+                    if let Some(enabled) = startup_login {
+                        let cur = st.read_login_startup(false);
+                        if cur.enabled != enabled || cur.requires_approval.unwrap_or(false) {
+                            let updated = set_login_startup_checked(&st, enabled)?;
+                            *st.login_startup_cache.lock().unwrap() = Some(updated);
+                        }
+                    }
+                    if let Some(obj) = value.as_object_mut() {
+                        let ls = st.read_login_startup(false);
+                        obj.insert(
+                            "loginStartup".to_string(),
+                            serde_json::to_value(ls).unwrap_or_else(|_| json!({})),
+                        );
+                    }
+                    Ok(())
+                })();
+                st.events.publish(&[EventTopic::Snapshot]);
+                res?;
+            }
+
             if let Some(enabled) = save_login_startup {
                 let cur = st.read_login_startup(false);
                 if cur.enabled != enabled || cur.requires_approval.unwrap_or(false) {
@@ -1375,7 +1611,17 @@ pub async fn bridge_invoke(
                     .and_then(|v| v.get("action"))
                     .and_then(|a| a.as_str())
                     == Some("set");
-            if matches!(action, "save" | "start" | "stop" | "webhook-endpoint")
+            if matches!(
+                action,
+                "save"
+                    | "start"
+                    | "stop"
+                    | "webhook-endpoint"
+                    | "change-password"
+                    | "retry-password-start"
+                    | "auth-settings"
+                    | "notification-settings"
+            )
                 || notify_watch_mut
                 || net_adapt_set
             {

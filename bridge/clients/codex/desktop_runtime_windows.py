@@ -462,6 +462,7 @@ def _serve(config, app, arguments, initialize, env, native, *, dispatcher=None):
         finally:
             stopped.set()
 
+    timed_out = False
     try:
         # No UDS daemon: the wrapper is the only holder of native stdin. Even
         # Desktop's Windows TerminateProcess(wrapper) closes this write handle,
@@ -496,11 +497,11 @@ def _serve(config, app, arguments, initialize, env, native, *, dispatcher=None):
                 child.wait(timeout=25)
             except subprocess.TimeoutExpired:
                 print('原生运行时仍在正常退出，保留连接记录供下次核验', file=sys.stderr)
-                return 1
+                timed_out = True
             finally:
                 with contextlib.suppress(OSError, ValueError):
                     if child.stdout is not None:
                         child.stdout.close()
-        if child is not None and active.exists() and _read(active) == record:
+        if not timed_out and child is not None and active.exists() and _read(active) == record:
             active.unlink()
-    return child.returncode if child is not None else 1
+    return 1 if timed_out else (child.returncode if child is not None else 1)

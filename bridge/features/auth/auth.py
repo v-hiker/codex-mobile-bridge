@@ -92,6 +92,11 @@ def password_record(password):
     return {"algorithm": "pbkdf2-sha256", "iterations": 600000, "salt": salt.hex(), "hash": digest.hex()}
 
 
+def password_matches(config, password):
+    digest = hashlib.pbkdf2_hmac('sha256', password.encode(), bytes.fromhex(config['salt']), config['iterations'], dklen=32)
+    return hmac.compare_digest(digest.hex(), config['hash'])
+
+
 class RouteToken(str):
     """Accepted only after matching this request's approved origin and live parent."""
     def __new__(cls, value, parent):
@@ -109,7 +114,8 @@ class LoginRejected(PermissionError):
 class Auth:
     COOKIE = "codex_mobile_session"
     MAX_FAILURES = 5
-    REMEMBER_HOURS = 7 * 24
+    LEGACY_REMEMBER_HOURS = 7 * 24
+    LIFETIMES = {'sessionHours': 12, 'rememberHours': LEGACY_REMEMBER_HOURS, 'mobileHours': 0}
 
     @staticmethod
     def mobile_client(user_agent):
@@ -118,7 +124,9 @@ class Auth:
 
     def __init__(self, config, data_dir=None, *, transfer_usage=None):
         self.config = config
-        self.hours = session_hours(config.get('sessionHours', 12))
+        self.hours = session_hours(config.get('sessionHours', self.LIFETIMES['sessionHours']))
+        self.remember_hours = session_hours(config.get('rememberHours', self.LIFETIMES['rememberHours']))
+        self.mobile_hours = session_hours(config.get('mobileHours', self.LIFETIMES['mobileHours']))
         identity = {k: config.get(k) for k in ('mode', 'username', 'salt', 'hash', 'iterations')}
         self.identity = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
         legacy_identity = hashlib.sha256(json.dumps({**identity, 'sessionHours': self.hours}, sort_keys=True).encode()).hexdigest()
@@ -259,8 +267,7 @@ class Auth:
             if not self.permitted(address):
                 raise LoginRejected('此 IP 已被封禁，请在电脑网关 App 的“登录设备”中解除。', self.login_status(address))
             if self.config.get('mode', 'password') != 'none':
-                digest = hashlib.pbkdf2_hmac('sha256', password.encode(), bytes.fromhex(self.config['salt']), self.config['iterations'], dklen=32)
-                valid = hmac.compare_digest(digest.hex(), self.config['hash']) and hmac.compare_digest(username.encode(), self.config['username'].encode())
+                valid = password_matches(self.config, password) and hmac.compare_digest(username.encode(), self.config['username'].encode())
                 if not valid:
                     count = self.failures.get(address, 0) + 1
                     self.failures[address] = count
@@ -281,7 +288,7 @@ class Auth:
                 raise PermissionError('此 IP 已被访问规则禁止')
             now = time.time()
             trusted = self.mobile_client(user_agent)
-            hours = 0 if trusted else self.REMEMBER_HOURS if remember is True else self.hours
+            hours = self.mobile_hours if trusted else self.remember_hours if remember is True else self.hours
             self.sessions = {k: v for k, v in self.sessions.items() if self.valid(v)}
             token = secrets.token_urlsafe(32)
             session = {"csrf": secrets.token_urlsafe(32), "expires": now + hours * 3600 if hours else 0,
@@ -289,11 +296,20 @@ class Auth:
                        'trustedDevice': trusted, 'remembered': remember is True and not trusted,
                        'created': now, 'lastSeen': now, 'userAgent': user_agent[:512], 'clientInfo': describe_device(user_agent),
                        **(client or {'ip': address, 'peer': address, 'source': 'direct'})}
+            if session['remembered']:
+                # A settings change must not extend or revoke an existing login on its next visit.
+                session['rememberHours'] = hours
             self.sessions[self.key(token)] = session
             # Password login and one-use pairing are both successful authentication.
             self.failures.pop(address, None)
             self.persist()
             return token, session
+
+    def session_active(self, key):
+        """Check a previously authenticated device without renewing its login."""
+        with self.lock:
+            session = self.sessions.get(key)
+            return bool(session and self.valid(session))
 
     def get(self, token, client=None, user_agent=''):
         with self.lock:
@@ -304,15 +320,21 @@ class Auth:
                 if client:
                     now = time.time()
                     upgrade = self.mobile_client(user_agent) and not session.get('trustedDevice')
-                    # Migrate previously issued seven-day cookies while they are valid.
-                    remembered = session.get('remembered', session.get('persistent', True) and
-                                             session['expires'] - session['created'] == self.REMEMBER_HOURS * 3600)
+                    # Only legacy web cookies omitted the explicit remembered flag.
+                    remembered = not session.get('trustedDevice') and session.get(
+                        'remembered', session.get('persistent', True) and
+                        session['expires'] - session['created'] == self.LEGACY_REMEMBER_HOURS * 3600)
                     client_info = refresh_device(session.get('clientInfo'), user_agent)
                     changed = upgrade or session['ip'] != client['ip'] or now - session['lastSeen'] >= 60 or client_info != session.get('clientInfo')
                     if upgrade:
-                        session.update(expires=0, persistent=True, trustedDevice=True, remembered=False)
+                        expires = session['created'] + self.mobile_hours * 3600 if self.mobile_hours else 0
+                        if expires and expires <= now:
+                            return None
+                        session.update(expires=expires, persistent=True, trustedDevice=True, remembered=False)
+                        session.pop('rememberHours', None)
                     elif remembered and changed:
-                        session.update(expires=now + self.REMEMBER_HOURS * 3600, remembered=True)
+                        hours = session.get('rememberHours', self.LEGACY_REMEMBER_HOURS)
+                        session.update(expires=now + hours * 3600 if hours else 0, remembered=True)
                     session.update(client, userAgent=user_agent[:512], clientInfo=client_info, lastSeen=now if changed else session['lastSeen'])
                     if changed:
                         self.persist()

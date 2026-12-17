@@ -18,7 +18,7 @@
     writable: false,
   });
 
-  function invokeChannel(channel, payload) {
+  function invokeChannel(channel, payload, directory) {
     const internals = window.__TAURI_INTERNALS__;
     if (!internals || typeof internals.invoke !== 'function') {
       return Promise.reject(new Error('Tauri IPC bridge is unavailable'));
@@ -26,6 +26,7 @@
     return internals.invoke('bridge_invoke', {
       channel,
       payload: payload === undefined ? null : payload,
+      directory: directory === undefined ? null : directory,
     }).catch(err => {
       const msg = typeof err === 'string'
         ? err
@@ -36,6 +37,7 @@
 
   const bridgeDesktop = {
     platform: 'win32',
+    arch: 'x64',
     onEvents(callback) {
       if (typeof callback !== 'function') return () => {};
       listeners.add(callback);
@@ -50,9 +52,11 @@
     appearance: theme => invokeChannel('bridge:appearance', theme),
     language: () => invokeChannel('bridge:language'),
     setLanguage: value => invokeChannel('bridge:set-language', value),
+    authSettings: (value, directory) => invokeChannel('bridge:auth-settings', value, directory),
+    startupSettings: (value, directory) => invokeChannel('bridge:startup-settings', value, directory),
     notificationWatches: value => invokeChannel('bridge:notification-watches', value),
-    transferSettings: value => invokeChannel('bridge:transfer-settings', value),
-    devices: value => invokeChannel('bridge:devices', value),
+    transferSettings: (value, directory) => invokeChannel('bridge:transfer-settings', value, directory),
+    devices: (value, dataDir) => invokeChannel('bridge:devices', value, dataDir),
     pairing: value => invokeChannel('bridge:pairing', value),
     cloud: value => invokeChannel('bridge:cloud', value),
     cloudStatus: dataDir => invokeChannel('bridge:cloud-status', dataDir),
@@ -64,26 +68,30 @@
     tailscaleAuthorize: value => invokeChannel('bridge:tailscale-authorize', value),
     connectionCredentials: value => invokeChannel('bridge:connection-credentials', value),
     readCredentials: value => invokeChannel('bridge:read-credentials', value),
-    webhookEndpoint: value => invokeChannel('bridge:webhook-endpoint', value),
+    notificationSettings: (value, directory) => invokeChannel('bridge:notification-settings', value, directory),
+    webhookEndpoint: (value, directory) => invokeChannel('bridge:webhook-endpoint', value, directory),
     networkSettings: value => invokeChannel('bridge:network-settings', value),
     networkAdaptation: value => invokeChannel('bridge:network-adaptation', value),
     snapshot: options => options?.refreshLoginStartup
       ? invokeChannel('bridge:snapshot', { refreshLoginStartup: true })
       : invokeChannel('bridge:snapshot'),
-    accounts: value => invokeChannel('bridge:accounts', value),
-    cliAccess: value => invokeChannel('bridge:cli-access', value),
-    desktopSessions: value => invokeChannel(
+    accounts: (value, directory) => invokeChannel('bridge:accounts', value, directory),
+    cliAccess: (value, directory) => invokeChannel('bridge:cli-access', value, directory),
+    desktopSessions: (value, directory) => invokeChannel(
       'bridge:desktop-sessions',
-      value?.action === 'list' ? { ...value, action: 'clients' } : value
+      value?.action === 'list' ? { ...value, action: 'clients' } : value,
+      directory
     ),
     harness: value => invokeChannel('bridge:harness', value),
     account: value => invokeChannel('bridge:account', value),
-    save: value => invokeChannel('bridge:save', value),
+    save: (value, directory) => invokeChannel('bridge:save', value, directory),
+    changePassword: value => invokeChannel('bridge:change-password', value),
+    retryPasswordStart: value => invokeChannel('bridge:retry-password-start', value),
     start: () => invokeChannel('bridge:start'),
     stop: () => invokeChannel('bridge:stop'),
-    logs: () => invokeChannel('bridge:logs'),
+    logs: directory => invokeChannel('bridge:logs', undefined, directory),
     copyLogs: () => invokeChannel('bridge:copy-logs'),
-    testNotification: value => invokeChannel('bridge:test-notification', value),
+    testNotification: (value, directory) => invokeChannel('bridge:test-notification', value, directory),
     exportDeployment: value => invokeChannel('bridge:export-deployment', value),
     copyDeployment: value => invokeChannel('bridge:copy-deployment', value),
     checkEntry: value => invokeChannel('bridge:check-entry', value),

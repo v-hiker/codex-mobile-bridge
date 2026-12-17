@@ -19,7 +19,19 @@ function mergeChatSyncRows(loaded,incoming,{older=false,range=false}={}){
   if(!boundary&&range&&loaded.length)return loaded;
   if(!boundary&&!older)merged.push(...loaded,...pending);
   else merged.push(...pending,...retained(boundary));
-  return merged;
+  // Archive pages and newly loaded native windows can have different numeric
+  // positions. The explicit original-input marker is a stronger turn boundary;
+  // never let a retained process precede it while history is being hydrated.
+  const originals=new Map();
+  for(const row of merged)if(row.turnId&&row.role==='user'&&row.originalQuestion===true&&row.interaction!=='response')
+    originals.set(row.turnId,originals.has(row.turnId)?null:row);
+  const ordered=[],seen=new Set();
+  for(const row of merged){
+    const original=originals.get(row.turnId);
+    if(original&&!seen.has(row.turnId)){ordered.push(original);seen.add(row.turnId);}
+    if(row!==original)ordered.push(row);
+  }
+  return ordered;
 }
 
 const chatSyncContextFields=['contextUsage','contextUsageStatus','lastPromptContextUsage'];
@@ -51,11 +63,39 @@ class ChatTimelineSync {
       const turns=event.detail?.turnsByScope?.[target.scope];
       if(turns?.length)this.invalidate(turns);
     };
-    window.addEventListener('bridge-cache-cleared',this.onClear);
+    this.listeners=[];
+    const listen=(node,type,handler)=>{
+      if(!node?.addEventListener)return;
+      node.addEventListener(type,handler);
+      this.listeners.push(()=>node.removeEventListener(type,handler));
+    };
+    listen(window,'bridge-cache-cleared',this.onClear);
+    // Only hold incremental process renders during a scrollbar drag. A
+    // touch, a click on a row or an incoming approval must stay responsive.
+    listen(host.viewport,'pointerdown',event=>{
+      if(event.target===host.viewport&&event.isPrimary!==false&&(event.button??0)===0&&event.offsetX>=host.viewport.clientWidth)this.dragging=true;
+    });
+    const release=()=>{
+      if(!this.dragging)return;
+      this.dragging=false;
+      if(this.processDirty)this.paintProcess();
+    };
+    listen(window,'pointerup',release);
+    listen(window,'pointercancel',release);
+    listen(window,'blur',release);
+    listen(window,'pointermove',event=>{if(event.buttons===0)release();});
+    listen(globalThis.document,'visibilitychange',()=>{
+      if(document.hidden){this.dragging=false;this.processFrame=null;}
+      else this.restoreProcesses();
+    });
   }
-  active(){return !this.abort.signal.aborted&&!this.pageHidden&&this.host.active()&&window.BridgeChatSync.foreground()&&this.target.authorized?.()!==false;}
+  active(){return !this.disposed&&!this.abort.signal.aborted&&!this.pageHidden&&this.host.active()&&window.BridgeChatSync.foreground()&&this.target.authorized?.()!==false;}
   previewActive(){return !this.abort.signal.aborted&&!this.pageHidden&&this.host.active()&&window.BridgeChatSync.visible()&&this.target.authorized?.()!==false;}
-  dispose(){this.initial?.cancel();window.BridgeSyncPrefetch?.settled(this.target.scope,this.target.focusToken);this.cancelWatch();window.removeEventListener('bridge-cache-cleared',this.onClear);}
+  dispose(){
+    this.disposed=true;this.processQueue?.clear();this.processFrame=null;
+    for(const remove of this.listeners.splice(0))remove();
+    this.initial?.cancel();window.BridgeSyncPrefetch?.settled(this.target.scope,this.target.focusToken);this.cancelWatch();
+  }
   unavailable(error){return [404,405,501].includes(error.status);}
   invalidate(turnIds){
     this.clearRevision++;
@@ -143,7 +183,8 @@ class ChatTimelineSync {
     let joined=false,openProcesses,cachedProcessRows;
     if(this.host.cached&&(index.length||!(page.session||page.meta)?.loadingHistory)){
       // Keep a disclosure made on the cached first screen, never its cursors or rows.
-      openProcesses=new Map([...this.processes].filter(([,group])=>group.open).map(([key,group])=>[key,group.turnId]));
+      openProcesses=new Map([...this.processes].filter(([,group])=>group.open)
+        .map(([key,group])=>[key,{turnId:group.turnId,manualOpen:!!group.manualOpen}]));
       cachedProcessRows=new Map([...this.processes].filter(([,group])=>group.rows.length).map(([key,group])=>[key,{turnId:group.turnId,rows:group.rows}]));
       this.clearWindow();this.recent=[];this.recentRange=null;
     }
@@ -158,7 +199,7 @@ class ChatTimelineSync {
     if(this.recentRange&&recent.some(row=>!index.some(other=>other.key===row.key)))this.keepRange(this.recentRange);
     this.accept(page,{joined,openProcesses,cachedProcessRows});this.recent=index;this.recentRange=page.range;
   }
-  clearWindow(){this.rows=[];this.turns.clear();this.processes.clear();this.files.clear();this.ranges.clear();this.recentRange=null;this.before=null;this.hasMore=false;}
+  clearWindow(){this.processQueue?.clear();this.rows=[];this.turns.clear();this.processes.clear();this.files.clear();this.ranges.clear();this.recentRange=null;this.before=null;this.hasMore=false;}
   keepRange(range){if(range?.start&&range?.end)this.ranges.set(range.start,range);}
   async readOlder(before,limit){
     const page=await this.read('older',{before,limit});
@@ -166,12 +207,22 @@ class ChatTimelineSync {
     this.accept(page,{history:true});this.keepRange(page.range);
   }
   async reconcile(){
-    for(const [key,range] of this.ranges){
-      const page=await this.read('range',{start:range.start,end:range.end,limit:100},'live');
-      if(!page||!this.active())return;
-      this.accept(page,{history:true,range:true});
-      if(page.reset)this.ranges.delete(key);
-    }
+    // A previously opened history range must not hold the update listener
+    // while an approval arrives. Keep just one reader and discard stale pages.
+    if(this.reconciling||!this.ranges.size)return;
+    this.reconciling=true;
+    try{
+      for(const [key,range] of this.ranges){
+        const recent=this.recent;
+        const page=await this.read('range',{start:range.start,end:range.end,limit:100},'live');
+        if(!page||!this.watching())return;
+        if(this.ranges.get(key)!==range||this.recent!==recent)continue;
+        this.accept(page,{history:true,range:true});
+        if(page.reset)this.ranges.delete(key);
+      }
+    }catch(error){
+      if(this.watching()&&!window.BridgePageLifecycle?.cancelled(error))this.host.syncNotice?.();
+    }finally{this.reconciling=false;}
   }
   accept(page,{cached=false,history=false,range=false,joined=false,openProcesses,cachedProcessRows}={}){
     const pending=!cached&&!history&&page.index?.length===0&&(page.session||page.meta)?.loadingHistory;
@@ -223,7 +274,8 @@ class ChatTimelineSync {
         const retainedPreview=cachedProcessRows?.get(descriptor.key);
         const keepPreview=!!(retainedPreview?.turnId===turn.id&&retainedPreview.rows?.length);
         const group=this.processes.get(descriptor.key)||{rows:keepPreview?retainedPreview.rows:[],turnId:turn.id,...(keepPreview?{cachedPreview:true}:{})};
-        if(openProcesses?.get(descriptor.key)===turn.id)group.open=true;
+        const priorOpen=openProcesses?.get(descriptor.key);
+        if(priorOpen&&priorOpen.turnId===turn.id){group.open=true;group.manualOpen=priorOpen.manualOpen;}
         // Range refresh does not supersede a process on the current recent page.
         if(!history||!group.cursor||!this.recent?.some(row=>row.key===descriptor.key)){
           group.cursor=descriptor.processCursor;
@@ -245,7 +297,7 @@ class ChatTimelineSync {
     if(!cached&&!history&&!pending)this.host.readFeedback?.finish();
     if(!cached&&!pending){
       this.refreshRunning();
-      for(const [key,group] of this.processes)if(group.open)void this.fillProcess(key);
+      for(const [key,group] of this.processes)if(group.open)this.queueProcess(key,group);
     }else if(!history&&!this.target.offline){
       for(const [key,group] of this.processes){
         const turn=this.turns.get(group.turnId),status=turn?.completionKnown===false&&turn.status==='completed'?undefined:turn?.status;
@@ -293,19 +345,66 @@ class ChatTimelineSync {
     }
     return rows;
   }
+  paintProcess(){
+    // A turn can have dozens of separate process cursors. Project their
+    // results once per frame; a normal page (including requests) wins now.
+    this.processDirty=true;
+    if(this.processFrame||this.dragging||!this.active())return;
+    if(!window.requestAnimationFrame)return this.paint({process:true});
+    const frame=this.processFrame={};
+    window.requestAnimationFrame(()=>{
+      if(frame!==this.processFrame)return;
+      this.processFrame=null;
+      if(!this.dragging&&this.active())this.paint({process:true});
+    });
+  }
   paint(options={}){
+    this.processFrame=null;this.processDirty=false;
     this.host.renderSync({rows:this.project(options.cached),files:[...this.files.values()],before:this.before,hasMore:this.hasMore,value:this.value,...options});
   }
   refreshRunning(){
     for(const [key,group] of this.processes){
       const turn=this.turns.get(group.turnId),status=turn?.completionKnown===false&&turn.status==='completed'?undefined:turn?.status;
+      // A disclosure from the rendered turn wins over the live-page default.
+      if(group.open===false&&(status==='inProgress'||status==='completed'||chatTurnStopped(status)))continue;
       if(status==='inProgress')group.open=true;
       if((status==='inProgress'||chatTurnStopped(status)&&group.runningWindow)&&group.loadedVersion!==group.version){
         this.readProcess(key,'recent',this.target.offline?'manual':'live');
       }else if(status!=='inProgress'&&!group.loadedVersion&&(!this.host.compact||status!=='completed'||!this.rows.some(row=>
         row.turnId===group.turnId&&chatFinalAnswer(row)))){
-        this.readProcess(key,'recent','manual');
+        this.queueProcess(key,group);
       }
+    }
+  }
+  queueProcess(key,group){
+    if(group.open===false||group.error||group.filling||group.loading)return;
+    if(group.manualOpen||this.turns.get(group.turnId)?.status==='inProgress'){
+      this.processQueue?.delete(key);
+      void this.fillProcess(key);
+      return;
+    }
+    if(group.loadedVersion===group.version&&!group.previous&&!group.next)return;
+    (this.processQueue??=new Map()).set(key,group);
+    this.drainProcesses();
+  }
+  restoreProcesses(){
+    if(!this.active())return;
+    if(this.processDirty)this.paintProcess();
+    if(this.host.cached&&!this.target.offline)return;
+    for(const [key,group] of this.processes){
+      if(group.open&&(group.loadedVersion!==group.version||group.previous||group.next))this.queueProcess(key,group);
+    }
+    this.drainProcesses();
+  }
+  drainProcesses(){
+    if(!this.active())return;
+    while(this.processQueue?.size&&(this.backgroundReads||0)<2){
+      const [key,group]=this.processQueue.entries().next().value;
+      this.processQueue.delete(key);
+      if(this.processes.get(key)!==group||group.open===false||group.loading||group.filling||group.error)continue;
+      this.backgroundReads=(this.backgroundReads||0)+1;
+      const pending=group.open?this.fillProcess(key):this.readProcess(key,'recent','manual');
+      Promise.resolve(pending).finally(()=>{this.backgroundReads--;this.drainProcesses();});
     }
   }
   async readProcess(key,direction,source='manual'){
@@ -334,7 +433,7 @@ class ChatTimelineSync {
       if(direction==='recent'||direction==='later')group.next=page.next;
       for(const file of page.files||[])this.files.set(file.id,file);
       group.loadedVersion=version;group.runningWindow||=query.after==='latest';group.error=null;
-      this.paint({process:true});
+      this.paintProcess();
     }catch(error){
       if(this.active()&&group.loading===loading){
         group.error=direction;
@@ -344,11 +443,11 @@ class ChatTimelineSync {
             this.resume();
           }
         }
-        this.paint({process:true});
+        this.paintProcess();
       }
     }finally{
       if(group.loading===loading)group.loading=null;
-      if(group.open&&!group.filling&&!group.error)void this.fillProcess(key);
+      if(this.processes.get(key)===group&&group.open&&!group.filling&&!group.error)this.queueProcess(key,group);
     }
   }
   async fillProcess(key){
@@ -366,16 +465,17 @@ class ChatTimelineSync {
     }finally{if(group.filling===filling)group.filling=null;}
   }
   processAction(key,direction){const group=this.processes.get(key);if(group){group.open=true;group.recovering=false;group.recoveredAt=null;this.readProcess(key,group.error||direction);}}
-  disclosure(turnId,open){
+  disclosure(turnId,open,manual=true){
     for(const [key,group] of this.processes){
       if(group.turnId!==turnId)continue;
       group.open=open;
-      if(!open)group.filling=null;
+      if(manual)group.manualOpen=open;
+      if(!open){group.filling=null;group.manualOpen=false;this.processQueue?.delete(key);}
       // Closing a turn preserves its loaded rows, nested disclosures and scroll.
       // Their version is reconciled when the user opens the process again.
       if(open){
         if(this.host.cached&&!this.target.offline)void this.hydrateCachedProcess(key);
-        else void this.fillProcess(key);
+        else this.queueProcess(key,group);
       }
     }
   }
@@ -391,6 +491,7 @@ class ChatTimelineSync {
   }
   cancelWatch(){this.unlisten?.();this.unlisten=null;this.loop=false;}
   resume(){
+    this.restoreProcesses();
     this.needsRefresh=true;
     for(const group of this.processes.values())if(group.open&&group.error){
       group.error=null;group.loadedVersion=null;group.previous=null;group.next=null;group.recoveredAt=null;
@@ -401,7 +502,7 @@ class ChatTimelineSync {
   async recoverConnection(){
     const meta=this.value?.session||this.value?.meta,access=meta?.access;
     if(!this.watching()||this.host.cached||!this.target.reconnectUrl||meta?.connected!==false||access?.source!=='desktop'||access.canReconnect===false||access.readOnly)return true;
-    if(meta.connecting||meta.activating)return false;
+    if(meta.connecting||meta.activating||this.host.openingConnection)return false;
     const now=Date.now();
     if(this.recoveryAt!==undefined&&now-this.recoveryAt<15000)return false;
     this.recoveryAt=now;
@@ -427,7 +528,6 @@ class ChatTimelineSync {
         try{
           if(this.starting)await this.starting;
           if(!this.watching())return;
-          this.refreshRunning();
           if(!this.enabled||this.needsRefresh){
             this.needsRefresh=false;await this.start(this.enabled?'live':'manual');
             this.degraded=false;
@@ -442,8 +542,8 @@ class ChatTimelineSync {
             }
           }
           if(this.watching()){
-            await this.reconcile();
             if(await this.recoverConnection()===false)return false;
+            void this.reconcile();
           }
         }catch(error){
           if(!this.watching())return;

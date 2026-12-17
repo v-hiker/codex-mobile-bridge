@@ -17,6 +17,7 @@ input[type=checkbox],input[type=range]{accent-color:var(--accent)}
 .login label,.login-foot,.icon-button,.activity,.account-muted{color:var(--muted)}
 .large{color:var(--muted)}
 aside{background:var(--surface)}
+:root:not([data-theme=dark]) :is(aside,.ds-list,.client-swipe-preview,.client-swipe-page){background-color:var(--page)}
 .search{background-color:color-mix(in srgb,var(--text) 3.8%,var(--raised))!important;border-color:color-mix(in srgb,var(--line) 95%,transparent)!important}
 .search:hover{background-color:var(--raised)!important;border-color:var(--line-strong)!important}
 .search:focus{background-color:var(--raised)!important;border-color:color-mix(in srgb,var(--accent) 55%,var(--line))!important;box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 14%,transparent)!important}

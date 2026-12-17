@@ -10,6 +10,24 @@ export class ArchiveAccount {
   status: string = '';
   epoch: number = 0;
   revision: string = '0';
+  channel: string = '';
+  removed: boolean = false;
+  chats: number = 0;
+  turns: number = 0;
+  bytes: number = 0;
+
+  summary(language: string): string {
+    const en = language === 'en';
+    const label = this.gateway.startsWith('cloud:') ? (en ? 'Cloud' : '云服务') : this.channel;
+    const route = this.removed && label ? label + (en ? ' (removed)' : '（已移除）') : label;
+    const amount = en ? this.chats + (this.chats === 1 ? ' chat, ' : ' chats, ') + this.turns + (this.turns === 1 ? ' turn' : ' turns') :
+      this.chats + ' 个会话，' + this.turns + ' 轮交互';
+    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    let size = this.bytes, unit = 0;
+    while (size >= 1024 && unit < units.length - 1) { size /= 1024; unit++; }
+    const storage = size.toFixed(unit === 0 ? 0 : 1) + ' ' + units[unit];
+    return (route || (en ? 'Removed connection' : '已移除连接')) + '\n' + amount + (en ? ', ~' : '，约 ') + storage;
+  }
 }
 
 /** Indexed records and body parts, rather than one JSON document per chat. */
@@ -23,6 +41,7 @@ export class OfflineArchive {
       'PRAGMA foreign_keys=ON', 'PRAGMA secure_delete=ON',
       'CREATE TABLE IF NOT EXISTS accounts(id INTEGER PRIMARY KEY,gateway TEXT NOT NULL,identity TEXT NOT NULL,name TEXT NOT NULL,status TEXT NOT NULL,epoch INTEGER NOT NULL DEFAULT 0,revision INTEGER NOT NULL DEFAULT 0,UNIQUE(gateway,identity))',
       'CREATE TABLE IF NOT EXISTS routes(address TEXT PRIMARY KEY,account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE)',
+      'CREATE TABLE IF NOT EXISTS archive_channels(account INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,label TEXT NOT NULL)',
       'CREATE TABLE IF NOT EXISTS sessions(account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,id TEXT NOT NULL,title TEXT NOT NULL,synced INTEGER NOT NULL,complete INTEGER NOT NULL,epoch INTEGER NOT NULL,PRIMARY KEY(account,id))',
       'CREATE TABLE IF NOT EXISTS turns(account INTEGER NOT NULL,session TEXT NOT NULL,id TEXT NOT NULL,asked INTEGER NOT NULL,suppressed INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(account,session,id),FOREIGN KEY(account,session) REFERENCES sessions(account,id) ON DELETE CASCADE)',
       'CREATE TABLE IF NOT EXISTS records(account INTEGER NOT NULL,session TEXT NOT NULL,key TEXT NOT NULL,turn TEXT NOT NULL,asked INTEGER NOT NULL,position REAL NOT NULL,visible INTEGER NOT NULL,version TEXT NOT NULL,synced INTEGER NOT NULL,content TEXT NOT NULL,bytes INTEGER NOT NULL,PRIMARY KEY(account,session,key),FOREIGN KEY(account,session,turn) REFERENCES turns(account,session,id) ON DELETE CASCADE)',
@@ -39,6 +58,9 @@ export class OfflineArchive {
       'CREATE TABLE IF NOT EXISTS composer(account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,session TEXT NOT NULL,revision INTEGER NOT NULL,content TEXT NOT NULL,pending INTEGER NOT NULL,active INTEGER NOT NULL,title TEXT NOT NULL,changed INTEGER NOT NULL,PRIMARY KEY(account,session))',
       'CREATE TABLE IF NOT EXISTS appearance(account INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,content TEXT NOT NULL)'
     ]) { await this.db.run(sql); }
+    // A successful bind replaces its route. The latest remaining row is the best legacy label.
+    const legacy = await this.db.rows('SELECT r.address FROM routes r JOIN accounts a ON a.id=r.account WHERE a.gateway NOT LIKE \'cloud:%\' AND NOT EXISTS(SELECT 1 FROM archive_channels c WHERE c.account=r.account) AND r.rowid=(SELECT MAX(rowid) FROM routes WHERE account=r.account)');
+    for (const row of legacy) { await this.rememberChannel(row[0] as string); }
     const recordColumns = await this.db.rows('PRAGMA table_info(records)');
     if (!recordColumns.some(row => row[1] === 'needs_parts')) { await this.db.run('ALTER TABLE records ADD COLUMN needs_parts INTEGER NOT NULL DEFAULT 0'); }
     const partColumns = await this.db.rows('PRAGMA table_info(parts)');
@@ -66,6 +88,12 @@ export class OfflineArchive {
     const rows = await this.db.rows('SELECT a.* FROM accounts a JOIN routes r ON r.account=a.id WHERE r.address=?', [address]);
     return rows.length ? this.accountRow(rows[0]) : null;
   }
+  private async rememberChannel(address: string): Promise<void> {
+    // Display only. Never persist a pairing fragment, relay path or loopback capability here.
+    const host = address.replace(/^https?:\/\//, '').split(/[/?#]/)[0];
+    if (!host || host.includes('@') || host.endsWith('.cloud.codexbridge.invalid')) { return; }
+    await this.db.run('INSERT OR REPLACE INTO archive_channels(account,label) SELECT account,? FROM routes WHERE address=?', [host, address]);
+  }
   async bind(address: string, name: string, gateway: string, identity: string): Promise<ArchiveAccount> {
     if (!/^(?:[a-f0-9]{32}|cloud:[a-f0-9]{64})$/.test(gateway) || !/^[a-f0-9]{64}$/.test(identity)) { throw new Error('无效离线身份'); }
     await this.transaction(async () => {
@@ -74,6 +102,7 @@ export class OfflineArchive {
       await this.db.run("INSERT OR IGNORE INTO accounts(gateway,identity,name,status) VALUES(?,?,?,'valid')", [gateway, identity, name]);
       await this.db.run("UPDATE accounts SET name=?,epoch=epoch+CASE WHEN status='valid' THEN 0 ELSE 1 END,status='valid' WHERE gateway=? AND identity=?", [name, gateway, identity]);
       await this.db.run('INSERT OR REPLACE INTO routes(address,account) SELECT ?,id FROM accounts WHERE gateway=? AND identity=?', [address, gateway, identity]);
+      if (!gateway.startsWith('cloud:')) { await this.rememberChannel(address); }
     });
     const account = await this.forAddress(address); if (!account) { throw new Error('无法绑定离线身份'); } return account;
   }
@@ -149,7 +178,25 @@ export class OfflineArchive {
       const id = row[0] as string; if (!tombstones[id]) { tombstones[id] = []; } tombstones[id].push(row[1] as string);
     }
     const cached = session ? await this.db.rows('SELECT 1 FROM records WHERE account=? AND session=? LIMIT 1', [current.id, session]) : [];
-    return { 'recordPages': 1, 'clearRevision': current.revision, 'tombstones': tombstones, 'hasCachedSession': cached.length > 0 };
+    return { 'recordPages': 1, 'sessionCatalog': 1, 'clearRevision': current.revision, 'tombstones': tombstones, 'hasCachedSession': cached.length > 0 };
+  }
+  async catalog(previous: ArchiveAccount, event: ArchiveObject): Promise<void> {
+    const account = await this.current(previous), sessions = event['sessions'] as ArchiveObject[];
+    if (event['clearRevision'] !== account.revision || !Array.isArray(sessions) || sessions.length > 100) {
+      throw new Error('无效离线目录');
+    }
+    await this.transaction(async () => {
+      for (const row of sessions) {
+        const id = row['id'] as string, title = row['title'] as string;
+        if (typeof id !== 'string' || !id || id.length > 4096 || typeof title !== 'string' || title.length > 512) {
+          throw new Error('无效会话');
+        }
+        await this.db.run('INSERT OR IGNORE INTO sessions VALUES(?,?,?,0,0,?)', [account.id, id, title, account.epoch]);
+        if (title) {
+          await this.db.run('UPDATE sessions SET title=? WHERE account=? AND id=? AND epoch=? AND title<>?', [title, account.id, id, account.epoch, title]);
+        }
+      }
+    });
   }
   async merge(previous: ArchiveAccount, event: ArchiveObject): Promise<void> {
     const account = await this.current(previous), session = event['sessionId'] as string;
@@ -235,16 +282,35 @@ export class OfflineArchive {
   async list(account: ArchiveAccount): Promise<ArchiveObject> {
     await this.current(account, false);
     const sessions: ArchiveObject[] = [];
-    for (const row of await this.db.rows('SELECT s.id,s.title,s.synced FROM sessions s WHERE account=? AND EXISTS(SELECT 1 FROM records r WHERE r.account=s.account AND r.session=s.id) ' +
+    for (const row of await this.db.rows('SELECT s.id,s.title,s.synced FROM sessions s WHERE account=? AND (EXISTS(SELECT 1 FROM records r WHERE r.account=s.account AND r.session=s.id) ' +
+      'OR (s.epoch=? AND s.synced=0 AND NOT EXISTS(SELECT 1 FROM turns t WHERE t.account=s.account AND t.session=s.id) AND NOT EXISTS(SELECT 1 FROM composer c WHERE c.account=s.account AND c.session=s.id AND c.active=1))) ' +
       'UNION ALL SELECT c.session,c.title,c.changed FROM composer c WHERE c.account=? AND c.active=1 ' +
-      'AND NOT EXISTS(SELECT 1 FROM records r WHERE r.account=c.account AND r.session=c.session) ORDER BY 3 DESC,1', [account.id, account.id])) {
+      'AND NOT EXISTS(SELECT 1 FROM records r WHERE r.account=c.account AND r.session=c.session) ORDER BY 3 DESC,1', [account.id, account.epoch, account.id])) {
       sessions.push({ 'id': row[0] as string, 'title': row[1] as string, 'syncedAt': row[2] as number });
     }
     return { 'sessions': sessions, 'name': account.name, 'composerWritable': account.status === 'valid' };
   }
   async available(): Promise<ArchiveAccount[]> {
-    const rows = await this.db.rows('SELECT a.* FROM accounts a WHERE EXISTS(SELECT 1 FROM records r WHERE r.account=a.id) OR EXISTS(SELECT 1 FROM composer c WHERE c.account=a.id AND c.active=1) ORDER BY a.name,a.id');
-    return rows.map(row => this.accountRow(row));
+    const rows = await this.db.rows('SELECT a.* FROM accounts a WHERE EXISTS(SELECT 1 FROM records r WHERE r.account=a.id) OR EXISTS(SELECT 1 FROM composer c WHERE c.account=a.id AND c.active=1) ' +
+      'OR EXISTS(SELECT 1 FROM sessions s WHERE s.account=a.id AND s.epoch=a.epoch AND s.synced=0 AND NOT EXISTS(SELECT 1 FROM turns t WHERE t.account=s.account AND t.session=s.id)) ORDER BY a.name,a.id');
+    const accounts: ArchiveAccount[] = [];
+    for (const row of rows) {
+      const account = this.accountRow(row);
+      const channel = await this.db.rows("SELECT COALESCE((SELECT label FROM archive_channels WHERE account=?),''),NOT EXISTS(SELECT 1 FROM routes WHERE account=?)", [account.id, account.id]);
+      account.channel = channel[0][0] as string;
+      account.removed = channel[0][1] === 1;
+      const counts = await this.db.rows('SELECT COUNT(DISTINCT session), COUNT(*) FROM turns WHERE account=? AND suppressed=0', [account.id]);
+      account.chats = counts[0][0] as number;
+      account.turns = counts[0][1] as number;
+      // records.bytes is an upper bound for paging. Measure stored UTF-8 and shared chunks separately.
+      const storage = await this.db.rows('SELECT ' +
+        '(SELECT COALESCE(SUM(length(CAST(content AS BLOB))),0) FROM records WHERE account=?)+' +
+        '(SELECT COALESCE(SUM(length(CAST(content AS BLOB))),0) FROM parts WHERE account=?)+' +
+        '(SELECT COALESCE(SUM(length(data)),0) FROM chunks WHERE account=?)', [account.id, account.id, account.id]);
+      account.bytes = storage[0][0] as number;
+      accounts.push(account);
+    }
+    return accounts;
   }
   async page(account: ArchiveAccount, session: string, event: ArchiveObject): Promise<ArchiveObject | null> {
     const current = await this.current(account, false), mode = event['mode'] as string || 'recent';
@@ -256,8 +322,9 @@ export class OfflineArchive {
     if (mode === 'process') {
       const header = await this.db.rows('SELECT turn,position FROM records WHERE account=? AND session=? AND key=? AND visible=1', [current.id, session, event['key'] as string]);
       if (!header.length) { return null; }
-      const end = await this.db.rows('SELECT position FROM records WHERE account=? AND session=? AND turn=? AND visible=1 AND position>? ORDER BY position,key LIMIT 1', [current.id, session, header[0][0], header[0][1]]);
-      filter = ' AND visible=0 AND turn=? AND position>? AND position<?'; values.push(header[0][0], header[0][1], end.length ? end[0][0] : Number.MAX_VALUE); sort = 'position,key';
+      // Old group-relative positions can coincide with the marker or follow the final answer.
+      const end = await this.db.rows("SELECT position FROM records WHERE account=? AND session=? AND turn=? AND visible=1 AND position>? AND (key GLOB 'process-*' OR key GLOB 'offline-process:*') ORDER BY position,key LIMIT 1", [current.id, session, header[0][0], header[0][1]]);
+      filter = ' AND visible=0 AND turn=? AND position>=? AND position<?'; values.push(header[0][0], header[0][1], end.length ? end[0][0] : Number.MAX_VALUE); sort = 'position,key';
     }
     const cursor = event[mode === 'process' ? 'after' : 'before'] as string;
     if (cursor) {
@@ -323,6 +390,9 @@ export class OfflineArchive {
       const current = await this.account(account.id);
       if (!current || current.epoch !== account.epoch) { throw new Error('离线身份已变化'); }
       await this.db.run('UPDATE accounts SET revision=revision+1 WHERE id=?', [current.id]);
+      if (start <= 0 && end > 0) {
+        await this.db.run('DELETE FROM sessions WHERE account=? AND synced=0 AND NOT EXISTS(SELECT 1 FROM turns t WHERE t.account=sessions.account AND t.session=sessions.id)', [current.id]);
+      }
       await this.db.run('INSERT INTO clears SELECT id,revision,?,? FROM accounts WHERE id=?', [start, end, current.id]);
       await this.db.run('DELETE FROM records WHERE account=? AND asked>=? AND asked<?', [current.id, start, end]);
       if (eraseComposer) { await this.db.run('DELETE FROM composer WHERE account=?', [current.id]); }

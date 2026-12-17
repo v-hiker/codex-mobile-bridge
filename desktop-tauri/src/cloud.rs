@@ -18,6 +18,7 @@ fn allowed_fields(action: &str) -> Option<&'static [&'static str]> {
         "open-web" => &["origin", "account_id", "gateway_id", "expected_revision", "web_origin"],
         "web-access" => &["origin", "account_id", "gateway_id", "allowed", "expected_revision"],
         "delete-device" => &["origin", "account_id", "gateway_id", "binding_id"],
+        "rename-device" => &["origin", "account_id", "gateway_id", "binding_id", "device_alias"],
         "signup-code" => &["origin", "login"],
         "signup-verify" => &["origin", "login", "verification_code"],
         "access" => &["binding_id", "allowed", "expected_revision", "confirm_pairing", "replace_binding_id"],
@@ -38,6 +39,7 @@ fn is_profile_action(action: &str) -> bool {
             | "open-web"
             | "web-access"
             | "delete-device"
+            | "rename-device"
             | "devices"
             | "access"
             | "redeem"
@@ -194,7 +196,13 @@ pub fn validate_cloud(input: Option<Value>) -> Result<(Map<String, Value>, Optio
         let s = val
             .as_str()
             .ok_or_else(|| format!("Invalid cloud field: {key}"))?;
-        if s.is_empty() || s.len() > field_limit(key) || s.contains('\0') {
+        if key == "device_alias" {
+            if s.chars().count() > 80
+                || s.chars().any(|ch| ch.is_control() || ch == '\u{2028}' || ch == '\u{2029}')
+            {
+                return Err(format!("Invalid cloud field: {key}"));
+            }
+        } else if s.is_empty() || s.len() > field_limit(key) || s.contains('\0') {
             return Err(format!("Invalid cloud field: {key}"));
         }
     }
