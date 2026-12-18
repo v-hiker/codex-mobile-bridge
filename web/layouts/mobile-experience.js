@@ -55,22 +55,32 @@ const BridgeMobileExperience = (() => {
     if (!win || !doc) return { update: () => {}, dispose: () => {} };
     const root = doc.documentElement;
     let frame = 0;
+    let baselineHeight = 0;
+    let baselineWidth = 0;
 
     const update = () => {
       frame = 0;
       const vv = win.visualViewport;
+      const layoutWidth = win.innerWidth || root.clientWidth || 0;
       const layoutHeight = win.innerHeight || root.clientHeight || 0;
       const vvHeight = vv ? vv.height : layoutHeight;
       const offsetTop = vv ? vv.offsetTop : 0;
       const inset = Math.max(0, Math.round(layoutHeight - vvHeight - offsetTop));
-      const compact = typeof BridgeLayout !== 'undefined' && typeof matchMedia === 'function' ? BridgeLayout.isCompactViewport() : (win.innerWidth || 0) <= 720;
+      const compact = typeof BridgeLayout !== 'undefined' && typeof matchMedia === 'function' ? BridgeLayout.isCompactViewport() : layoutWidth <= 720;
       const activeEl = doc.activeElement;
       const textFocused = Boolean(
         activeEl &&
         activeEl.matches?.('textarea,input:not([type=checkbox]):not([type=radio]):not([type=range]),[contenteditable="true"]') &&
         !activeEl.closest?.('dialog[open]')
       );
-      const keyboardOpen = Boolean(compact && (inset > 110 || (textFocused && vv && layoutHeight - vv.height > 90)));
+      if (Math.abs(layoutWidth - baselineWidth) > 20 || (!textFocused && vvHeight > 0)) {
+        baselineWidth = layoutWidth;
+        baselineHeight = vvHeight;
+      } else if (vvHeight > baselineHeight) {
+        baselineHeight = vvHeight;
+      }
+      const resizedDrop = textFocused && baselineHeight > 0 ? Math.max(0, Math.round(baselineHeight - vvHeight)) : 0;
+      const keyboardOpen = Boolean(compact && (inset > 110 || resizedDrop > 110 || (textFocused && vv && layoutHeight - vv.height > 90)));
       if (vvHeight > 0) root.style.setProperty('--vvh', Math.round(vvHeight) + 'px');
       root.style.setProperty('--kb-inset', inset + 'px');
       if (keyboardOpen) root.dataset.keyboardOpen = 'true';

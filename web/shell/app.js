@@ -1858,7 +1858,8 @@ function renderState(view){
   const nativeClient=clientNavigation?.managementClients().find(client=>client.id==='codex');
   $('initialize-codex').hidden=view.connected||currentHost!=='local'||access.source!=='desktop'||nativeClient?.canInitializeDesktop!==true;
   const codexConnecting=!view.connected&&!!(view.loadingHistory||view.activating||view.connecting);
-  renderChatProgress($('working'),{agentName:'Codex',active:view.status==='active',waiting:!!view.requests.length,connected:!!view.connected,connecting:codexConnecting});if(!view.connected&&view.status!=='active'&&!codexConnecting)$('working').hidden=true;$('stop').hidden=view.status!=='active'||!view.connected||!access.canInterrupt;
+  const codexLatest=typeof chatLatestLiveActivity==='function'?chatLatestLiveActivity([...(chatTimeline?.rows?.values()||[])].map(entry=>entry.row)):'';
+  renderChatProgress($('working'),{agentName:'Codex',active:view.status==='active',waiting:!!view.requests.length,connected:!!view.connected,connecting:codexConnecting,latestActivity:codexLatest});if(!view.connected&&view.status!=='active'&&!codexConnecting)$('working').hidden=true;$('stop').hidden=view.status!=='active'||!view.connected||!access.canInterrupt;
   $('send').disabled=view.loadingHistory||view.activating||sending||!attachments.ready()||!access.canSend;
   $('message').disabled=limited&&!access.canSend;
   $('attach-button').disabled=attachmentsLocked;

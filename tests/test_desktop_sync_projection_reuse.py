@@ -257,6 +257,35 @@ class DesktopProjectionReuseTests(unittest.TestCase):
             manager.call.assert_not_called()
             self.assertTrue(rest['text'])
 
+    def test_file_backed_non_idle_sync_watch_source_detects_completion_when_transcript_stops_changing(self):
+        with tempfile.TemporaryDirectory(dir='.tmp') as area:
+            record = Path(area).resolve() / 'session.jsonl'
+            record.write_text('{}\n', encoding='utf8')
+            adapter = SimpleNamespace(record_path=lambda sid: str(record))
+            manager = self.manager('deepseek', adapter)
+            manager.history_sync = lambda p, s, mode, opts: DesktopSessions.history_sync(manager, p, s, mode, opts)
+            source = manager.call.side_effect
+            status_holder = {'status': 'active'}
+            manager.call.side_effect = lambda *args: {**source(*args), 'session': {'status': status_holder['status']}}
+            self.read(manager, 'recent', provider='deepseek')
+            fake_now = {'t': 100.0}
+            with patch('bridge.clients.manager.time.monotonic', side_effect=lambda: fake_now['t']):
+                probe, _, _ = DesktopSessions.sync_watch_source(manager, 'deepseek', 'test')
+                fake_now['t'] = 100.5
+                first = probe()
+                # Transcript unchanged, completion settles natively after 1s -> watch detects active -> idle
+                status_holder['status'] = 'idle'
+                fake_now['t'] = 102.0
+                second = probe()
+                self.assertNotEqual(first, second)
+                self.assertIsNotNone(second[2])
+                # Once settled to idle with unchanged transcript, probe does not poll history_sync again
+                manager.call.reset_mock()
+                fake_now['t'] = 110.0
+                third = probe()
+            self.assertEqual(third, second)
+            manager.call.assert_not_called()
+
 
 if __name__ == '__main__':
     unittest.main()

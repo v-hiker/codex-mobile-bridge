@@ -680,7 +680,7 @@ class ClientNavigation {
     const switchPreferences=document.createElement('fieldset');switchPreferences.className='appearance-section';
     const switchHint=document.createElement('p');switchHint.className='muted';switchHint.dataset.i18n='隐藏图标不关闭应用，仍可在应用管理中打开聊天。';switchHint.textContent=BridgeI18n.t('隐藏图标不关闭应用，仍可在应用管理中打开聊天。');switchPreferences.append(switchHint);preferences.after(switchPreferences);this.switchPreferences=switchPreferences;
     const swipeRow=document.createElement('label'),swipeBox=document.createElement('input'),swipeCaption=document.createElement('span');swipeRow.className='display-option settings-touch-only';swipeBox.type='checkbox';swipeBox.id='appearance-swipe-clients';swipeBox.checked=this.preference('swipe-clients',undefined,true);swipeBox.onchange=()=>{this.preference('swipe-clients',swipeBox.checked);this.cancelListSwipe();};swipeCaption.dataset.i18n='左右滑动切换应用';swipeCaption.textContent=BridgeI18n.t('左右滑动切换应用');swipeRow.append(swipeCaption,swipeBox);this.bindListGestures();
-    const applications=make('应用管理',()=>{settings.close();this.openManager();});applications.dataset.i18nAriaLabel='应用管理';applications.setAttribute('aria-label',BridgeI18n.t('应用管理'));this.account=document.getElementById('accounts-button');this.notifications=document.getElementById('pushplus-settings');this.settingsAccounts=make('账号管理',()=>{settings.close();this.account?.click();});this.settingsAccounts.removeAttribute('data-i18n');this.settingsAccounts.dataset.i18nAriaLabel='账号管理';this.settingsAccounts.setAttribute('aria-label',BridgeI18n.t('账号管理'));this.settingsNotifications=make('第三方通知',()=>{if(BridgeHost.isLegacySharedRelay())return;settings.close();this.notifications.click();});this.settingsNotifications.removeAttribute('data-i18n');this.settingsNotifications.dataset.i18nAriaLabel='第三方通知';this.settingsNotifications.setAttribute('aria-label',BridgeI18n.t('第三方通知'));this.settingsActions.append(this.settingsAccounts,applications,this.settingsNotifications,document.getElementById('open-session-diagnostics'));
+    const applications=make('应用管理',()=>{settings.close();this.openManager();});applications.dataset.i18nAriaLabel='应用管理';applications.setAttribute('aria-label',BridgeI18n.t('应用管理'));this.settingsClientsButton=applications;this.account=document.getElementById('accounts-button');this.notifications=document.getElementById('pushplus-settings');this.settingsAccounts=make('账号管理',()=>{settings.close();this.account?.click();});this.settingsAccounts.removeAttribute('data-i18n');this.settingsAccounts.dataset.i18nAriaLabel='账号管理';this.settingsAccounts.setAttribute('aria-label',BridgeI18n.t('账号管理'));this.settingsNotifications=make('第三方通知',()=>{if(BridgeHost.isLegacySharedRelay())return;settings.close();this.notifications.click();});this.settingsNotifications.removeAttribute('data-i18n');this.settingsNotifications.dataset.i18nAriaLabel='第三方通知';this.settingsNotifications.setAttribute('aria-label',BridgeI18n.t('第三方通知'));this.settingsActions.append(this.settingsAccounts,applications,this.settingsNotifications,document.getElementById('open-session-diagnostics'));
     const desktopFooterRow=document.createElement('label'),desktopFooterBox=document.createElement('input'),desktopFooterCaption=document.createElement('span');desktopFooterRow.className='display-option';desktopFooterBox.type='checkbox';desktopFooterBox.id='appearance-desktop-footer';desktopFooterBox.checked=this.preference('desktop-footer',undefined,false);desktopFooterBox.onchange=()=>{this.preference('desktop-footer',desktopFooterBox.checked);this.paint();};desktopFooterCaption.dataset.i18n='桌面端显示侧栏底栏';desktopFooterCaption.textContent=BridgeI18n.t('桌面端显示侧栏底栏');desktopFooterRow.append(desktopFooterCaption,desktopFooterBox);this.desktopFooterRow=desktopFooterRow;this.desktopFooterBox=desktopFooterBox;
     const mobileSwitchRow=document.createElement('label'),mobileSwitchBox=document.createElement('input'),mobileSwitchCaption=document.createElement('span');
     mobileSwitchRow.className='display-option';mobileSwitchBox.type='checkbox';mobileSwitchBox.id='appearance-mobile-switch';
@@ -745,12 +745,13 @@ class ClientNavigation {
     return (compact||native)&&!window.BridgeCloudWeb;
   }
   mobileFunctionsVisible(){return !this.usesMobileCleanFooter()||this.preference('mobile-footer-actions',undefined,false);}
-  paintSettingsActions(){
-    if(this.settingsAccounts)this.settingsAccounts.hidden=!!this.accountsUnavailable;
+  paintSettingsActions(cleanMobile=this.usesMobileCleanFooter()){
+    if(this.settingsAccounts)this.settingsAccounts.hidden=cleanMobile||!!this.accountsUnavailable;
+    if(this.settingsClientsButton)this.settingsClientsButton.hidden=cleanMobile;
     if(this.settingsInlineAccount)this.settingsInlineAccount.hidden=!!this.accountsUnavailable;
-    this.settingsNotifications.hidden=BridgeHost.isLegacySharedRelay();
+    this.settingsNotifications.hidden=cleanMobile||BridgeHost.isLegacySharedRelay();
     if(this.settingsInlineNotify)this.settingsInlineNotify.hidden=BridgeHost.isLegacySharedRelay();
-    if(this.usesDesktopCompactSidebar?.()&&this.switchToggle)this.switchToggle.hidden=true;
+    if((cleanMobile||this.usesDesktopCompactSidebar?.())&&this.switchToggle)this.switchToggle.hidden=true;
     const count=[...this.settingsActions.children].filter(node=>!node.hidden).length;
     this.settingsActions.classList.toggle('three-actions',count===3);
     this.settingsActions.classList.toggle('two-actions',count===2);
@@ -900,9 +901,8 @@ class ClientNavigation {
     const footerSummary=document.createElement('summary');footerSummary.dataset.i18n='侧栏底栏与手势';footerSummary.textContent=BridgeI18n.t('侧栏底栏与手势');
     const footerSuboptions=document.createElement('div');footerSuboptions.className='settings-footer-suboptions';
     for(const r of bottomShortcutRows)footerSuboptions.append(r);
-    footerSuboptions.append(switchPreferences);
     footerSuboptions.hidden=!this.desktopFooterVisible();
-    footerDisclosure.append(footerSummary,desktopFooterRow,mobileSwitchRow,mobileShortcutsRow,footerSuboptions,swipeRow);
+    footerDisclosure.append(footerSummary,desktopFooterRow,mobileSwitchRow,switchPreferences,mobileShortcutsRow,footerSuboptions,swipeRow);
     this.footerDisclosure=footerDisclosure;this.footerSuboptions=footerSuboptions;
     const footerSec=document.createElement('fieldset');footerSec.className='appearance-section';footerSec.append(footerDisclosure);
     sysPane.append(footerSec);
@@ -911,11 +911,19 @@ class ClientNavigation {
     if(footerActions)foot.append(footerActions);
     settings.append(head,shell,foot);
 
-    // Keep any late-injected sections (e.g. native shell UU Remote) inside System pane.
+    // Keep late-injected conversation customization in Reading & List, and native/transfer panels in System.
     new MutationObserver(mutations=>{
       for(const m of mutations){
         for(const node of m.addedNodes){
-          if(node.nodeType===1&&node!==head&&node!==shell&&node!==foot)sysPane.append(node);
+          if(node.nodeType!==1||node===head||node===shell||node===foot)continue;
+          if(node.hasAttribute?.('data-open-chat-customization')){
+            node.classList.add('settings-inline-link');
+            let wrap=readPane.querySelector('.settings-customize-entry');
+            if(!wrap){wrap=document.createElement('div');wrap.className='settings-customize-entry';readPane.append(wrap);}
+            wrap.replaceChildren(node);
+          }else{
+            sysPane.append(node);
+          }
         }
       }
     }).observe(settings,{childList:true});
@@ -985,7 +993,7 @@ class ClientNavigation {
     }
     addDiv();
     addItem({label:'偏好设置…',shortcut:isApple?'⌘,':'Ctrl+,',icon:[['circle',{cx:12,cy:12,r:3}],['path',{d:'M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z'}]],onSelect:()=>window.BridgeSettingsDialog?.open('appearance')});
-    if(isNarrow&&this.switchToggle&&!this.switchToggle.hidden){
+    if(isNarrow&&this.switchAvailable){
       const dockCollapsed=this.preference('switch-collapsed',undefined,false);
       addItem({label:dockCollapsed?'显示底部切换栏':'隐藏底部切换栏',icon:[['rect',{x:3,y:15,width:18,height:6,rx:3}],['path',{d:'M7 7h10M9 11h6'}]],onSelect:()=>{this.preference('switch-collapsed',!dockCollapsed);this.paint();}});
     }
@@ -1376,7 +1384,8 @@ class ClientNavigation {
     const cleanMobile=this.usesMobileCleanFooter(),showMobileFuncs=this.mobileFunctionsVisible();
     const enabled=this.clients.filter(c=>c.enabled),visible=this.visibleClients();
     const collapsed=this.preference('switch-collapsed',undefined,false),switchWasHidden=this.switchDock.hidden,switchAvailable=showFooter&&enabled.length>=2&&visible.length>0;
-    this.switchToggle.hidden=!switchAvailable;this.paintSettingsActions();
+    this.switchAvailable=switchAvailable;
+    this.switchToggle.hidden=!switchAvailable;this.paintSettingsActions(cleanMobile);
     this.switchDock.hidden=!switchAvailable||collapsed;
     this.footer.hidden=!showFooter||!showMobileFuncs;
     if(this.navigation)this.navigation.hidden=!showFooter||(this.footer.hidden&&this.switchDock.hidden);
@@ -1388,8 +1397,8 @@ class ClientNavigation {
     if(this.mobileSwitchBox)this.mobileSwitchBox.checked=!collapsed;
     if(this.mobileShortcutsRow)this.mobileShortcutsRow.hidden=!cleanMobile;
     if(this.mobileShortcutsBox)this.mobileShortcutsBox.checked=this.preference('mobile-footer-actions',undefined,false);
-    if(this.footerSuboptions)this.footerSuboptions.hidden=compactDesktop?!showFooter:(!showMobileFuncs&&this.switchDock.hidden);
-    if(this.switchPreferences)this.switchPreferences.hidden=cleanMobile&&collapsed;
+    if(this.footerSuboptions)this.footerSuboptions.hidden=compactDesktop?!showFooter:!showMobileFuncs;
+    if(this.switchPreferences)this.switchPreferences.hidden=!switchAvailable||collapsed;
     if(this.footerDisclosure&&compactDesktop&&showFooter)this.footerDisclosure.open=true;
     const dockState=this.navigation?.hidden?'none':(!this.footer.hidden&&!this.switchDock.hidden)?'both':!this.switchDock.hidden?'pill':!this.footer.hidden?'functions':'none';
     if(document.documentElement?.dataset)document.documentElement.dataset.mobileDock=dockState;

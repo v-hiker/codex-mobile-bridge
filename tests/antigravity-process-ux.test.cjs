@@ -117,7 +117,7 @@ function makeContext(){
     CustomEvent:class{constructor(type,options){this.type=type;Object.assign(this,options);}}
   });
   vm.runInContext(fs.readFileSync(path.join(__dirname,'../web/shell/app.js'),'utf8').match(/^function uuid\(\).*$/m)[0],context);
-  for(const file of ['web/shared/interface-icons.js','web/layouts/viewport.js','web/features/chat/activity.js','web/shared/process-icons.js','web/features/chat/activity-icons.js','web/features/chat/turn-presentation.js','web/features/chat/approval-ui.js','web/features/chat/composer-drafts.js','web/features/chat/composer-quotes.js','web/features/chat/attachments.js','web/shared/i18n-en.js','web/shared/i18n.js','web/features/accounts/quota-display.js','web/features/clients/client-lifecycle.js','web/features/chat/message-actions.js','web/shared/composer-icons.js','web/features/chat/permissions.js','web/features/chat/modes.js','web/shared/splitter.js','web/features/workspace/workbench.js','web/features/chat/list-sync.js','web/shared/creation-model-picker.js','web/features/clients/desktop-sessions.js']){
+  for(const file of ['web/shared/interface-icons.js','web/layouts/viewport.js','web/features/chat/activity.js','web/shared/process-icons.js','web/features/chat/activity-icons.js','web/features/chat/turn-presentation.js','web/features/chat/approval-ui.js','web/features/chat/composer-drafts.js','web/features/chat/composer-quotes.js','web/features/chat/attachments.js','web/shared/i18n-en.js','web/shared/i18n.js','web/features/accounts/quota-display.js','web/features/clients/client-lifecycle.js','web/features/chat/message-actions.js','web/shared/composer-icons.js','web/features/chat/permissions.js','web/features/chat/modes.js','web/shared/splitter.js','web/features/workspace/workbench.js','web/features/chat/reading-state.js','web/features/chat/list-sync.js','web/shared/creation-model-picker.js','web/features/clients/desktop-sessions.js']){
     vm.runInContext(fs.readFileSync(path.join(__dirname,'..',file),'utf8'),context);
   }
   require('./fixtures/codex-entry-predicates.cjs')(context);
@@ -322,4 +322,26 @@ test('renderLiveProgress displays phased checklist when active and hides when id
   // Transitioning to idle hides the strip.
   view.applyDetail({connected:true,session:{id:'a',title:'Antigravity Chat',status:'idle',capabilities:{send:true}},messages:[]});
   assert.equal(view.liveProgressStrip.hidden,true);
+});
+
+test('running step labels use present tense, chatLatestLiveActivity tracks active focus, and ChatReadingFeedback sets loading state',()=>{
+  const {context:ctx}=makeContext();
+  const root=ctx.document.createElement('div');
+  const fb=ctx.window.BridgeChatReading.feedback({viewport:root,hasContent:()=>true,retry(){}});
+  fb.state='loading';fb.render();
+  assert.equal(fb.root.dataset.state,'loading');
+  fb.finish();
+  assert.equal(fb.root.dataset.state,undefined);
+
+  assert.equal(ctx.chatRowRunning({status:'RUNNING'}),true);
+  assert.equal(ctx.chatRowRunning({status:'completed'}),false);
+  assert.equal(ctx.chatActivityLabel({role:'activity',kind:'commandExecution',status:'RUNNING',text:'npm test'}),'正在运行 npm test');
+  assert.equal(ctx.chatActivityLabel({role:'activity',kind:'fileChange',status:'inProgress',text:'app.js'}),'正在编辑 app.js');
+
+  const live=ctx.chatLatestLiveActivity([
+    {role:'user',turnId:'t1',turnStatus:'inProgress',text:'hi'},
+    {role:'activity',turnId:'t1',turnStatus:'inProgress',kind:'commandExecution',status:'RUNNING',text:'pytest -q'},
+  ]);
+  assert.equal(live,'正在运行 pytest -q');
+  assert.equal(ctx.chatLatestLiveActivity([{role:'assistant',turnId:'t0',turnStatus:'completed',text:'done'}]),'');
 });

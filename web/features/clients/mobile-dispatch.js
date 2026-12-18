@@ -193,7 +193,7 @@ const MobileDispatch = (() => {
               ? 'unknown'
               : 'running';
         row.dataset.activity = kind;
-        if (kind === 'unknown') {
+        if (kind === 'unknown' || kind === 'completed') {
           badge?.remove();
           continue;
         }

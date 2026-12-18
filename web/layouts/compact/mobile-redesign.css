@@ -7,15 +7,15 @@
   /* 1. Home & Cross-Agent Now Strip */
   .mobile-now-strip{
     flex:none;
-    margin:0 0 10px;
-    padding:8px 10px;
-    border:1px solid var(--line);
-    border-radius:16px;
-    background:var(--raised);
-    box-shadow:var(--shadow-xs);
+    margin:0 0 8px;
+    padding:2px 2px 6px;
+    border:0;
+    border-radius:0;
+    background:transparent;
+    box-shadow:none;
     display:flex;
     flex-direction:column;
-    gap:8px;
+    gap:6px;
   }
   .mobile-now-bar{
     display:flex;
@@ -148,9 +148,9 @@
 
   /* 2. Conversation Header & Workbench Launcher */
   .chat-head,.ds-conversation .ds-head{
-    min-height:52px;
-    padding:max(4px,env(safe-area-inset-top)) max(12px,env(safe-area-inset-right)) 6px max(10px,env(safe-area-inset-left));
-    gap:6px;
+    min-height:48px;
+    padding:max(4px,env(safe-area-inset-top)) max(10px,env(safe-area-inset-right)) 6px max(8px,env(safe-area-inset-left));
+    gap:4px;
     background:color-mix(in srgb,var(--page) 86%,transparent);
     backdrop-filter:blur(18px) saturate(1.5);
     -webkit-backdrop-filter:blur(18px) saturate(1.5);
@@ -158,15 +158,28 @@
   @media(prefers-reduced-transparency:reduce){
     .chat-head,.ds-conversation .ds-head{background:var(--page);backdrop-filter:none;-webkit-backdrop-filter:none}
   }
+  .chat-head>.client-icon{
+    width:18px;
+    height:18px;
+  }
+  .chat-head>.status{
+    max-width:74px;
+    height:22px;
+    padding:0 7px;
+    font-size:11px;
+  }
+  .chat-head>.status:empty{
+    display:none;
+  }
   .wb-workspace-entry{
     display:inline-flex;
     align-items:center;
     justify-content:center;
-    gap:5px;
+    gap:4px;
     width:auto;
-    min-width:40px;
-    height:38px;
-    padding:0 10px;
+    min-width:36px;
+    height:36px;
+    padding:0 8px;
     border:1px solid var(--line);
     border-radius:999px;
     background:var(--surface);
@@ -268,24 +281,27 @@
   /* 4. Single-Row Adaptive Composer Island + Keyboard-Aware Status Collapse */
   .composer,.ds-composer{
     margin:0 max(10px,env(safe-area-inset-right)) 0 max(10px,env(safe-area-inset-left))!important;
-    padding:4px 0 max(8px,env(safe-area-inset-bottom))!important;
+    padding:2px 0 max(6px,env(safe-area-inset-bottom))!important;
   }
   .custom-composer .toolbar-top{
-    min-height:30px;
+    min-height:28px;
     gap:4px;
-    margin:0 0 5px;
+    margin:0 0 2px;
     transition:max-height var(--motion-fast,150ms) var(--ease-out,ease),opacity var(--motion-fast,150ms) var(--ease-out,ease),margin var(--motion-fast,150ms) var(--ease-out,ease);
   }
   html[data-keyboard-open="true"] .custom-composer .toolbar-top{
+    min-height:0;
     max-height:0;
+    padding:0;
+    border:0;
     opacity:0;
     margin:0;
     overflow:hidden;
     pointer-events:none;
   }
   .custom-composer .composer-frame{
-    border-radius:22px;
-    padding:6px 8px 6px 10px;
+    border-radius:20px;
+    padding:4px 8px;
     border:1px solid var(--line-strong);
     background:var(--raised);
     box-shadow:var(--shadow-sm);
@@ -294,9 +310,9 @@
     min-height:48px;
     height:48px;
     max-height:132px;
-    padding:10px 8px 6px;
+    padding:10px 8px 4px;
     font-size:16px;
-    line-height:1.45;
+    line-height:1.4;
   }
   .custom-composer .toolbar-bottom{
     padding-top:2px;

@@ -41,7 +41,7 @@ summary.ds-live-progress-head:active{background:color-mix(in srgb,var(--text) 5%
 @media(max-width:720px){.ds-live-progress{margin:4px max(10px,env(safe-area-inset-right)) 2px max(10px,env(safe-area-inset-left))}}
 @media(pointer:coarse){.ds-live-progress-head{min-height:40px}}
 @media(prefers-reduced-motion:reduce){summary.ds-live-progress-head,.ds-live-progress-chevron,.ds-live-progress-fill{transition:none}}
-.ds-queued-strip{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:8px 0;font-size:12px}.ds-queued-strip[hidden]{display:none}.ds-queued-info{display:grid;gap:2px;min-width:0;flex:1}.ds-queued-preview{color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ds-queued-strip>button{flex:none;white-space:nowrap}
+.ds-queued-strip{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:8px 0;font-size:12px}.ds-queued-strip.is-idle{padding:8px 10px;border:1px solid var(--warning-line);border-radius:12px;background:var(--warning-bg)}.ds-queued-strip[hidden]{display:none}.ds-queued-info{display:grid;gap:2px;min-width:0;flex:1}.ds-queued-preview{color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ds-queued-hint{color:var(--warning-text,#b45309);font-size:11px;line-height:1.4}.ds-queued-strip>button{flex:none;white-space:nowrap}
 .model-choice-badge{font-size:11px;padding:1px 7px;border-radius:10px;border:1px solid var(--line);color:var(--muted);margin-left:auto;margin-right:6px;white-space:nowrap}
 .model-choice-badge.badge-warning{color:#b45309;border-color:color-mix(in srgb,#d97706 40%,transparent)}
 .model-choice-badge.badge-exhausted{color:#dc2626;border-color:color-mix(in srgb,#dc2626 40%,transparent)}

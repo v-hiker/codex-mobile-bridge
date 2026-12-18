@@ -165,7 +165,10 @@ function createChatMessagePresentation(row,{open=false,agentName='',provider='co
   node.className=toolImages?'tool-images timeline-row':activity?'activity timeline-row':'message timeline-row '+row.role;
   const content=toolImages?document.createElement('details'):node;
   if(toolImages){content.className='activity';node.append(content);}
-  if(activity&&!row.fileSummary)content.dataset.activityKind=chatActivityKind(row)||'tool';
+  if(activity&&!row.fileSummary){
+    content.dataset.activityKind=chatActivityKind(row)||'tool';
+    content.dataset.stepStatus=typeof chatRowRunning==='function'&&chatRowRunning(row)?'running':'done';
+  }
   const heading=document.createElement(activity?'summary':'span');heading.className=activity?'':'who';
   heading.textContent=activity?chatActivityLabel(row):chatMessageHeading(row,agentName);content.append(heading);
   if(activity&&!row.fileSummary)renderChatActivityLabel(heading,row,provider);
@@ -286,11 +289,30 @@ function groupChatProcessNodes(container,nodes,{compact}){
       group.classList.toggle('is-wide',!group.__compact);group.classList.toggle('is-closed',!open);
       group.__toggle.setAttribute('aria-expanded',String(open));group.__region.inert=!open;
       const text=BridgeI18n.t('思考与执行')+' '+group.__count;
-      if(group.__toggle.lastElementChild?.textContent!==text){
-        const label=document.createElement('span');label.textContent=text;group.__toggle.replaceChildren(chatProcessIcon('process'),label);
+      const hintText=!open&&group.__latestHint?' · '+group.__latestHint:'';
+      const stamp=text+'\n'+hintText;
+      if(group.__toggle.dataset.labelStamp!==stamp){
+        group.__toggle.dataset.labelStamp=stamp;
+        const label=document.createElement('span');label.textContent=text;
+        const parts=[chatProcessIcon('process'),label];
+        if(hintText){const hint=document.createElement('span');hint.className='chat-process-group-hint';hint.textContent=hintText;parts.push(hint);}
+        group.__toggle.replaceChildren(...parts);
       }
     };
-    group.__count=run.filter(node=>!node.hidden&&node.__chatMessage?.kind!=='syncProcessPage').length;
+    const visibleSteps=run.filter(node=>!node.hidden&&node.__chatMessage?.kind!=='syncProcessPage');
+    group.__count=visibleSteps.length;
+    const latestStepRow=visibleSteps.at(-1)?.__chatMessage;
+    let latestHint='';
+    if(latestStepRow){
+      if(typeof chatActivityKind==='function'&&chatActivityKind(latestStepRow)==='reasoning'){
+        latestHint=typeof chatReasoningPreview==='function'&&chatReasoningPreview(latestStepRow.text)||BridgeI18n.t('思考摘要');
+      }else if(typeof chatActivityLabel==='function'){
+        latestHint=chatActivityLabel(latestStepRow);
+      }
+      const chars=Array.from(latestHint||'');
+      if(chars.length>36)latestHint=chars.slice(0,36).join('')+'…';
+    }
+    group.__latestHint=latestHint;
     group.hidden=!prose&&group.__count===0&&run.every(node=>node.hidden);
     group.classList.toggle('is-prose',prose);group.classList.toggle('is-single',group.__count<2);
     group.__toggle.hidden=prose||group.__count<2;

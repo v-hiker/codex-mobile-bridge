@@ -1,6 +1,7 @@
 const test=require('node:test');
 const assert=require('node:assert/strict');
 const {MessageManagement}=require('../web/features/chat/message-management.js');
+const {MessageManagementBinding}=require('../web/features/chat/message-management-binding.js');
 const settle=()=>new Promise(resolve=>setImmediate(resolve));
 function fixture(){
  const m=Object.create(MessageManagement.prototype),saved=[],sent=[];
@@ -164,4 +165,24 @@ test('desktop edit scope change reports failure without rejecting while reloadin
  const {m}=fixture();m.edit=async()=>{throw Error('聊天或账号已切换');};m.loadEditor=()=>{throw Error('聊天或账号已切换');};
  await m.editToComposerRow({id:'queue-id'});
  assert.match(m.status.textContent,/已切换/);assert.equal(m.renders,undefined);
+});
+
+test('desktop-queue surfaces idle vs active hook guidance reason only when queued items exist',async()=>{
+ let detailResponse={session:{status:'idle'},queued:[{id:'q1',text:'later',mode:'steer'}],draftAccountIdentity:'acc'};
+ const binding=Object.create(MessageManagementBinding.prototype);
+ const target={kind:'desktop-queue',detailUrl:'/detail',scope:{account:'acc'},drafts:{key:s=>s.account,pendingRecords:()=>[]}};
+ binding.current=()=>target;
+ binding.request=async()=>detailResponse;
+
+ const idleData=await binding.load(target.scope);
+ assert.equal(idleData.queue.length,1);
+ assert.match(idleData.reason,/原会话当前已空闲.*重启电脑端 Antigravity/);
+
+ detailResponse={session:{status:'active'},queued:[{id:'q1',text:'later',mode:'queue'}],draftAccountIdentity:'acc'};
+ const activeData=await binding.load(target.scope);
+ assert.match(activeData.reason,/由 Hook 自动注入.*重启电脑端 Antigravity/);
+
+ detailResponse={session:{status:'idle'},queued:[],draftAccountIdentity:'acc'};
+ const emptyData=await binding.load(target.scope);
+ assert.equal(emptyData.reason,undefined);
 });

@@ -38,7 +38,7 @@ class ListSync {
     this.status.hidden=false;this.status.style.setProperty('--list-hint-y',Math.max(4,(pull-28)/2)+'px');this.status.classList.add('list-sync-visible');
   }
   hide(){
-    clearTimeout(this.hideTimer);clearTimeout(this.dismissTimer);this.status.classList.remove('list-sync-visible');
+    clearTimeout(this.hideTimer);clearTimeout(this.dismissTimer);delete this.status.dataset.state;this.status.classList.remove('list-sync-visible');
     this.dismissTimer=setTimeout(()=>this.status.hidden=true,160);
   }
   endPull(cancel=false){
@@ -47,9 +47,10 @@ class ListSync {
     if(this.frame)cancelAnimationFrame(this.frame);this.frame=0;
     if(refresh)this.update(true);else{this.setPull(0);this.hide();}
   }
-  reset(){this.revision++;this.busy=false;this.dirty=false;this.automaticFailures=0;this.failureVisible=false;this.recoveredWhileBusy=false;this.endPull(true);this.setPull(0);clearTimeout(this.hideTimer);clearTimeout(this.dismissTimer);this.status.classList.remove('list-sync-visible');this.status.hidden=true;}
+  reset(){this.revision++;this.busy=false;this.dirty=false;this.automaticFailures=0;this.failureVisible=false;this.recoveredWhileBusy=false;delete this.status.dataset.state;this.endPull(true);this.setPull(0);clearTimeout(this.hideTimer);clearTimeout(this.dismissTimer);this.status.classList.remove('list-sync-visible');this.status.hidden=true;}
   acknowledgeSuccess(){this.automaticFailures=0;if(this.failureVisible){this.failureVisible=false;if(this.busy)this.recoveredWhileBusy=true;else this.hide();}}
   reportFailure(error,explicit=false){
+    delete this.status.dataset.state;
     if(error?.status===401){this.failureVisible=false;this.hide();return;}
     this.automaticFailures++;
     if(explicit||this.automaticFailures>=3||!this.root.children?.length){this.failureVisible=true;this.show('列表暂未更新，点击重试');}
@@ -63,8 +64,8 @@ class ListSync {
       if(explicit){this.setPull(0);this.hide();}return;
     }
     this.busy=true;this.dirty=false;this.recoveredWhileBusy=false;const revision=this.revision;const region=this.root.closest?.('.session-list-region');
-    if(explicit){this.setPull(32);this.show('正在刷新聊天列表…',32);region?.classList.add('is-refreshing');}
-    try{const updated=await this.refresh();if(revision!==this.revision)return;if(updated===false){this.setPull(0);this.hide();return false;}const hadFailure=this.failureVisible;this.acknowledgeSuccess();if(explicit){this.setPull(0);this.show('聊天列表已更新');this.hideTimer=setTimeout(()=>this.hide(),500);}else if(hadFailure||this.recoveredWhileBusy)this.hide();}
+    if(explicit){this.setPull(32);this.status.dataset.state='loading';this.show('正在刷新聊天列表…',32);region?.classList.add('is-refreshing');}
+    try{const updated=await this.refresh();if(revision!==this.revision)return;if(updated===false){this.setPull(0);this.hide();return false;}const hadFailure=this.failureVisible;this.acknowledgeSuccess();if(explicit){this.setPull(0);delete this.status.dataset.state;this.show('聊天列表已更新');this.hideTimer=setTimeout(()=>this.hide(),500);}else if(hadFailure||this.recoveredWhileBusy)this.hide();}
     catch(e){if(revision===this.revision){this.setPull(0);this.reportFailure(e,explicit);return false;}}
     finally{region?.classList.remove('is-refreshing');if(revision===this.revision){this.busy=false;this.recoveredWhileBusy=false;this.flushChange();}}
   }

@@ -84,10 +84,15 @@ class ChatTimelineSync {
     listen(window,'pointercancel',release);
     listen(window,'blur',release);
     listen(window,'pointermove',event=>{if(event.buttons===0)release();});
-    listen(globalThis.document,'visibilitychange',()=>{
+    const reconcileForeground=()=>{
       if(document.hidden){this.dragging=false;this.processFrame=null;}
-      else this.restoreProcesses();
-    });
+      else{
+        this.restoreProcesses();
+        if(this.watching()&&(this.value?.session?.status==='active'||this.value?.meta?.status==='active'))void this.readChange();
+      }
+    };
+    listen(globalThis.document,'visibilitychange',reconcileForeground);
+    listen(window,'pageshow',reconcileForeground);
   }
   active(){return !this.disposed&&!this.abort.signal.aborted&&!this.pageHidden&&this.host.active()&&window.BridgeChatSync.foreground()&&this.target.authorized?.()!==false;}
   previewActive(){return !this.abort.signal.aborted&&!this.pageHidden&&this.host.active()&&window.BridgeChatSync.visible()&&this.target.authorized?.()!==false;}

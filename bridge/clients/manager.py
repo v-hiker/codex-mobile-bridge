@@ -1788,13 +1788,64 @@ class DesktopSessions:
         if path.suffix in ('.db', '.sqlite'):
             paths.append(path.with_name(path.name + '-wal'))
 
+        try:
+            extra_probe = adapter.sync_watch_probe(sid) if hasattr(adapter, 'sync_watch_probe') else None
+        except (OSError, ValueError, KeyError, BridgeUnavailable):
+            extra_probe = None
+
+        last_stamps = None
+        last_file_change = time.monotonic()
+        last_watch_check = 0.0
+        last_watch_ver = None
+        was_non_idle = False
+
         def probe():
+            nonlocal last_stamps, last_file_change, last_watch_check, last_watch_ver, was_non_idle
             self.require_enabled(provider)
             stamps = tuple(history_sync.watch_file(item) for item in paths)
-            if any(stamps):
+            has_stamps = any(stamps)
+            with self.read_lock:
+                binding = self.binding_epochs[provider]
+                current_adapter = getattr(self, 'adapters', {}).get(provider)
+                history_views = getattr(self, 'history_views', None)
+                cached_view = (
+                    history_views.get((provider, sid, binding, id(current_adapter)))
+                    if history_views else None
+                )
+                view_idle = bool(cached_view.get('idle', True)) if cached_view else True
+            if extra_probe is not None:
+                runtime_state = extra_probe(was_active=not view_idle)
+                hook_state, db_row, ls_state = runtime_state
+                has_runtime = bool(
+                    hook_state is not None or db_row is not None or ls_state[0] or ls_state[1] > 0
+                )
+                if has_stamps or has_runtime:
+                    return binding, stamps, runtime_state
+                return None
+            if not has_stamps:
+                return None
+            now = time.monotonic()
+            if stamps != last_stamps:
+                last_stamps = stamps
+                last_file_change = now
+            if not view_idle:
+                was_non_idle = True
+            if (not view_idle or was_non_idle) and (now - last_file_change) >= 1.0 and (now - last_watch_check) >= 1.5:
+                last_watch_check = now
+                try:
+                    last_watch_ver = self.history_sync(provider, sid, 'watch', {}).get('version')
+                except (OSError, ValueError, KeyError, BridgeUnavailable):
+                    pass
                 with self.read_lock:
-                    return self.binding_epochs[provider], stamps
-            return None
+                    history_views = getattr(self, 'history_views', None)
+                    after_view = (
+                        history_views.get((provider, sid, binding, id(current_adapter)))
+                        if history_views else None
+                    )
+                    after_idle = bool(after_view.get('idle', True)) if after_view else True
+                if after_idle and stamps == last_stamps:
+                    was_non_idle = False
+            return binding, stamps, last_watch_ver
 
         return probe, lambda old, delay: time.sleep(delay), .2
 
@@ -1839,8 +1890,12 @@ class DesktopSessions:
     @staticmethod
     def _history_page_fingerprint(page):
         session = page.get('session') or {}
-        return history_sync.digest([page.get('history'), page.get('messages', []),
-                                    session.get('status'), session.get('turnStatus')])
+        return history_sync.digest([
+            page.get('history'), page.get('messages', []),
+            session.get('status'), session.get('turnStatus'),
+            session.get('requests'), session.get('liveProgress'),
+            session.get('queuedCount'),
+        ])
 
     @staticmethod
     def _project_history(batches, newest, more, complete):
@@ -2046,7 +2101,10 @@ class DesktopSessions:
                         self.history_views.popitem(last=False)
             else:
                 # Live status and approvals can change before the next log write.
-                if current and current['idle'] and (not idle or current['tail'] != tail or current['revision'] != revision):
+                if current and (
+                    (current['idle'] and (not idle or current['tail'] != tail or current['revision'] != revision))
+                    or (not current['idle'] and idle)
+                ):
                     self.history_views.pop(identity)
                 view = None
         if view:

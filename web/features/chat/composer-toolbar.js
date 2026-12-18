@@ -123,6 +123,11 @@ class ComposerToolbar {
       const wrapper = ComposerUI.node('div', 'toolbar-tool');
       wrapper.dataset.tool = id;
       wrapper.append(control);
+      wrapper.addEventListener('click', () => {
+        if (!this.disposed && control.disabled) {
+          this.showToolHint(control.title || ComposerUI.t('当前接入不支持此功能'));
+        }
+      });
       this.wrappers[id] = wrapper;
       if (['model', 'quota'].includes(id) && !control.querySelector('svg')) {
         control.prepend(ComposerUI.icon(id));
@@ -197,7 +202,13 @@ class ComposerToolbar {
     this.status = ComposerUI.node('p', 'toolbar-status');
     this.status.hidden = true;
     this.status.setAttribute('role', 'status');
+    this.hint = ComposerUI.node('p', 'toolbar-hint');
+    this.hint.hidden = true;
+    this.hint.setAttribute('role', 'status');
+    this.toolHintMessage = '';
+    this.toolHintTimer = null;
     this.input.after(this.status);
+    this.status.after(this.hint);
   }
 
   setOfflineRoute(route, offline, draft, account = '', writable = true) {
@@ -460,6 +471,43 @@ class ComposerToolbar {
     this.status.hidden = false;
     this.setCollapsed(false);
   }
+  showToolHint(message) {
+    if (!message || !this.hint) return;
+    this.toolHintMessage = message;
+    clearTimeout(this.toolHintTimer);
+    this.toolHintTimer = setTimeout(() => {
+      this.toolHintMessage = '';
+      if (!this.disposed) this.syncHint();
+    }, 4000);
+    this.syncHint();
+  }
+  syncHint() {
+    const state = this.submitControl?.getState?.() || {};
+    const available = this.submitControl?.availableModes?.() || [];
+    const noFollowUpDraft =
+      !this.localCompose &&
+      !!state.running &&
+      !!state.hasDraft &&
+      !available.includes('queue') &&
+      !available.includes('steer');
+    if (
+      this.status &&
+      this.status.textContent ===
+        ComposerUI.t('运行中当前暂不支持排队或插话，请等待回复结束或先停止任务') &&
+      (!state.running || available.includes('queue') || available.includes('steer'))
+    ) {
+      this.status.textContent = '';
+      this.status.hidden = true;
+    }
+    if (!this.hint) return;
+    const text = noFollowUpDraft
+      ? ComposerUI.t('运行中当前暂不支持排队，请等待回复完成或点右侧菜单停止')
+      : this.toolHintMessage || '';
+    if (this.hint.textContent !== text) {
+      this.hint.textContent = text;
+    }
+    ComposerUI.hidden(this.hint, !text);
+  }
   actionMode() {
     return this.submitControl.action().mode;
   }
@@ -511,6 +559,7 @@ class ComposerToolbar {
     }
     this.submitControl.sync();
     this.syncPlaceholder();
+    this.syncHint();
     for (const id of ['skills', 'permissions', 'attachments']) {
       this.decorate(id);
     }
@@ -559,6 +608,9 @@ class ComposerToolbar {
       ComposerUI.hidden(wrapper, !this.shown(id));
       ComposerUI.attribute(wrapper, 'data-display', this.display[id]);
       wrapper.classList.toggle('toolbar-tool-disabled', control.disabled);
+      if (id !== 'sendMode') {
+        ComposerUI.attribute(wrapper, 'title', control.disabled ? control.title || '' : '');
+      }
       const copy = this.toolCopies[id];
       if (copy) {
         const label =
@@ -981,6 +1033,7 @@ class ComposerToolbar {
   }
   dispose() {
     this.disposed = true;
+    clearTimeout(this.toolHintTimer);
     window.removeEventListener('bridge-offline-composer-change', this.onOfflineChange);
     this.outboxEditor?.close();
     this.outbox.remove();

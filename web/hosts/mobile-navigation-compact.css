@@ -1,1 +1,1 @@
-@media(max-width:720px){.bridge-mobile .list-heading{padding-right:52px!important}.bridge-mobile .chat-head{padding-right:56px!important}.bridge-mobile .list-heading #new-chat::before{display:none}}
+@media(max-width:720px){.bridge-mobile .list-heading{padding-right:52px!important}.bridge-mobile .chat-head{padding-right:56px!important}.bridge-mobile .list-heading #new-chat::before{display:none}.bridge-mobile .client-navigation.functions-hidden:not(.switch-dock-hidden){right:14px}}

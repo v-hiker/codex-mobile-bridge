@@ -2,14 +2,18 @@
 .bridge-mobile .chat-head{height:56px;min-height:56px;padding:0 56px 0 8px;border-bottom:0;box-shadow:inset 0 -1px var(--line)}
 .bridge-mobile .chat-head .wb-workspace-entry{height:36px;min-height:36px;margin-right:2px}
 .bridge-mobile .chat-head .chat-title-button{height:48px}
-.bridge-mobile .list-heading{grid-template-columns:minmax(0,auto) minmax(0,1fr) auto;grid-template-rows:auto;row-gap:0;height:56px;min-height:56px;padding:0 52px 0 6px}
-.bridge-mobile .list-heading h2{grid-column:1;grid-row:1}
-.bridge-mobile .list-heading .connected-computer{grid-column:2;grid-row:1;justify-self:start;height:26px;min-height:26px;padding:0 9px;margin-left:2px;font-size:11.5px;border-radius:999px;background:color-mix(in srgb,var(--text) 5%,var(--raised));border:1px solid color-mix(in srgb,var(--line) 85%,transparent)}
-.bridge-mobile .list-heading .connected-computer::before{display:block}
-.bridge-mobile .list-heading .connected-computer svg{display:none}
-.bridge-mobile .list-heading>.list-actions{grid-column:3;grid-row:1;justify-self:end}
-.bridge-mobile .list-heading #new-chat,.bridge-mobile .list-heading #refresh{height:48px;margin:0}
-.bridge-mobile .list-heading #new-chat{position:relative;isolation:isolate;border-color:transparent;background:transparent}
+.bridge-mobile .list-heading{grid-template-columns:minmax(0,auto) minmax(0,1fr) auto;grid-template-rows:auto;row-gap:0;column-gap:4px;height:56px;min-height:56px;padding:0 50px 0 8px}
+.bridge-mobile .list-heading h2{grid-column:1;grid-row:1;font-size:16.5px}
+.bridge-mobile .list-heading .connected-computer{grid-column:2;grid-row:1;justify-self:start;width:100%;max-width:100%;min-width:0;box-sizing:border-box;overflow:hidden;container-type:inline-size;gap:4px;height:26px;min-height:26px;padding:0 2px;margin-left:2px;font-size:11.5px;border-radius:6px;background:transparent;border:0;opacity:.88}
+.bridge-mobile .list-heading .connected-computer::before{display:none}
+.bridge-mobile .list-heading .connected-computer svg{display:block;width:12px;height:12px;opacity:.72}
+@container (max-width:52px){.bridge-mobile .list-heading .connected-computer svg,.bridge-mobile .list-heading .connected-computer span{display:none}}
+.bridge-mobile .list-heading>.list-actions{grid-column:3;grid-row:1;justify-self:end;gap:1px}
+.bridge-mobile .list-heading #new-chat{height:44px;margin:0}
+.bridge-mobile .list-heading #refresh{width:34px;min-width:34px;height:44px;margin:0}
+.bridge-mobile .list-heading #new-chat,.bridge-mobile #app .list-heading #new-chat{position:relative;right:auto;bottom:auto;z-index:auto;width:auto;min-width:0;min-height:0;padding:0 8px;gap:4px;border-radius:9px;isolation:isolate;border-color:transparent;background:transparent;color:var(--green);box-shadow:none}
+.bridge-mobile .list-heading #new-chat>span,.bridge-mobile #app .list-heading #new-chat>span{position:static;width:auto;height:auto;padding:0;margin:0;overflow:visible;clip-path:none}
+.bridge-mobile .list-heading #new-chat .header-icon,.bridge-mobile #app .list-heading #new-chat .header-icon{width:13px;height:13px}
 .bridge-mobile .list-heading #new-chat::before{content:"";position:absolute;inset:7px 0;z-index:-1;border:1px solid color-mix(in srgb,var(--accent) 22%,transparent);border-radius:999px;background:var(--soft);transition:background-color .14s ease,border-color .14s ease}
 .bridge-mobile .list-heading #new-chat:hover::before{border-color:color-mix(in srgb,var(--accent) 36%,transparent);background:color-mix(in srgb,var(--accent) 16%,transparent)}
 .bridge-mobile .list-heading #new-chat:active::before{background:color-mix(in srgb,var(--accent) 20%,transparent)}

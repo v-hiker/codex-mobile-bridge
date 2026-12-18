@@ -35,6 +35,9 @@ class ComposerSubmitControl {
     this.menu.id = 'composer-send-options-' + ++ComposerSubmitControl.nextId;
     this.menu.setAttribute('role', 'menu');
     this.caret.setAttribute('aria-controls', this.menu.id);
+    this.menuHint = ComposerUI.node('p', 'composer-submit-menu-hint');
+    this.menuHint.hidden = true;
+    this.menu.append(this.menuHint);
     this.choices = new Map();
     for (const [value, label, detail] of [
       ['queue', '完成后发送', '等待当前任务结束后执行'],
@@ -107,9 +110,21 @@ class ComposerSubmitControl {
     this.menu.addEventListener('keydown', this.onKey);
     // A painted button can outlive its capabilities; submission uses live state.
     this.onSubmit = (event) => {
-      if (this.action().sendDisabled) {
+      const available = this.availableModes();
+      const action = this.action(available);
+      if (action.sendDisabled) {
         event.preventDefault();
         event.stopImmediatePropagation();
+        if (
+          !this.getState().offline &&
+          !action.stop &&
+          action.mode !== 'resume' &&
+          !available.includes(action.mode)
+        ) {
+          this.onError(
+            new Error('运行中当前暂不支持排队或插话，请等待回复结束或先停止任务'),
+          );
+        }
       }
     };
     this.form.addEventListener('submit', this.onSubmit, true);
@@ -307,13 +322,21 @@ class ComposerSubmitControl {
     const modeLabel = action.mode === 'resume' ? ComposerUI.t('继续任务') : this.choices.has(action.mode)
       ? ComposerUI.t(this.choices.get(action.mode).label)
       : ComposerUI.t('发送新消息');
+    const unavailableFollowUp =
+      !offline && action.mode !== 'resume' && !available.includes(action.mode);
     ComposerUI.attribute(
       this.send,
       'aria-label',
       offline ? ComposerUI.t('存入待发') : action.label === '正在发送…' ? ComposerUI.t('正在发送…') : modeLabel,
     );
     ComposerUI.attribute(this.send, 'aria-disabled', action.sendDisabled);
-    ComposerUI.attribute(this.send, 'title', this.send.getAttribute('aria-label'));
+    ComposerUI.attribute(
+      this.send,
+      'title',
+      unavailableFollowUp
+        ? ComposerUI.t('运行中，当前暂不支持排队')
+        : this.send.getAttribute('aria-label'),
+    );
     ComposerUI.attribute(this.caret, 'aria-label', ComposerUI.t('发送方式') + '：' + modeLabel);
     ComposerUI.attribute(this.caret, 'title', this.caret.getAttribute('aria-label'));
     ComposerUI.attribute(this.menu, 'aria-label', ComposerUI.t('发送方式'));
@@ -325,6 +348,14 @@ class ComposerSubmitControl {
     }
   }
   syncChoices(action, available) {
+    const noFollowUp = !available.includes('queue') && !available.includes('steer');
+    ComposerUI.hidden(this.menuHint, !noFollowUp);
+    if (noFollowUp) {
+      this.text(
+        this.menuHint,
+        '运行中暂不支持排队或插话，请等待当前回复结束或点击下方停止。',
+      );
+    }
     for (const [value, { button, label, detail, title, description }] of this.choices) {
       const disabled = !available.includes(value) || action.choicesDisabled;
       if (button.disabled !== disabled) {

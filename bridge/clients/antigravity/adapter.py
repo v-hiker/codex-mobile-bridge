@@ -15,6 +15,7 @@ from bridge.clients.errors import BridgeUnavailable, ResumePreflightBlocked
 from bridge.clients.file_mentions import file_mentions
 from bridge.features.auth.auth import replace_session_file
 from bridge.features.sessions.create import ArchiveNotSent
+from bridge.features.sessions.sync import watch_file
 from bridge.features.workspace.uploads import MAX_FILE, MAX_FILES, MAX_TOTAL, image_type
 from bridge.platforms.antigravity import profile_lease
 from .cli_session import AntigravityCli
@@ -120,10 +121,28 @@ class Antigravity:
                     return True
         return False
 
+    @staticmethod
+    def _hook_payload_candidates(payload):
+        candidates = [payload]
+        for key in ('common', 'preToolHookArgs', 'postToolHookArgs', 'preInvocationHookArgs', 'postInvocationHookArgs'):
+            nested = payload.get(key)
+            if isinstance(nested, dict):
+                candidates.append(nested)
+        return candidates
+
     def _hook_session(self, payload):
         if not isinstance(payload, dict):
             return None
-        raw_cid = payload.get('conversationId') or payload.get('conversation_id')
+        candidates = self._hook_payload_candidates(payload)
+        raw_cid = None
+        for item in candidates:
+            for key in ('conversationId', 'conversation_id', 'cascadeId', 'cascade_id'):
+                val = item.get(key)
+                if isinstance(val, str) and val.strip():
+                    raw_cid = val
+                    break
+            if raw_cid:
+                break
         if not isinstance(raw_cid, str):
             return None
         cid = raw_cid.strip()
@@ -131,10 +150,15 @@ class Antigravity:
             return None
 
         raw_paths = []
-        for key in ('transcriptPath', 'transcript_path', 'artifactDirectoryPath', 'artifact_directory_path'):
-            val = payload.get(key)
-            if isinstance(val, str) and val.strip():
-                raw_paths.append(val.strip())
+        seen_paths = set()
+        for item in candidates:
+            for key in ('transcriptPath', 'transcript_path', 'artifactDirectoryPath', 'artifact_directory_path'):
+                val = item.get(key)
+                if isinstance(val, str):
+                    cleaned = val.strip()
+                    if cleaned and cleaned not in seen_paths:
+                        seen_paths.add(cleaned)
+                        raw_paths.append(cleaned)
 
         valid_uuid = bool(re.fullmatch(r'[0-9a-fA-F-]{36}', cid))
         db_surfaces, unreadable_surfaces = self.store.find_surfaces_for_cid(cid)
@@ -212,8 +236,16 @@ class Antigravity:
                 self._lease = profile_lease(plugin_directory(self.home)/'gateway.lock')
             result = disable_plugin(self.directory, self.home)
             if self.hooks:
+                self.hooks.clear_verified_hooks()
                 self.hooks.close()
                 self.hooks = None
+            else:
+                verified_file = self.directory / 'verified-hooks.json'
+                try:
+                    if verified_file.exists():
+                        verified_file.unlink()
+                except OSError:
+                    pass
             self._lease.close()
             self._lease = None
             return result
@@ -403,6 +435,7 @@ class Antigravity:
         if queued_count is None:
             queued_count = len(self.hooks.get_queued_items(key)) if self.hooks else 0
         hooked = bool(self.hooks and self.hooks.has_recent_heartbeat(key))
+        follow_up_ready = self._hooks_follow_up_ready(key)
         active = row.get('status') == 'active' or hooked or (cid in active_cids) or bool(requests)
         permission = self.hooks.permission_mode(key) if self.hooks else 'desktop'
         work_mode = self._settings.get(key, {}).get('workMode')
@@ -440,7 +473,7 @@ class Antigravity:
                 'connectionState': 'ready' if live else 'detached', 'readOnly': not live,
                 'capabilities': {'send': live, 'stop': live, 'models': live, 'effort': live, 'manualModels': live, 'manualEffort': False,
                                  'permissions': bool(self.hooks), 'attachments': live, 'uploadFiles': live,
-                                 'queue': hooked, 'steer': hooked, 'skills': live, 'multiSkills': live,
+                                 'queue': follow_up_ready, 'steer': follow_up_ready, 'skills': live, 'multiSkills': live,
                                  'slashCommands': live, 'compactSupported': live, 'compact': live and not active and not queued_count,
                                  'rename': live, 'fork': live, 'revert': live, 'tasks': True,
                                  'plan': live, 'goal': live, 'goalPause': False, 'goalResume': False, 'goalEdit': False, 'goalCancel': False,
@@ -477,6 +510,85 @@ class Antigravity:
             except (OSError, ValueError, PermissionError):
                 continue
         return None
+
+    def _hooks_follow_up_ready(self, key):
+        if not self.hooks:
+            return False
+        if isinstance(self.hooks, HookIPCServer):
+            return self.hooks.supports_follow_up(key)
+        return bool(self.hooks.has_recent_heartbeat(key))
+
+    def sync_watch_probe(self, sid):
+        """Return a fast state probe detecting DB/Hook/LS transitions when transcript writes settle."""
+        row = self.store.resolve_session(sid)
+        if row is None:
+            return None
+        key = row['id']
+        cid = row['nativeId']
+        surface = row['surfaceDirKey']
+        surface_root = Path(row['surfaceRoot'])
+        db_path = surface_root / 'conversation_summaries.db'
+        wal_path = surface_root / 'conversation_summaries.db-wal'
+        sentinel = object()
+        last_db_stamps = sentinel
+        last_db_row = None
+        last_ls_check = 0.0
+        last_ls_state = (False, 0, None)
+
+        def state_probe(was_active=False):
+            nonlocal last_db_stamps, last_db_row, last_ls_check, last_ls_state
+            hook_state = self.hooks.session_version(key) if self.hooks else None
+            db_stamps = (watch_file(db_path), watch_file(wal_path))
+            if db_stamps != last_db_stamps:
+                try:
+                    rows = self.store._query_db(
+                        db_path,
+                        'SELECT status, not_fully_idle, step_count FROM conversation_summaries '
+                        'WHERE conversation_id = ? LIMIT 1',
+                        (cid,),
+                        strict=False,
+                    )
+                    if rows:
+                        rec = rows[0]
+                        last_db_row = (
+                            rec.get('status'),
+                            bool(rec.get('not_fully_idle')),
+                            rec.get('step_count'),
+                        )
+                    else:
+                        last_db_row = None
+                except Exception:
+                    pass
+                last_db_stamps = db_stamps
+
+            db_active = bool(last_db_row and (last_db_row[1] or str(last_db_row[0] or '').endswith('_RUNNING')))
+            hook_active = bool(hook_state and (hook_state[1] or hook_state[2] > 0))
+            currently_active = bool(
+                was_active or db_active or hook_active or last_ls_state[0] or last_ls_state[1] > 0
+            )
+            if currently_active:
+                now = time.monotonic()
+                if now - last_ls_check >= 1.2:
+                    last_ls_check = now
+                    if self.cli.available(surface):
+                        try:
+                            waiting_by_cid, active_cids = self.cli.waiting_state_by_cid(
+                                surface=surface, max_age=1.0,
+                            )
+                            last_ls_state = (
+                                cid in active_cids,
+                                len(waiting_by_cid.get(cid) or ()),
+                                self.cli.step_count_for(cid, surface=surface),
+                            )
+                        except (OSError, ValueError, BridgeUnavailable):
+                            pass
+                    else:
+                        last_ls_state = (False, 0, None)
+            else:
+                last_ls_state = (False, 0, None)
+            return (hook_state, last_db_row, last_ls_state)
+
+        return state_probe
 
     @staticmethod
     def _build_media(body):
@@ -1005,7 +1117,12 @@ class Antigravity:
                         and not (last_idx == -1 and known_in_ls is False and session['status'] != 'active'
                                  and not recently_updated)):
                     try:
-                        tail_errors = self.cli.tail_error_steps(
+                        tail_reader = (
+                            self.cli.live_tail_steps
+                            if session['status'] == 'active' and not background
+                            else self.cli.tail_error_steps
+                        )
+                        tail_errors = tail_reader(
                             cid, last_idx + 1, surface=surface, expected_step_count=expected_steps,
                         )
                     except (OSError, ValueError, BridgeUnavailable):
@@ -1358,7 +1475,7 @@ class Antigravity:
             if has_waiting and mode == 'send':
                 raise ResumePreflightBlocked('原会话正在等待交互确认，请先回应后再发送')
             if native_busy or cid in active_cids or has_waiting:
-                if mode not in ('queue', 'steer') or not self.hooks or not self.hooks.has_recent_heartbeat(key):
+                if mode not in ('queue', 'steer') or not self._hooks_follow_up_ready(key):
                     raise ResumePreflightBlocked(
                         '原会话正在等待交互确认，请先回应后再发送'
                         if has_waiting and not (native_busy or cid in active_cids)

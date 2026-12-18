@@ -226,7 +226,6 @@ function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=t
       // A failure reason remains accessible even with every process level closed.
       outcome?.classList.remove('chat-process-collapsed');
       control.disabled=!foldable&&!locate;
-      outcome?.classList.toggle('chat-process-collapsed',!open);
       control.classList?.toggle('is-running',running);
       control.classList?.toggle('is-open',open);
       if(foldable)control.setAttribute('aria-expanded',String(open));else control.removeAttribute('aria-expanded');
@@ -424,18 +423,53 @@ function chatHasReasoning(row){
   // A deferred body can still be read even when the preview is empty.
   return !!(row.truncated||row.text?.trim()||row.attachments?.length);
 }
+function chatRowRunning(row){
+  return /^(?:in_?progress|running|active|executing|pending|waiting)$/i.test(row?.status||'');
+}
 function chatActivityLabel(row){
   const t=source=>typeof BridgeI18n==='undefined'?source:BridgeI18n.t(source);
   if(row.interaction==='response')return t('已回答问题');
   if(chatActivityKind(row)==='reasoning')return t('思考摘要');
-  const text=(row.text||'').split('\n')[0];
-  if(row.activityFiles?.length)return t('已编辑')+' '+row.activityFiles.map(file=>file.path).join('、');
-  if(row.kind==='commandExecution'&&text)return t('已运行')+' '+text;
-  if(['fileChange','FileChange'].includes(row.kind)&&text)return t('已编辑')+' '+text;
+  const running=chatRowRunning(row),text=(row.text||'').split('\n')[0];
+  if(row.activityFiles?.length)return t(running?'正在编辑':'已编辑')+' '+row.activityFiles.map(file=>file.path).join('、');
+  if(row.kind==='commandExecution'&&text)return t(running?'正在运行':'已运行')+' '+text;
+  if(['fileChange','FileChange'].includes(row.kind)&&text)return t(running?'正在编辑':'已编辑')+' '+text;
   const rawTitle=row.title||'';
   const generic=!rawTitle||rawTitle===row.toolName||['执行过程','工具调用','工具输出','Command','Tool','系统消息','检查点'].includes(rawTitle);
   const line=generic?chatActivityFirstLine(row.text):'';
   return t(rawTitle||'执行过程')+(line?' '+line:'');
+}
+function chatLatestLiveActivity(rows){
+  if(!Array.isArray(rows)||!rows.length)return '';
+  const t=source=>typeof BridgeI18n==='undefined'?source:BridgeI18n.t(source);
+  const clip=text=>{const chars=Array.from(String(text||'').trim());return chars.length>64?chars.slice(0,64).join('')+'…':chars.join('');};
+  const showSystem=globalThis.document?.documentElement?.dataset?.showSystemActivity==='true';
+  let activeTurnId=null;
+  for(let i=rows.length-1;i>=0;i--){
+    const row=rows[i];
+    if(row?.turnId!==undefined&&row?.turnId!==null){
+      if(row.turnStatus==='inProgress'){activeTurnId=row.turnId;break;}
+      if(row.turnStatus&&row.turnStatus!=='inProgress')return '';
+    }
+  }
+  if(activeTurnId===null)return '';
+  let fallback='';
+  for(let i=rows.length-1;i>=0;i--){
+    const row=rows[i];
+    if(!row||row.turnId!==activeTurnId||row.kind==='syncProcessPage')continue;
+    if(row.role==='activity'&&chatIsInternalActivity(row)&&!showSystem)continue;
+    const kind=chatActivityKind(row);
+    if(!kind)continue;
+    let label='';
+    if(kind==='reasoning'){
+      const preview=chatReasoningPreview(row.text);
+      label=preview?t('思考中')+' · '+preview:t('正在思考…');
+    }else label=chatActivityLabel(row);
+    if(!label)continue;
+    if(chatRowRunning(row))return clip(label);
+    if(!fallback)fallback=label;
+  }
+  return fallback?clip(fallback):'';
 }
 function renderChatActivityLabel(heading,row,provider='codex'){
   heading.replaceChildren();
@@ -454,7 +488,8 @@ function renderChatActivityLabel(heading,row,provider='codex'){
     label.textContent=chatActivityLabel(row);label.title=label.textContent;
   }
   if(row.activityFiles?.length){
-    label.replaceChildren(typeof BridgeI18n==='undefined'?'已编辑 ':BridgeI18n.t('已编辑')+' ');
+    const verb=typeof BridgeI18n==='undefined'?(chatRowRunning(row)?'正在编辑':'已编辑'):BridgeI18n.t(chatRowRunning(row)?'正在编辑':'已编辑');
+    label.replaceChildren(verb+' ');
     for(const [index,file] of row.activityFiles.entries()){
       if(index)label.append('、');
       const path=document.createElement('span');path.className='chat-activity-file';path.textContent=file.path;label.append(path);
@@ -508,12 +543,12 @@ function syncChatMessageNodes(container,nodes){
   for(const group of container.__chatGroups?.values()||[])group.__applyDefaults();
 }
 // All chat surfaces render native task evidence through this shared indicator.
-function renderChatProgress(node,{agentName='',active=false,waiting=false,blocked=false,connected=true,fresh=true,connecting=false,liveProgress=null}={}){
+function renderChatProgress(node,{agentName='',active=false,waiting=false,blocked=false,connected=true,fresh=true,connecting=false,liveProgress=null,latestActivity=''}={}){
   const state=!connected||!fresh?(connecting?'connecting':'unknown'):waiting?'waiting':active?'working':blocked?'blocked':'idle';
   const text={unknown:'运行状态暂不可用',connecting:'正在同步最新进度…',waiting:'等待你的确认',blocked:'任务受阻，请查看提示',working:'正在工作…',idle:''}[state];
   node.hidden=state==='idle';node.dataset.state=state;node.setAttribute('role','status');node.setAttribute('aria-live','polite');
   const steps=Array.isArray(liveProgress?.steps)?liveProgress.steps:[];
-  const focus=state==='working'?(liveProgress?.focus||steps.find(step=>step?.status==='in_progress')?.title||''):'';
+  const focus=state==='working'?(liveProgress?.focus||steps.find(step=>step?.status==='in_progress')?.title||latestActivity||''):'';
   const key=JSON.stringify([state,agentName,focus,BridgeI18n.language()]);if(node.dataset.progress===key)return state;node.dataset.progress=key;
   node.replaceChildren();if(state==='working'||state==='connecting'){const dot=document.createElement('i');dot.setAttribute('aria-hidden','true');node.append(dot);}
   const label=document.createElement('span');label.textContent=[agentName,focus||BridgeI18n.t(text)].filter(Boolean).join(' ');node.append(label);

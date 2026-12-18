@@ -187,10 +187,10 @@ class DesktopSessionsView {
     this.detailCache.set(key,value);this.detailCacheSizes.set(key,bytes);this.detailCacheBytes+=bytes;
     while(this.detailCache.size>12||this.detailCacheBytes>limit)this.forgetDetail(this.detailCache.keys().next().value);
   }
-  invalidateReads(provider){
+  invalidateReads(provider,{stopTimeline=true}={}){
     this.providerReadEpochs.set(provider,(this.providerReadEpochs.get(provider)||0)+1);for(const key of this.readTasks.keys())if(JSON.parse(key)[0]===provider)this.readTasks.delete(key);
     this.listPrefetchAt.delete(provider);const saved=this.providerViews.get(provider);if(saved)saved.cachedAt=0;
-    if(provider===this.provider){this.stopSync();this.freshDetail=false;this.detailRevision++;this.loading=null;this.listSync.reset();}
+    if(provider===this.provider){if(stopTimeline){this.stopSync();this.detailRevision++;}this.freshDetail=false;this.loading=null;this.listSync.reset();}
   }
   prefetchLists(){
     if(document.hidden||this.root.hidden||this.resumeAttempt||this.isChatOpen||globalThis.navigator?.connection?.saveData===true)return;
@@ -381,7 +381,7 @@ class DesktopSessionsView {
     const task=this.sharedRead(provider,'list');if(this.listRead?.task===task&&this.listRead.generation===generation)return this.listRead.promise;
     const reading={task,generation};this.listRead=reading;
     reading.promise=(async()=>{
-      try{const value=await task.promise;if(!task.current()||generation!==this.generation)return false;this.rows=value.sessions||[];this.serverProjects=this._cleanServerProjects(value.projects);for(const row of this.rows)this.pinPreferences?.observe({provider,host:row.host||'local',id:row.id},row.bridgePinned,task.pinRead);this.updateActivity(this.rows,value.connected!==false);this.listStatusKind=value.sessionAccess?'connection':'list';const hasItems=this.rows.length||(this.listMode.value==='project'&&this.serverProjects.length);this.listStatus.textContent=value.sessionAccess?BridgeI18n.t('可在聊天中继续原生会话。'):value.readOnly?BridgeI18n.t('本机历史（只读）'):value.connected===false?BridgeI18n.t('尚未连接'):hasItems?'':BridgeI18n.t('电脑上还没有聊天');this.syncListLoading();this.renderConnectionStatus();this.renderList();this.rememberView();this.onListReady?.(provider,value);if(value.connected===false&&!value.readOnly)throw Error(BridgeI18n.t('尚未连接'));this.listSync.acknowledgeSuccess();return true;}
+      try{const value=await task.promise;if(!task.current()||generation!==this.generation)return false;this.rows=value.sessions||[];this.serverProjects=this._cleanServerProjects(value.projects);for(const row of this.rows)this.pinPreferences?.observe({provider,host:row.host||'local',id:row.id},row.bridgePinned,task.pinRead);this.updateActivity(this.rows,value.connected!==false);if(this.isChatOpen&&this.sid&&this.state&&this.freshDetail&&this.syncTimeline){const liveRow=this.rows.find(row=>row.id===this.sid);if(liveRow&&(liveRow.status!==this.state.status||Boolean(liveRow.requests?.length)!==Boolean(this.state.requests?.length)))void this.syncTimeline.sync.readChange();}this.listStatusKind=value.sessionAccess?'connection':'list';const hasItems=this.rows.length||(this.listMode.value==='project'&&this.serverProjects.length);this.listStatus.textContent=value.sessionAccess?BridgeI18n.t('可在聊天中继续原生会话。'):value.readOnly?BridgeI18n.t('本机历史（只读）'):value.connected===false?BridgeI18n.t('尚未连接'):hasItems?'':BridgeI18n.t('电脑上还没有聊天');this.syncListLoading();this.renderConnectionStatus();this.renderList();this.rememberView();this.onListReady?.(provider,value);if(value.connected===false&&!value.readOnly)throw Error(BridgeI18n.t('尚未连接'));this.listSync.acknowledgeSuccess();return true;}
       catch(error){if(!task.current()||generation!==this.generation)return false;this.updateActivity(this.rows,false);this.renderIndicators();if(!this.renderConnectionStatus()){this.listStatusKind='error';this.listStatus.textContent=this.rows.length?'':BridgeI18n.t(error.message);this.syncListLoading();if(!this.listSync.busy)this.listSync.reportFailure(error);}if(this.sid&&!this.state)this.error.textContent=BridgeI18n.t(error.message);throw error;}
       finally{if(this.listRead===reading)this.listRead=null;}
     })();return reading.promise;
@@ -879,7 +879,9 @@ class DesktopSessionsView {
     this.toolbar?.setOfflineRoute?.(this.offlineRoute(),!!reader?.enabled,this.offlineDraft,this.draftScope?.account||this.contextAccount,!reader?.enabled||reader.composerWritable!==false);
     this.renderLiveProgress();
     const connecting=!this.detailFailure&&!reader?.enabled&&['正在连接…','连接中','读取历史中','正在恢复会话…','连接桌面中','正在读取聊天…','正在等待网络恢复…','正在接续原会话…','加载中'].includes(this.statusKey);
-    if(this.state){renderChatProgress(this.progress,{liveProgress:this.liveProgressStrip.hidden?this.state.liveProgress:null,agentName:this.clientStates?.find(row=>row.id===this.provider)?.name||this.provider,active:this.state.status==='active',waiting:!!this.state.requests?.length,blocked:['blocked','failed','error'].includes(this.state.turnStatus||this.state.status),connected:this.canMutate(),fresh:this.freshDetail,connecting});}else this.progress.hidden=true;
+    const liveReconciling=!this.detailFailure&&!reader?.enabled&&!this.state?.readOnly&&(this.hasPendingWrite()||!!this.syncTimeline?.sync?.reading);
+    const latestActivity=typeof chatLatestLiveActivity==='function'?chatLatestLiveActivity(this.lastMessages):'';
+    if(this.state){renderChatProgress(this.progress,{liveProgress:this.liveProgressStrip.hidden?this.state.liveProgress:null,latestActivity,agentName:this.clientStates?.find(row=>row.id===this.provider)?.name||this.provider,active:this.state.status==='active',waiting:!!this.state.requests?.length,blocked:['blocked','failed','error'].includes(this.state.turnStatus||this.state.status),connected:this.canMutate()||liveReconciling,fresh:this.freshDetail||liveReconciling,connecting});}else this.progress.hidden=true;
     this.renderQueuedStrip();
     this.renderSendFeedback();
 
@@ -892,19 +894,22 @@ class DesktopSessionsView {
     this.mode.options[0].disabled=caps.sendModes?.send===false;this.mode.options[1].disabled=caps.queue!==true||caps.sendModes?.queue===false;const steer=this.mode.options[2];steer.disabled=caps.steer!==true||caps.sendModes?.steer===false;
     this.syncWorkModes(ready);
     this.renderQuotaTool();
-    for(const [control,values] of [[this.modelButton,[caps.models]],[this.skillsButton,[caps.skills]],[this.permissionsButton,[caps.permissions]],[this.attachButton,[caps.attachments,caps.projectReferences,caps.skills]],[this.workMode,[caps.plan,caps.goal]]]){const capabilityState=values.some(value=>value===true)?'supported':values.every(value=>value===false)?'unsupported':'unknown';control.dataset.capabilityState=capabilityState;if(capabilityState!=='supported')control.title=BridgeI18n.t(capabilityState==='unsupported'?'当前接入不支持此功能':'正在确认可用功能…');else if(control===this.skillsButton||control===this.permissionsButton)control.title='';}
+    for(const [control,values] of [[this.modelButton,[caps.models]],[this.skillsButton,[caps.skills]],[this.permissionsButton,[caps.permissions]],[this.attachButton,[caps.attachments,caps.projectReferences,caps.skills]],[this.workMode,[caps.plan,caps.goal]]]){const capabilityState=values.some(value=>value===true)?'supported':values.every(value=>value===false)?'unsupported':'unknown';control.dataset.capabilityState=capabilityState;if(capabilityState!=='supported')control.title=BridgeI18n.t(capabilityState==='unsupported'?(control===this.permissionsButton&&ClientIdentity.family(this.provider)==='antigravity'?'需启用网关 Hook 并在电脑重启 Antigravity 后才能在手机端控制权限':'当前接入不支持此功能'):'正在确认可用功能…');else if(control===this.skillsButton||control===this.permissionsButton)control.title='';}
     this.toolbar?.sync();this.commands?.refresh();
   }
   renderQueuedStrip(){
     const items=ClientIdentity.family(this.provider)==='antigravity'&&this.sid&&!globalThis.window?.OfflineChatReader?.enabled&&Array.isArray(this.queued)?this.queued:[];
-    const stamp=JSON.stringify([items,BridgeI18n.language(),this.provider,this.sid]);
+    const idle=this.state?.status!=='active';
+    const stamp=JSON.stringify([items,idle,BridgeI18n.language(),this.provider,this.sid]);
     if(this.queuedStamp===stamp)return;
     this.queuedStamp=stamp;
     this.queuedStrip.hidden=!items.length;
-    if(!items.length){this.queuedStrip.replaceChildren();return;}
+    if(!items.length){this.queuedStrip.classList?.remove('is-idle');this.queuedStrip.replaceChildren();return;}
+    this.queuedStrip.classList?.toggle('is-idle',idle);
     const first=items[0],info=this.node('div','ds-queued-info'),summary=this.node('strong','',BridgeI18n.t('待发送队列（{count}）').replace('{count}',items.length));
     const preview=this.node('span','ds-queued-preview',BridgeI18n.t(first.mode==='steer'?'插话':'排队')+' · '+(first.text||''));
     info.append(summary,preview);
+    if(idle)info.append(this.node('small','ds-queued-hint',BridgeI18n.t('会话已空闲，不会自动发送 · 点「管理队列」移回输入框发送或取消')));
     const manage=this.button('管理队列',()=>this.onManageMessages?.());manage.className='plain';
     this.queuedStrip.replaceChildren(info,manage);
   }
@@ -1187,7 +1192,7 @@ class DesktopSessionsView {
       next.set(key,{stamp,node,version:message.version});nodes.push(node);
     }
     nodes.splice(0,nodes.length,...chatNodesWithTurnCompletions(this.messageList,nodes,messages,{viewport:this.messages,responsive:true,compact:this.compact,following:this.reading?.following,live:this.freshDetail&&!window.OfflineChatReader?.enabled,onDisclosure:(id,open,manual)=>this.syncTimeline?.sync.disclosure(id,open,manual)}));
-    if(this.historyPage?.hasMore){const older=this.button(this.historyRetry?'历史加载失败，点击重试':this.historyBusy?'正在读取…':'加载更早内容',()=>this.loadOlderHistory());older.classList.add('plain','ds-history-older');older.disabled=!!this.historyBusy;nodes.unshift(older);}this.messageNodes=next;if(!nodes.length&&this.state)nodes.push(this.translated('p','这条聊天还没有消息','muted ds-history-empty'));nodes.push(this.progress);
+    if(this.historyPage?.hasMore){const older=this.button(this.historyRetry?'历史加载失败，点击重试':this.historyBusy?'正在读取…':'加载更早内容',()=>this.loadOlderHistory());older.classList.add('plain','ds-history-older');older.disabled=!!this.historyBusy;older.dataset.loading=String(!!this.historyBusy);nodes.unshift(older);}this.messageNodes=next;if(!nodes.length&&this.state)nodes.push(this.translated('p','这条聊天还没有消息','muted ds-history-empty'));nodes.push(this.progress);
     const kept=nodes.findLast(node=>node.__chatRetained);
     if(this.deferredHistory||this.syncTimeline?.sync.deferred||this.syncTimeline?.sync.needsRefill||kept){
       if(!this.historyNewer){this.historyNewer=this.button('',()=>{});this.historyNewer.classList.add('ds-history-newer');}
@@ -1294,7 +1299,7 @@ class DesktopSessionsView {
   pendingKey(action,body,sessionId,provider=this.provider,account=''){if(action==='create'&&window.BridgeCreationModelPicker)body=window.BridgeCreationModelPicker.intent(body);return provider+':'+sessionId+':'+action+':'+JSON.stringify(body)+(action==='send'?':'+this.draftGateway+':'+account:'');}
   async mutate(action,body,sessionId=action==='create'?null:this.sid,requestId=null,draftScope=null){
     const stopping=action==='stop'||action==='stop-task';
-    if(this.stopping||!stopping&&this.busy||sessionId&&(!(action==='resume'?this.canResume():action==='stop'?this.canStop():action==='stop-task'?this.canMutate(true):this.canMutate())||sessionId!==this.sid))return null;const provider=this.provider,generation=this.generation,write={scope:this.writeScope(sessionId),action},key=this.pendingKey(action,body,sessionId,provider,draftScope?.account||'');this.invalidateReads(provider);const epoch=this.readEpoch,providerEpoch=this.providerReadEpochs.get(provider),currentWrite=()=>epoch===this.readEpoch&&providerEpoch===this.providerReadEpochs.get(provider);if(stopping)this.stopping=true;else{this.pendingWrites.add(write);this.busy=true;}this.error.textContent='';this.updateComposer();
+    if(this.stopping||!stopping&&this.busy||sessionId&&(!(action==='resume'?this.canResume():action==='stop'?this.canStop():action==='stop-task'?this.canMutate(true):this.canMutate())||sessionId!==this.sid))return null;const provider=this.provider,generation=this.generation,keepSync=!!(this.syncTimeline&&sessionId&&sessionId===this.sid),write={scope:this.writeScope(sessionId),action},key=this.pendingKey(action,body,sessionId,provider,draftScope?.account||'');this.invalidateReads(provider,{stopTimeline:!keepSync});const epoch=this.readEpoch,providerEpoch=this.providerReadEpochs.get(provider),currentWrite=()=>epoch===this.readEpoch&&providerEpoch===this.providerReadEpochs.get(provider);if(stopping)this.stopping=true;else{this.pendingWrites.add(write);this.busy=true;}this.error.textContent='';this.updateComposer();
     try{
       const id=requestId||this.pending.get(key)||this.requestId();
       if(action==='send'||!requestId)this.pending.set(key,id);
@@ -1314,7 +1319,7 @@ class DesktopSessionsView {
       if(!['accepted','queued','ready'].includes(result.status)){if(action==='send'&&['unknown','uncertain'].includes(result.status)&&write.scope===this.writeScope())this.manageMessages.hidden=false;throw Error(result.message||'结果待核对，请检查桌面原会话');}this.pending.delete(key);if(action==='access'&&result.mode&&provider===this.provider&&sessionId===this.sid&&generation===this.generation&&currentWrite()&&this.state){this.state.permissionMode=result.mode;const option=result.options?.find(row=>(row.value??row.id)===result.mode);this.state.permissionLabel=option?.label||option?.name||null;}return result;
     }
     catch(error){if(action!=='send'||this.sendingHere()){if(generation===this.generation&&provider===this.provider&&sessionId===this.sid)this.error.textContent=BridgeI18n.t(error.message);this.notify(BridgeI18n.t(error.message));}return null;}
-    finally{const current=currentWrite();if(current)this.invalidateReads(provider);if(stopping)this.stopping=false;else{this.pendingWrites.delete(write);this.busy=this.pendingWrites.size>0;}this.updateComposer();if(current&&provider===this.provider)this.refresh();}
+    finally{const current=currentWrite();if(current)this.invalidateReads(provider,{stopTimeline:!keepSync});if(stopping)this.stopping=false;else{this.pendingWrites.delete(write);this.busy=this.pendingWrites.size>0;}if(current&&provider===this.provider&&keepSync&&this.syncTimeline&&sessionId===this.sid){void this.syncTimeline.sync.readChange();this.updateComposer();void this.refreshList().catch(()=>{});}else{this.updateComposer();if(current&&provider===this.provider)this.refresh();}}
   }
   attachmentUrl(key,id,action){const [provider,sid]=JSON.parse(key);return this.path('uploads/'+encodeURIComponent(id)+'/'+action,sid,provider);}
   async uploadBinary(url,data,type){

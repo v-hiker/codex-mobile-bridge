@@ -2558,3 +2558,142 @@ class AntigravitySafetyTests(unittest.TestCase):
         with mock.patch('bridge.clients.antigravity.account_switch.native.prepare', return_value=None):
             switch_account(store, adapter, {}, 'saved')
         self.assertEqual(cli._user_status_cache, {})
+
+    def test_sync_watch_probe_and_live_tail_steps_track_completion(self):
+        from bridge.clients.antigravity.hook_ipc import HookIPCServer
+        app_root = self.home / '.gemini' / 'antigravity'
+        logs = app_root / 'brain' / CID / '.system_generated' / 'logs'
+        logs.mkdir(parents=True, exist_ok=True)
+        transcript = logs / 'transcript.jsonl'
+        transcript.write_text(
+            json.dumps({'step_index': 0, 'type': 'USER_INPUT', 'content': 'go'}) + '\n',
+            encoding='utf-8',
+        )
+        adapter = self.adapter()
+        hooks = HookIPCServer(Path(self.temp.name) / 'hooks', session_resolver=lambda p: p.get('conversationId'))
+        self.addCleanup(hooks.close)
+        adapter.hooks = hooks
+        sid = gateway_id('app', CID)
+        probe = adapter.sync_watch_probe(sid)
+        self.assertIsNotNone(probe)
+
+        # Idle session performs zero LS RPCs in sync_watch_probe
+        with mock.patch.object(adapter.cli, 'waiting_state_by_cid') as wait_mock:
+            idle_v1 = probe(was_active=False)
+        wait_mock.assert_not_called()
+
+        # Hook state version advances on pre_invocation and stop even without file writes
+        hooks.dispatch_hook_event('pre_invocation', {'conversationId': sid, 'invocationNum': 1, 'initialNumSteps': 1})
+        with mock.patch.object(adapter.cli, 'available', return_value=True), \
+                mock.patch.object(adapter.cli, 'waiting_state_by_cid', return_value=({}, {CID})), \
+                mock.patch.object(adapter.cli, 'step_count_for', return_value=2):
+            active_v = probe(was_active=True)
+        self.assertNotEqual(active_v, idle_v1)
+        self.assertTrue(active_v[0][1])  # active heartbeat
+
+        # Stop event clears heartbeat and bumps version immediately
+        hooks.dispatch_hook_event('stop', {'conversationId': sid, 'fullyIdle': True, 'terminationReason': 'model_stop'})
+        with mock.patch.object(adapter.cli, 'available', return_value=True), \
+                mock.patch.object(adapter.cli, 'waiting_state_by_cid', return_value=({}, set())), \
+                mock.patch.object(adapter.cli, 'step_count_for', return_value=2), \
+                mock.patch('bridge.clients.antigravity.adapter.time.monotonic', return_value=10**9):
+            stopped_v = probe(was_active=True)
+        self.assertFalse(stopped_v[0][1])
+        self.assertNotEqual(stopped_v, active_v)
+        # Follow-up hook verification persists across clean turn completion even after heartbeat clears,
+        # as well as across HookIPCServer restarts via verified-hooks.json.
+        self.assertFalse(hooks.has_recent_heartbeat(sid))
+        self.assertTrue(hooks.supports_follow_up(sid))
+        self.assertTrue(adapter._hooks_follow_up_ready(sid))
+        restarted_hooks = HookIPCServer(hooks.state_dir, session_resolver=lambda p: p.get('conversationId'))
+        self.addCleanup(restarted_hooks.close)
+        self.assertTrue(restarted_hooks.supports_follow_up(sid))
+        with mock.patch.object(adapter.cli, 'available', return_value=True), \
+                mock.patch.object(adapter.cli, 'waiting_state_by_cid', return_value=({}, {CID})), \
+                mock.patch.object(adapter.store, 'is_native_busy', return_value=True):
+            detail = adapter.call('detail', sid)
+            self.assertTrue(detail['capabilities']['queue'])
+            self.assertTrue(detail['capabilities']['steer'])
+            queued = adapter.call('send', sid, {'text': 'queued after clean stop', 'mode': 'queue'})
+            self.assertEqual(queued['status'], 'queued')
+
+        # live_tail_steps extracts in-flight thinking, content, tool_calls and RUN_COMMAND; skips RPC on non-positive gap
+        self.assertEqual(adapter.cli.live_tail_steps(CID, 2, expected_step_count=2), [])
+        adapter.cli.home.joinpath('.gemini/antigravity')  # endpoint already verified via mock below
+        with mock.patch('bridge.clients.antigravity.cli_session.endpoint', return_value={'identity': {'pid': 1}}), \
+                mock.patch('bridge.clients.antigravity.cli_session.verify_endpoint'), \
+                mock.patch.object(adapter.cli, 'call_ls_rpc', return_value={
+                    'steps': [
+                        {
+                            'type': 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+                            'status': 'CORTEX_STEP_STATUS_RUNNING',
+                            'metadata': {'createdAt': '2026-12-17T08:00:00Z', 'sourceTrajectoryStepInfo': {'stepIndex': 1}},
+                            'plannerResponse': {
+                                'thinking': 'Checking files',
+                                'toolCalls': [{'name': 'read_file', 'argumentsJson': '{"Path":"a.py"}', 'status': 'CORTEX_STEP_STATUS_RUNNING'}],
+                            },
+                        },
+                        {
+                            'type': 'CORTEX_STEP_TYPE_RUN_COMMAND',
+                            'status': 'CORTEX_STEP_STATUS_RUNNING',
+                            'metadata': {'createdAt': '2026-12-17T08:00:01Z', 'sourceTrajectoryStepInfo': {'stepIndex': 2}},
+                            'runCommand': {'commandLine': 'npm test'},
+                        },
+                    ]
+                }):
+            steps = adapter.cli.live_tail_steps(CID, 1, surface='app', expected_step_count=3)
+        self.assertEqual(len(steps), 2)
+        self.assertEqual(steps[0]['thinking'], 'Checking files')
+        self.assertEqual(steps[0]['tool_calls'][0]['status'], 'RUNNING')
+        self.assertEqual(steps[1]['tool_calls'][0]['args']['CommandLine'], 'npm test')
+
+    def test_hook_session_resolves_nested_payloads_and_throttles_verified_flush_independently(self):
+        adapter = self.adapter()
+        root = self.home / '.gemini' / 'antigravity'
+        nested_cid = str(uuid.uuid4())
+        transcript_dir = _write_transcript(root, nested_cid, [{'step_index': 0, 'type': 'USER_INPUT', 'content': 'hi'}])
+        transcript_path = str(transcript_dir / 'transcript.jsonl')
+        conn = sqlite3.connect(str(root / 'conversation_summaries.db'))
+        try:
+            conn.execute(
+                '''
+                INSERT INTO conversation_summaries (
+                    conversation_id, title, preview, step_count, last_modified_time,
+                    workspace_uris, status, source, project_id, parent_conversation_id,
+                    nesting_depth, not_fully_idle, killed, agent_name
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ''',
+                (
+                    nested_cid, 'Nested hook', '', 1, '2026-12-18T00:00:00Z',
+                    '[]', 'CASCADE_RUN_STATUS_IDLE', 'CORTEX_TRAJECTORY_SOURCE_CONVERSATION',
+                    '', '', 0, 0, 0, '',
+                ),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        expected = gateway_id('app', nested_cid)
+        self.assertEqual(
+            adapter._hook_session({'common': {'conversationId': nested_cid, 'transcriptPath': transcript_path}}),
+            expected,
+        )
+        self.assertEqual(
+            adapter._hook_session({'preToolHookArgs': {'cascadeId': nested_cid}, 'transcriptPath': transcript_path}),
+            expected,
+        )
+        self.assertEqual(
+            adapter._hook_session({'postToolHookArgs': {'conversation_id': nested_cid}}),
+            expected,
+        )
+
+        hooks = HookIPCServer(self.directory / 'nested-hooks', session_resolver=adapter._hook_session)
+        self.addCleanup(hooks.close)
+        base_ts = 1_700_000_000.0
+        with mock.patch('bridge.clients.antigravity.hook_ipc.time.time', side_effect=[base_ts, base_ts + 250.0, base_ts + 310.0]):
+            hooks.dispatch_hook_event('pre_invocation', {'common': {'conversationId': nested_cid}})
+            hooks.dispatch_hook_event('pre_tool_use', {'preToolHookArgs': {'conversationId': nested_cid}})
+            saved_mid = json.loads(hooks.verified_file.read_text(encoding='utf-8'))
+            self.assertEqual(saved_mid[expected], base_ts)
+            hooks.dispatch_hook_event('post_tool_use', {'postToolHookArgs': {'conversationId': nested_cid}})
+            saved_final = json.loads(hooks.verified_file.read_text(encoding='utf-8'))
+            self.assertEqual(saved_final[expected], base_ts + 310.0)

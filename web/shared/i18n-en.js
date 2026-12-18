@@ -5353,7 +5353,20 @@ const en={
   "解除配对…": "Unpair…",
   "解除与 {name} 的配对": "Unpair {name}",
   "解除与 {name} 的配对？此设备将断开连接，再次连接需要重新配对。": "Unpair {name}? This device will be disconnected and must pair again to reconnect.",
-  "已解除配对。": "Device unpaired."
+  "已解除配对。": "Device unpaired.",
+  "正在运行": "Running",
+  "正在编辑": "Editing",
+  "思考中": "Thinking",
+  "正在思考…": "Thinking…",
+  "运行中，当前暂不支持排队": "Running, queuing is currently unavailable",
+  "运行中当前暂不支持排队或插话，请等待回复结束或先停止任务": "Queuing and steering are unavailable while running; wait for completion or stop the task.",
+  "运行中暂不支持排队或插话，请等待当前回复结束或点击下方停止。": "Queuing and steering are unavailable during this run. Wait for completion or stop below.",
+  "运行中当前暂不支持排队，请等待回复完成或点右侧菜单停止": "Queuing is unavailable while running; wait for completion or stop from the menu on the right.",
+  "需启用网关 Hook 并在电脑重启 Antigravity 后才能在手机端控制权限": "Enable the gateway hook and restart Antigravity on your computer to control permissions from mobile.",
+  "会话已空闲，不会自动发送 · 点「管理队列」移回输入框发送或取消": "Chat is idle and won't auto-send · Open Manage Queue to restore or cancel.",
+  "原会话当前已空闲，待发送队列不会自动触发；可点「编辑」移回输入框直接发送，或点「取消」移除。若运行中持续未自动注入，请重启电脑端 Antigravity 以加载 Hook 插件。": "This chat is idle, so queued items won't trigger automatically. Tap Edit to move an item back to the input box, or Cancel to remove it. If items don't inject while running, restart Antigravity on your computer to load the hook plugin.",
+  "排队/插话会在原会话运行中途或结束时由 Hook 自动注入；若长时间未触发，请重启电脑端 Antigravity。": "Queued and steer messages inject automatically via hooks while running or upon completion. If not delivered, restart Antigravity on your computer.",
+  "网关 Hook 已启用；若启用前已打开 Antigravity，请重启一次原客户端以激活审批与排队。": "Gateway hook enabled. If Antigravity was already open before enabling, restart it once to activate approvals and queuing."
 };
 globalThis.__BRIDGE_I18N_EN__=en;
 if(globalThis.BridgeI18n&&globalThis.BridgeI18n.registerEnglish)globalThis.BridgeI18n.registerEnglish(en);

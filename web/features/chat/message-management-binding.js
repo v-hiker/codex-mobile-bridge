@@ -29,8 +29,12 @@ class MessageManagementBinding {
       if(detail?.draftAccountIdentity&&scope.account&&detail.draftAccountIdentity!==scope.account)throw Error('账号状态尚未确认，请稍后重试');
       const raw=Array.isArray(detail?.queued)?detail.queued:Array.isArray(detail?.submissions)?detail.submissions:[];
       const queue=raw.filter(row=>row&&row.id!=null).map(row=>({id:String(row.id),text:String(row.text||''),mode:row.mode==='steer'?'steer':'queue',createdAt:row.createdAt}));
+      const idle=detail?.session?.status!=='active';
+      const reason=!queue.length?'':idle
+        ?'原会话当前已空闲，待发送队列不会自动触发；可点「编辑」移回输入框直接发送，或点「取消」移除。若运行中持续未自动注入，请重启电脑端 Antigravity 以加载 Hook 插件。'
+        :'排队/插话会在原会话运行中途或结束时由 Hook 自动注入；若长时间未触发，请重启电脑端 Antigravity。';
       return {version:'',queue,unknown:[],receipts:[],draftAccountIdentity:detail?.draftAccountIdentity||scope.account,
-        capabilities:{reorder:false,withdraw:true,edit:true,modeSwitch:true,composerEdit:true},desktopQueue:true};
+        capabilities:{reorder:false,withdraw:true,edit:true,modeSwitch:true,composerEdit:true},desktopQueue:true,...(reason?{reason}:{})};
     }
     if(!target.url)return {version:'',queue:[],unknown:[],receipts:[],capabilities:{reorder:false,withdraw:false,edit:false},reason:'此接入的排队消息由原生客户端管理，请在电脑端处理。'};
     const editor=this.loadEditor(scope),ids=[...new Set([...records.map(row=>row.id),editor?.id,editor?.sourceId].filter(Boolean))];

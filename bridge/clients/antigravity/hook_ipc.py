@@ -87,10 +87,14 @@ class HookIPCServer:
         self.endpoint_file = self.state_dir / 'hook-endpoint.json'
         self.queues_file = self.state_dir / 'queues.json'
         self.permissions_file = self.state_dir / 'permissions.json'
+        self.verified_file = self.state_dir / 'verified-hooks.json'
         self.sock_path = self.state_dir / 'hook.sock'
         self.token = secrets.token_hex(32)
 
         self._lock = threading.Lock()
+        self._versions = {}
+        self._verified_hooks = self._load_verified_hooks()
+        self._verified_saved_at = dict(self._verified_hooks)
         self._heartbeats = {}
         self._surface_hints = {}
         self._pending = {}
@@ -249,6 +253,58 @@ class HookIPCServer:
             return None
         return values[0]
 
+    def _load_verified_hooks(self):
+        raw = self._load_json(self.verified_file, {})
+        if not isinstance(raw, dict):
+            return {}
+        now = time.time()
+        cutoff = now - 86400.0
+        kept = {
+            str(k): float(v)
+            for k, v in raw.items()
+            if isinstance(k, str) and isinstance(v, (int, float)) and cutoff <= float(v) <= now + 60.0
+        }
+        return dict(sorted(kept.items(), key=lambda item: item[1])[-128:])
+
+    def _record_verified_hook_locked(self, cid):
+        now = time.time()
+        self._verified_hooks[cid] = now
+        last_saved = self._verified_saved_at.get(cid)
+        if last_saved is None or (now - last_saved) >= 300.0:
+            cutoff = now - 86400.0
+            trimmed = dict(
+                sorted(
+                    ((k, ts) for k, ts in self._verified_hooks.items() if ts >= cutoff),
+                    key=lambda item: item[1],
+                )[-128:]
+            )
+            self._verified_hooks = trimmed
+            self._verified_saved_at = dict(trimmed)
+            self._save_json(self.verified_file, trimmed)
+
+    def clear_verified_hooks(self):
+        with self._lock:
+            self._verified_hooks.clear()
+            self._verified_saved_at.clear()
+            try:
+                if self.verified_file.exists():
+                    self.verified_file.unlink()
+            except OSError:
+                pass
+
+    def _bump_version_locked(self, cid):
+        if cid:
+            self._versions[cid] = self._versions.get(cid, 0) + 1
+
+    def session_version(self, conversation_id):
+        with self._lock:
+            ver = self._versions.get(conversation_id, 0)
+            ts = self._heartbeats.get(conversation_id)
+            active_hb = bool(ts is not None and (time.monotonic() - ts) <= HEARTBEAT_TTL)
+            pending = sum(1 for p in self._pending.values() if p.conversation_id == conversation_id)
+            queued = len(self._queues.get(conversation_id) or ())
+            return (ver, active_hb, pending, queued)
+
     def _prune_session_maps_locked(self):
         if (len(self._heartbeats) <= _MAX_TRACKED_SESSIONS
                 and len(self._surface_hints) <= _MAX_TRACKED_SESSIONS
@@ -268,7 +324,8 @@ class HookIPCServer:
             self._heartbeats.pop(sid, None)
             self._surface_hints.pop(sid, None)
             self._last_initial_steps.pop(sid, None)
-        for mapping in (self._heartbeats, self._surface_hints, self._last_initial_steps):
+            self._versions.pop(sid, None)
+        for mapping in (self._heartbeats, self._surface_hints, self._last_initial_steps, self._versions, self._verified_hooks):
             if len(mapping) <= _MAX_TRACKED_SESSIONS:
                 continue
             evictable = sorted(
@@ -284,17 +341,20 @@ class HookIPCServer:
             return {'decision': 'ask'} if event == 'pre_tool_use' else {}
         transcript_path = str(payload.get('transcriptPath') or '')
         if event == 'pre_invocation':
-            if transcript_path:
-                with self._lock:
+            with self._lock:
+                self._record_verified_hook_locked(cid)
+                if transcript_path:
                     self._surface_hints[cid] = transcript_path
-                    self._prune_session_maps_locked()
+                self._prune_session_maps_locked()
             return self._handle_pre_invocation(cid, payload)
         initial_steps = self._extract_nonneg_int(payload, 'initialNumSteps', 'initial_num_steps')
         with self._lock:
+            self._record_verified_hook_locked(cid)
             if cid not in self._stop_requests:
                 self._heartbeats[cid] = time.monotonic()
                 if initial_steps is not None:
                     self._last_initial_steps[cid] = max(initial_steps, self._last_initial_steps.get(cid, initial_steps))
+                self._bump_version_locked(cid)
             if transcript_path:
                 self._surface_hints[cid] = transcript_path
             self._prune_session_maps_locked()
@@ -317,6 +377,7 @@ class HookIPCServer:
                 self._heartbeats[cid] = time.monotonic()
                 if initial_steps is not None:
                     self._last_initial_steps[cid] = max(initial_steps, self._last_initial_steps.get(cid, initial_steps))
+                self._bump_version_locked(cid)
                 self._prune_session_maps_locked()
                 return {}
             meta = self._stop_meta.setdefault(cid, {'stopped_at_steps': None})
@@ -335,11 +396,13 @@ class HookIPCServer:
                 self._heartbeats[cid] = time.monotonic()
                 if initial_steps is not None:
                     self._last_initial_steps[cid] = max(initial_steps, self._last_initial_steps.get(cid, initial_steps))
+                self._bump_version_locked(cid)
                 self._prune_session_maps_locked()
                 return {}
             if initial_steps is not None and meta.get('stopped_at_steps') is None:
                 meta['stopped_at_steps'] = initial_steps
             self._heartbeats.pop(cid, None)
+            self._bump_version_locked(cid)
             return {'terminationBehavior': 'terminate'}
 
     def _handle_pre_tool_use(self, cid, payload):
@@ -391,6 +454,7 @@ class HookIPCServer:
             if self._closed:
                 return {'decision': 'ask'}
             self._pending[request_id] = pending
+            self._bump_version_locked(cid)
 
         try:
             signaled = pending.event.wait(timeout=APPROVAL_TIMEOUT)
@@ -399,6 +463,7 @@ class HookIPCServer:
                 if pending.stopped or cid in self._stop_requests:
                     return {'decision': 'deny', 'reason': '手机端已停止当前操作'}
                 self._heartbeats[cid] = time.monotonic()
+                self._bump_version_locked(cid)
                 if not signaled or pending.decision not in ('allow', 'deny'):
                     return {'decision': 'ask'}
                 if pending.decision == 'allow':
@@ -410,6 +475,7 @@ class HookIPCServer:
         finally:
             with self._lock:
                 self._pending.pop(request_id, None)
+                self._bump_version_locked(cid)
 
     def _pop_queued_texts(self, cid, *, modes=None):
         items = list(self._queues.get(cid) or [])
@@ -447,8 +513,11 @@ class HookIPCServer:
                 if initial_steps is not None and meta.get('stopped_at_steps') is None:
                     meta['stopped_at_steps'] = initial_steps
                 self._heartbeats.pop(cid, None)
+                self._bump_version_locked(cid)
                 return {'terminationBehavior': 'terminate'}
             texts = self._pop_queued_texts(cid, modes={'steer'})
+            if texts:
+                self._bump_version_locked(cid)
         if not texts:
             return {}
         combined = '\n\n'.join(texts)
@@ -462,6 +531,7 @@ class HookIPCServer:
             return {}
         reason = str(payload.get('terminationReason') or '').lower()
         with self._lock:
+            self._bump_version_locked(cid)
             if cid in self._stop_requests:
                 self._heartbeats.pop(cid, None)
                 return {}
@@ -486,6 +556,13 @@ class HookIPCServer:
             if (time.monotonic() - ts) <= ttl:
                 return True
             return any(p.conversation_id == conversation_id for p in self._pending.values())
+
+    def supports_follow_up(self, conversation_id, ttl=86400.0):
+        with self._lock:
+            ts = self._verified_hooks.get(conversation_id)
+            if ts is not None and (time.time() - ts) <= ttl:
+                return True
+        return self.has_recent_heartbeat(conversation_id)
 
     def assert_account_idle(self, *, session_label=None):
         with self._lock:
@@ -536,6 +613,7 @@ class HookIPCServer:
                 pending.decision = 'allow'
             else:
                 pending.decision = 'deny'
+            self._bump_version_locked(conversation_id)
             pending.event.set()
 
     def enqueue_follow_up(self, conversation_id, text, mode='queue'):
@@ -555,6 +633,7 @@ class HookIPCServer:
             next_queues = {**self._queues, conversation_id: bucket}
             self._save_json(self.queues_file, next_queues)
             self._queues = next_queues
+            self._bump_version_locked(conversation_id)
         return dict(entry)
 
     def queued_messages_for(self, conversation_id):
@@ -615,6 +694,7 @@ class HookIPCServer:
                 next_queues.pop(conversation_id, None)
             self._save_json(self.queues_file, next_queues)
             self._queues = next_queues
+            self._bump_version_locked(conversation_id)
             return first
 
     def reinsert_queued_item(self, conversation_id, item):
@@ -648,6 +728,7 @@ class HookIPCServer:
                 next_queues = {**self._queues, conversation_id: updated}
                 self._save_json(self.queues_file, next_queues)
                 self._queues = next_queues
+                self._bump_version_locked(conversation_id)
                 return dict(target)
         return None
 
@@ -672,6 +753,7 @@ class HookIPCServer:
                     next_queues.pop(conversation_id, None)
                 self._save_json(self.queues_file, next_queues)
                 self._queues = next_queues
+                self._bump_version_locked(conversation_id)
                 return removed
         return None
 
@@ -680,6 +762,7 @@ class HookIPCServer:
         with self._lock:
             self._stop_requests.discard(conversation_id)
             self._stop_meta.pop(conversation_id, None)
+            self._bump_version_locked(conversation_id)
 
     def request_stop(self, conversation_id):
         with self._lock:
@@ -688,6 +771,7 @@ class HookIPCServer:
                 'stopped_at_steps': self._last_initial_steps.get(conversation_id),
             }
             self._heartbeats.pop(conversation_id, None)
+            self._bump_version_locked(conversation_id)
             for item in list(self._pending.values()):
                 if item.conversation_id == conversation_id:
                     item.stopped = True

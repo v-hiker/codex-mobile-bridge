@@ -743,7 +743,7 @@ class DesktopConnectionsPanel {
     const render=()=>{
       const origin=currentSource(),row=currentSession(),enabled=value?.enabled===true;
       status.textContent=BridgeI18n.t(busy?'正在读取配置…':origin?(origin.historyAvailable?'本机历史可用':'未发现本机历史')+' · '+(origin.connected?'原生服务已连接':'原生服务未连接'):'');
-      plugin.textContent=BridgeI18n.t(value?.plugin?.active?'网关 Hook 已启用；原会话加载后可使用审批与排队。':value?.plugin?.enabled?'网关 Hook 已安装；启用接入后生效。':'启用 Antigravity 接入后可安装并启用网关 Hook。');
+      plugin.textContent=BridgeI18n.t(value?.plugin?.active?'网关 Hook 已启用；若启用前已打开 Antigravity，请重启一次原客户端以激活审批与排队。':value?.plugin?.enabled?'网关 Hook 已安装；启用接入后生效。':'启用 Antigravity 接入后可安装并启用网关 Hook。');
       source.disabled=refresh.disabled=busy;session.disabled=busy||!origin?.sessions?.length;
       picker.setBusy(busy||stale||!enabled||!origin?.connected||!row);
       permission.disabled=busy||stale||!enabled||!row||value?.plugin?.active!==true;

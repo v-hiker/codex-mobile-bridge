@@ -274,12 +274,14 @@ test('syncPlaceholder reflects live queue/steer support vs unsupported running s
     composerZones: [],
     composerPreset: () => ({}),
     ComposerPreferences: { shared: () => ({ value: { layout: {}, display: {}, followUpMode: 'queue' } }) },
-    ComposerUI: { t: (s) => s },
+    ComposerUI: { t: (s) => s, hidden: (el, v) => { if (el) el.hidden = !!v; } },
     ComposerSubmitControl: {},
     ComposerCommands: {},
     window: { addEventListener() {} },
     document: {},
     ResizeObserver: class {},
+    setTimeout,
+    clearTimeout,
   });
   vm.runInContext(fs.readFileSync('web/features/chat/composer-toolbar.js', 'utf8'), context);
   const ComposerToolbar = vm.runInContext('ComposerToolbar', context);
@@ -311,4 +313,31 @@ test('syncPlaceholder reflects live queue/steer support vs unsupported running s
   currentAction = { running: false, followUpMode: undefined };
   fakeToolbar.syncPlaceholder();
   assert.equal(fakeToolbar.input.placeholder, '继续这条聊天 · 输入 / 查看指令');
+
+  // syncHint surfaces running no-follow-up guidance and clears it when modes/status change
+  let currentModes = ['send'];
+  fakeToolbar.status = { textContent: '', hidden: true };
+  fakeToolbar.hint = { textContent: '', hidden: true };
+  fakeToolbar.toolHintMessage = '';
+  fakeToolbar.toolHintTimer = null;
+  fakeToolbar.disposed = false;
+  fakeToolbar.submitControl.availableModes = () => currentModes;
+
+  currentAction = { running: true, hasDraft: true, followUpMode: undefined };
+  fakeToolbar.syncHint();
+  assert.equal(fakeToolbar.hint.hidden, false);
+  assert.match(fakeToolbar.hint.textContent, /运行中当前暂不支持排队/);
+
+  currentModes = ['send', 'queue'];
+  fakeToolbar.status.textContent = '运行中当前暂不支持排队或插话，请等待回复结束或先停止任务';
+  fakeToolbar.status.hidden = false;
+  fakeToolbar.syncHint();
+  assert.equal(fakeToolbar.hint.hidden, true);
+  assert.equal(fakeToolbar.status.hidden, true);
+
+  currentAction = { running: false, hasDraft: false };
+  fakeToolbar.showToolHint('需启用网关 Hook');
+  assert.equal(fakeToolbar.hint.hidden, false);
+  assert.equal(fakeToolbar.hint.textContent, '需启用网关 Hook');
+  clearTimeout(fakeToolbar.toolHintTimer);
 });

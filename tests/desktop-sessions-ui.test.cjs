@@ -2498,10 +2498,17 @@ test('Antigravity queued strip shows pending items and loadQueuedDraft restores 
  const ui=fixture(),view=ui.view;let managed=0;view.onManageMessages=()=>managed++;
  view.bindDraftGateway('gateway-a');
  await view.choose('antigravity');await view.open('a');
- view.applyDetail({draftAccountIdentity:'account-a',session:{id:'a',title:'AGY',status:'active'},capabilities:{send:true,queue:true,steer:true},queued:[{id:'q1',text:'Follow up prompt',mode:'steer'}],messages:[]});
+ view.applyDetail({draftAccountIdentity:'account-a',session:{id:'a',title:'AGY',status:'active'},capabilities:{send:true,queue:true,steer:true,permissions:false},queued:[{id:'q1',text:'Follow up prompt',mode:'steer'}],messages:[]});
  assert.equal(view.queued.length,1);assert.equal(view.queuedStrip.hidden,false);
+ assert.equal(view.queuedStrip.classList.contains('is-idle'),false);
  assert.match(view.queuedStrip.textContent,/待发送队列（1）/);assert.match(view.queuedStrip.textContent,/插话 · Follow up prompt/);
+ assert.doesNotMatch(view.queuedStrip.textContent,/会话已空闲，不会自动发送/);
+ assert.match(view.permissionsButton.title,/重启 Antigravity/);
  await view.queuedStrip.querySelector('button').click();assert.equal(managed,1);
+ view.applyDetail({draftAccountIdentity:'account-a',session:{id:'a',title:'AGY',status:'idle'},capabilities:{send:true},queued:[{id:'q1',text:'Follow up prompt',mode:'steer'}],messages:[]});
+ assert.equal(view.queuedStrip.hidden,false);
+ assert.equal(view.queuedStrip.classList.contains('is-idle'),true);
+ assert.match(view.queuedStrip.textContent,/会话已空闲，不会自动发送/);
  view.loadQueuedDraft('Follow up prompt');assert.equal(view.input.value,'Follow up prompt');
  view.loadQueuedDraft('Second item');assert.equal(view.input.value,'Follow up prompt\n\nSecond item');
  assert.equal(view.composerDrafts.load(view.draftScope).text,view.input.value);
@@ -2509,6 +2516,7 @@ test('Antigravity queued strip shows pending items and loadQueuedDraft restores 
  assert.equal(view.input.value,'Follow up prompt\n\nSecond item');
  view.applyDetail({session:{id:'a',title:'AGY',status:'idle'},capabilities:{send:true},queued:[],messages:[]});
  assert.equal(view.queuedStrip.hidden,true);
+ assert.equal(view.queuedStrip.classList.contains('is-idle'),false);
 });
 
 test('stop-task runs concurrently while a send is in flight and when parent session is idle',async()=>{
@@ -2693,4 +2701,44 @@ test('antigravity liveProgressStrip renders active focus and steps checklist, pr
  assert.equal(view.liveProgressStrip.hidden,true);
  view.applyDetail({session:{id:'a',title:'AGY',status:'idle',liveProgress:{focus:'Old',steps:[]}},capabilities:{send:true},messages:[]});
  assert.equal(view.liveProgressStrip.hidden,true);
+});
+
+test('mutate on an open syncTimeline keeps timeline alive and avoids unknown status flash during send and reconcile',async()=>{
+ const ui=await opened(),view=ui.view;
+ const capturedRevision=view.detailRevision;
+ let readChanges=0,stopped=0,finishSend;
+ const syncObj={
+  reading:false,enabled:true,
+  readChange(){
+   if(view.detailRevision!==capturedRevision)return Promise.resolve();
+   readChanges++;syncObj.reading=true;
+   return Promise.resolve().then(()=>{
+    syncObj.reading=false;
+    view.applyDetail({connected:true,session:{id:'a',title:'AGY',status:'active'},capabilities:{send:true,queue:true},messages:[]});
+   });
+  },
+  dispose(){stopped++;},
+ };
+ view.syncTimeline={abort:{abort(){stopped++;}},sync:syncObj};
+ view.freshDetail=true;
+ view.state={id:'a',title:'AGY',status:'idle',capabilities:{send:true}};
+ view.updateComposer();
+ assert.equal(view.progress.hidden,true);
+ ui.setHandler((url,body)=>{
+  if(body&&url.includes('/send'))return new Promise(r=>{finishSend=r;});
+  return Promise.resolve({connected:true,sessions:[]});
+ });
+ const sending=view.mutate('send',{text:'hi'},'a');
+ assert.equal(stopped,0,'syncTimeline stays mounted during in-flight write');
+ assert.equal(view.detailRevision,capturedRevision,'detailRevision stays intact when stopTimeline is false');
+ assert.equal(view.freshDetail,false);
+ assert.notEqual(view.progress.dataset.state,'unknown');
+ assert.equal(view.progress.hidden,true);
+ finishSend({status:'accepted'});
+ await sending;
+ assert.equal(readChanges,1,'triggers silent live readChange after write');
+ assert.equal(stopped,0);
+ assert.equal(view.freshDetail,true);
+ assert.equal(view.progress.dataset.state,'working');
+ assert.notEqual(view.statusKey,'连接中');
 });

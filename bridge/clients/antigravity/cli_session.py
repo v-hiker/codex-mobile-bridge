@@ -640,6 +640,7 @@ class AntigravityCli:
         self._known_trajectories_cache = {}
         self._active_tasks_cache = {}
         self._tail_errors_cache = {}
+        self._live_tail_cache = {}
         self._context_window_cache = {}
         self._waiting_cache = {}
         self._variant_cache = {}
@@ -761,6 +762,7 @@ class AntigravityCli:
                 self._known_trajectories_cache.clear()
                 self._active_tasks_cache.clear()
                 self._tail_errors_cache.clear()
+                self._live_tail_cache.clear()
                 self._context_window_cache.clear()
                 self._waiting_cache.clear()
                 self._variant_cache.clear()
@@ -776,6 +778,8 @@ class AntigravityCli:
                 self._active_tasks_cache.pop(surface, None)
                 for key in [k for k in self._tail_errors_cache if k[0] == surface]:
                     self._tail_errors_cache.pop(key, None)
+                for key in [k for k in self._live_tail_cache if k[0] == surface]:
+                    self._live_tail_cache.pop(key, None)
                 self._variant_cache.pop(surface, None)
                 self._base_cache.pop(surface, None)
                 self._native_model_cache.pop(surface, None)
@@ -1172,6 +1176,123 @@ class AntigravityCli:
             if len(self._tail_errors_cache) > 32:
                 oldest_key = min(self._tail_errors_cache, key=lambda k: self._tail_errors_cache[k][0])
                 self._tail_errors_cache.pop(oldest_key, None)
+        return [dict(item) for item in results]
+
+    @staticmethod
+    def _normalize_ls_live_step(raw_step, fallback_index):
+        if not isinstance(raw_step, dict):
+            return None
+        status = str(raw_step.get('status') or '')
+        if status == 'CORTEX_STEP_STATUS_CLEARED':
+            return None
+        raw_type = str(raw_step.get('type') or '')
+        if (raw_type == 'CORTEX_STEP_TYPE_ERROR_MESSAGE' or isinstance(raw_step.get('errorMessage'), dict) or (
+                raw_type == 'CORTEX_STEP_TYPE_PLANNER_RESPONSE' and status in (
+                    'CORTEX_STEP_STATUS_ERROR', 'CORTEX_STEP_STATUS_FAILED',
+                    'CORTEX_STEP_STATUS_CANCELED', 'CORTEX_STEP_STATUS_CANCELLED'))):
+            return AntigravityCli._normalize_ls_tail_step(raw_step, fallback_index)
+        meta = raw_step.get('metadata') if isinstance(raw_step.get('metadata'), dict) else {}
+        src_info = meta.get('sourceTrajectoryStepInfo') if isinstance(meta.get('sourceTrajectoryStepInfo'), dict) else {}
+        step_index = src_info.get('stepIndex') if isinstance(src_info.get('stepIndex'), int) else fallback_index
+        created_at = str(meta.get('createdAt') or '')
+        is_running = status in (
+            'CORTEX_STEP_STATUS_RUNNING', 'CORTEX_STEP_STATUS_PENDING', 'CORTEX_STEP_STATUS_WAITING')
+        norm_status = 'RUNNING' if is_running else 'DONE'
+
+        if raw_type == 'CORTEX_STEP_TYPE_PLANNER_RESPONSE':
+            planner = raw_step.get('plannerResponse') if isinstance(raw_step.get('plannerResponse'), dict) else {}
+            thinking = str(planner.get('thinking') or '').strip()
+            content = str(planner.get('modifiedResponse') or planner.get('response') or '')
+            raw_tcs = planner.get('toolCalls') if isinstance(planner.get('toolCalls'), list) else []
+            tool_calls = []
+            for tc in raw_tcs:
+                if not isinstance(tc, dict):
+                    continue
+                tc_name = str(tc.get('name') or '').strip()
+                if not tc_name:
+                    continue
+                tc_args = tc.get('args')
+                if not isinstance(tc_args, dict):
+                    raw_json = tc.get('argumentsJson')
+                    if isinstance(raw_json, str) and raw_json.strip():
+                        try:
+                            parsed_args = json.loads(raw_json)
+                            tc_args = parsed_args if isinstance(parsed_args, dict) else {}
+                        except ValueError:
+                            tc_args = {}
+                    else:
+                        tc_args = {}
+                tc_raw_status = str(tc.get('status') or '')
+                tc_status = ('RUNNING' if tc_raw_status in (
+                    'CORTEX_STEP_STATUS_RUNNING', 'CORTEX_STEP_STATUS_PENDING',
+                    'CORTEX_STEP_STATUS_WAITING', 'RUNNING', 'PENDING') else
+                    norm_status if not tc_raw_status else 'DONE')
+                tool_calls.append({'name': tc_name, 'args': tc_args, 'status': tc_status})
+            if thinking or content.strip() or tool_calls:
+                step = {
+                    'step_index': step_index,
+                    'type': 'PLANNER_RESPONSE',
+                    'status': norm_status,
+                    'created_at': created_at,
+                }
+                if thinking:
+                    step['thinking'] = thinking
+                if content:
+                    step['content'] = content
+                if tool_calls:
+                    step['tool_calls'] = tool_calls
+                return step
+            return AntigravityCli._normalize_ls_tail_step(raw_step, fallback_index)
+
+        if raw_type == 'CORTEX_STEP_TYPE_RUN_COMMAND':
+            rc = raw_step.get('runCommand') if isinstance(raw_step.get('runCommand'), dict) else {}
+            cmd = str(rc.get('commandLine') or rc.get('command') or '').strip()
+            if cmd:
+                return {
+                    'step_index': step_index, 'type': 'PLANNER_RESPONSE', 'status': norm_status,
+                    'created_at': created_at,
+                    'tool_calls': [{'name': 'run_command', 'args': {'CommandLine': cmd}, 'status': norm_status}],
+                }
+        return AntigravityCli._normalize_ls_tail_step(raw_step, fallback_index)
+
+    def live_tail_steps(self, conversation_id, start_index, *, surface='app', expected_step_count=None):
+        """Read bounded in-flight or error tail steps for an active conversation."""
+        if not conversation_id or not isinstance(start_index, int) or start_index < 0:
+            return []
+        if type(expected_step_count) is not int or not 0 < expected_step_count - start_index <= 32:
+            return []
+        target = endpoint(surface, self.home)
+        verify_endpoint(target)
+        owner = json.dumps(target['identity'], sort_keys=True)
+        cache_key = (surface, conversation_id, start_index, expected_step_count, owner)
+        now = time.monotonic()
+        with self._cache_lock:
+            generation = self._cache_generation
+            cached = self._live_tail_cache.get(cache_key)
+            if cached and (now - cached[0]) < 1.0:
+                return [dict(item) for item in cached[1]]
+        res = self.call_ls_rpc(
+            'GetCascadeTrajectorySteps',
+            {'cascadeId': conversation_id, 'stepOffset': start_index},
+            surface=surface, expected_identity=target['identity'],
+        )
+        raw_steps = res.get('steps') if isinstance(res, dict) else None
+        results = []
+        if isinstance(raw_steps, list):
+            if len(raw_steps) > 32:
+                raise ValueError('原生尾部状态超出读取范围')
+            for idx, raw_step in enumerate(raw_steps):
+                normalized = self._normalize_ls_live_step(raw_step, start_index + idx)
+                if normalized is not None and start_index <= normalized['step_index'] < expected_step_count:
+                    results.append(normalized)
+        verify_endpoint(target)
+        with self._cache_lock:
+            if generation != self._cache_generation:
+                raise ValueError('原生任务状态已变化，请重新读取')
+            self._live_tail_cache[cache_key] = (time.monotonic(), [dict(item) for item in results])
+            if len(self._live_tail_cache) > 32:
+                oldest_key = min(self._live_tail_cache, key=lambda k: self._live_tail_cache[k][0])
+                self._live_tail_cache.pop(oldest_key, None)
         return [dict(item) for item in results]
 
     def update_annotations(self, conversation_id, *, title=None, archived=None, surface='app', expected_identity=None):
