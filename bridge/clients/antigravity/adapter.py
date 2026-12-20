@@ -124,7 +124,7 @@ class Antigravity:
     @staticmethod
     def _hook_payload_candidates(payload):
         candidates = [payload]
-        for key in ('common', 'preToolHookArgs', 'postToolHookArgs', 'preInvocationHookArgs', 'postInvocationHookArgs'):
+        for key in ('common', 'preToolHookArgs', 'postToolHookArgs', 'preInvocationHookArgs', 'postInvocationHookArgs', 'stopHookArgs', 'sessionStartHookArgs'):
             nested = payload.get(key)
             if isinstance(nested, dict):
                 candidates.append(nested)
@@ -529,14 +529,19 @@ class Antigravity:
         surface_root = Path(row['surfaceRoot'])
         db_path = surface_root / 'conversation_summaries.db'
         wal_path = surface_root / 'conversation_summaries.db-wal'
+        transcript_path = surface_root / 'brain' / cid / '.system_generated' / 'logs' / 'transcript.jsonl'
         sentinel = object()
         last_db_stamps = sentinel
         last_db_row = None
+        last_transcript_stamp = sentinel
+        last_transcript_idx = -1
         last_ls_check = 0.0
-        last_ls_state = (False, 0, None)
+        last_tail_check = 0.0
+        last_ls_state = (False, 0, None, None)
 
         def state_probe(was_active=False):
-            nonlocal last_db_stamps, last_db_row, last_ls_check, last_ls_state
+            nonlocal last_db_stamps, last_db_row, last_transcript_stamp, last_transcript_idx
+            nonlocal last_ls_check, last_tail_check, last_ls_state
             hook_state = self.hooks.session_version(key) if self.hooks else None
             db_stamps = (watch_file(db_path), watch_file(wal_path))
             if db_stamps != last_db_stamps:
@@ -567,25 +572,65 @@ class Antigravity:
                 was_active or db_active or hook_active or last_ls_state[0] or last_ls_state[1] > 0
             )
             if currently_active:
+                transcript_stamp = watch_file(transcript_path)
+                if transcript_stamp != last_transcript_stamp:
+                    try:
+                        if transcript_stamp is not None and transcript_path.is_file():
+                            all_steps, _ = self.store._load_cached_compact(transcript_path, session_active=True)
+                            last_transcript_idx = all_steps[-1]['step_index'] if all_steps else -1
+                        else:
+                            last_transcript_idx = -1
+                    except Exception:
+                        pass
+                    last_transcript_stamp = transcript_stamp
+
                 now = time.monotonic()
-                if now - last_ls_check >= 1.2:
+                ls_active, ls_waiting, ls_step_count, tail_digest = last_ls_state
+                if now - last_ls_check >= 0.6:
                     last_ls_check = now
                     if self.cli.available(surface):
                         try:
                             waiting_by_cid, active_cids = self.cli.waiting_state_by_cid(
-                                surface=surface, max_age=1.0,
+                                surface=surface, max_age=0.5,
                             )
-                            last_ls_state = (
-                                cid in active_cids,
-                                len(waiting_by_cid.get(cid) or ()),
-                                self.cli.step_count_for(cid, surface=surface),
-                            )
+                            ls_active = cid in active_cids
+                            ls_waiting = len(waiting_by_cid.get(cid) or ())
+                            ls_step_count = self.cli.step_count_for(cid, surface=surface)
                         except (OSError, ValueError, BridgeUnavailable):
                             pass
                     else:
-                        last_ls_state = (False, 0, None)
+                        ls_active, ls_waiting, ls_step_count, tail_digest = (False, 0, None, None)
+
+                expected_steps = max(
+                    last_db_row[2] if (last_db_row and isinstance(last_db_row[2], int)) else 0,
+                    ls_step_count if isinstance(ls_step_count, int) else 0,
+                )
+                if not (ls_active or db_active or hook_active):
+                    tail_digest = None
+                elif (now - last_tail_check >= 0.3
+                        and self.cli.available(surface)
+                        and expected_steps > last_transcript_idx + 1
+                        and (expected_steps - (last_transcript_idx + 1)) <= 32):
+                    last_tail_check = now
+                    try:
+                        tail_steps = self.cli.live_tail_steps(
+                            cid, last_transcript_idx + 1, surface=surface,
+                            expected_step_count=expected_steps, max_age=0.25,
+                        )
+                        tail_digest = (
+                            hashlib.sha256(
+                                json.dumps(
+                                    tail_steps, sort_keys=True, ensure_ascii=False, separators=(',', ':'),
+                                ).encode('utf-8')
+                            ).hexdigest()[:16]
+                            if tail_steps else None
+                        )
+                    except (OSError, ValueError, BridgeUnavailable):
+                        pass
+                last_ls_state = (ls_active, ls_waiting, ls_step_count, tail_digest)
             else:
-                last_ls_state = (False, 0, None)
+                last_ls_state = (False, 0, None, None)
+                last_tail_check = 0.0
             return (hook_state, last_db_row, last_ls_state)
 
         return state_probe
@@ -1117,14 +1162,14 @@ class Antigravity:
                         and not (last_idx == -1 and known_in_ls is False and session['status'] != 'active'
                                  and not recently_updated)):
                     try:
-                        tail_reader = (
-                            self.cli.live_tail_steps
-                            if session['status'] == 'active' and not background
-                            else self.cli.tail_error_steps
-                        )
-                        tail_errors = tail_reader(
-                            cid, last_idx + 1, surface=surface, expected_step_count=expected_steps,
-                        )
+                        if session['status'] == 'active' and (not background or body.get('includeLiveTail') is True):
+                            tail_errors = self.cli.live_tail_steps(
+                                cid, last_idx + 1, surface=surface, expected_step_count=expected_steps, max_age=0.25,
+                            )
+                        else:
+                            tail_errors = self.cli.tail_error_steps(
+                                cid, last_idx + 1, surface=surface, expected_step_count=expected_steps,
+                            )
                     except (OSError, ValueError, BridgeUnavailable):
                         tail_errors = []
                     if tail_errors:

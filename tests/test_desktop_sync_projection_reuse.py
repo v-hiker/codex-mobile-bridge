@@ -286,6 +286,31 @@ class DesktopProjectionReuseTests(unittest.TestCase):
             self.assertEqual(third, second)
             manager.call.assert_not_called()
 
+    def test_antigravity_active_slice_read_passes_include_live_tail(self):
+        self.revision = None
+        with tempfile.TemporaryDirectory(dir='.tmp') as area:
+            compact = Path(area).resolve() / 'transcript.jsonl'
+            compact.write_text('{}\n', encoding='utf8')
+            full = compact.with_name('transcript_full.jsonl')
+            full.write_text('{}\n', encoding='utf8')
+            manager = self.manager('antigravity', SimpleNamespace(record_path=lambda sid: str(compact)))
+            source = manager.call.side_effect
+            manager.call.side_effect = lambda *args: {**source(*args), 'session': {'status': 'active', 'cwd': '/proj'}}
+            main = self.read(manager, 'recent', provider='antigravity')
+            group_key = main['turns'][0]['processes'][0]['key']
+            answer_row = next(row for row in main['rows'] if row.get('role') == 'assistant')
+            for mode, opts in (
+                ('process', {'key': group_key}),
+                ('body', {'key': answer_row['key'], 'version': answer_row['version'], 'offset': 0}),
+            ):
+                with self.subTest(mode=mode):
+                    manager.call.reset_mock()
+                    self.read(manager, mode, provider='antigravity', **opts)
+                    self.assertTrue(manager.call.called)
+                    native_opts = manager.call.call_args_list[0].args[-1]
+                    self.assertTrue(native_opts.get('background'))
+                    self.assertTrue(native_opts.get('includeLiveTail'))
+
 
 if __name__ == '__main__':
     unittest.main()

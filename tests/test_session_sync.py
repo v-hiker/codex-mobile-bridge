@@ -347,6 +347,50 @@ class TimelineSyncTests(unittest.TestCase):
         self.assertEqual(edited['offset'], 0)
         self.assertNotEqual(edited['version'], first['version'])
 
+    def test_process_deleted_tracks_promoted_key_even_when_source_incomplete_and_key_stays_top_level(self):
+        active_turns = [
+            {'id': 'turn-old', 'status': 'completed', 'messages': [
+                {'id': 'q0', 'role': 'user', 'kind': 'userMessage', 'text': 'old question'},
+                {'id': 'a0', 'role': 'assistant', 'kind': 'agentMessage', 'text': 'old answer'},
+            ]},
+            {'id': 'turn-live', 'status': 'inProgress', 'messages': [
+                {'id': 'q1', 'role': 'user', 'kind': 'userMessage', 'text': 'live question'},
+                {'id': 't1', 'role': 'activity', 'kind': 'commandExecution', 'text': 'ls'},
+                {'id': 'a1', 'role': 'assistant', 'kind': 'agentMessage', 'phase': 'commentary', 'text': 'draft'},
+            ]},
+        ]
+        before = projection(active_turns, syncSourceComplete=False, syncPartialHead=False)
+        recent_before = sync.read(before, 'recent')
+        group_key = recent_before['turns'][-1]['processes'][0]['key']
+        proc_before = sync.read(before, 'process', key=group_key)
+        known = {item['key']: item['version'] for item in proc_before['index']}
+        promoted_key = next(row['key'] for row in proc_before['rows'] if row.get('role') == 'assistant')
+
+        completed_turns = copy.deepcopy(active_turns)
+        completed_turns[-1]['status'] = 'completed'
+        completed_turns[-1]['messages'][-1]['phase'] = 'final_answer'
+        after = projection(completed_turns, syncSourceComplete=False, syncPartialHead=False)
+        # Promoted row remains in timeline.positions (top-level conversation row),
+        # and recent still keeps deleted empty per existing contract.
+        self.assertIn(promoted_key, after.positions)
+        self.assertIn(promoted_key, after.conversation_positions)
+        recent_after = sync.read(after, 'recent', known={item['key']: item['version'] for item in recent_before['index']})
+        self.assertEqual(recent_after['deleted'], [])
+
+        # process() must report promoted_key as deleted from the process group
+        # even though syncSourceComplete is False.
+        group_after_key = recent_after['turns'][-1]['processes'][0]['key']
+        proc_after = sync.read(after, 'process', key=group_after_key, known=known)
+        self.assertEqual(proc_after['deleted'], [promoted_key])
+        self.assertNotIn(promoted_key, {row['key'] for row in proc_after['rows']})
+
+        # Partial head turn with unknown earlier entries must not emit spurious deletions.
+        partial = projection(completed_turns, syncSourceComplete=False, syncPartialHead=True)
+        partial_group = sync.read(partial, 'recent')['turns'][0]['processes']
+        if partial_group:
+            p_res = sync.read(partial, 'process', key=partial_group[0]['key'], known={'maybe-earlier': 'v1'})
+            self.assertEqual(p_res['deleted'], [])
+
 
 class DesktopProviderSyncTests(unittest.TestCase):
     def manager(self, provider, messages):

@@ -18,13 +18,28 @@ def _default_output(event):
 
 def _read_stdin_json():
     try:
-        raw = sys.stdin.read()
+        buf = getattr(sys.stdin, 'buffer', None)
+        if buf is not None:
+            raw = buf.read().decode('utf-8', errors='replace')
+        else:
+            raw = sys.stdin.read()
         if not raw or not raw.strip():
             return {}
         data = json.loads(raw)
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
+
+
+def _write_stdout_json(obj):
+    line = json.dumps(obj, ensure_ascii=False) + '\n'
+    buf = getattr(sys.stdout, 'buffer', None)
+    if buf is not None:
+        buf.write(line.encode('utf-8'))
+        buf.flush()
+    else:
+        sys.stdout.write(line)
+        sys.stdout.flush()
 
 
 def _send_and_recv(endpoint, request, read_timeout):
@@ -82,19 +97,19 @@ def main(argv=None):
     payload = _read_stdin_json()
 
     if not args.state_dir:
-        sys.stdout.write(json.dumps(fallback, ensure_ascii=False) + '\n')
+        _write_stdout_json(fallback)
         return 0
 
     endpoint_file = Path(args.state_dir) / 'hook-endpoint.json'
     try:
         endpoint = json.loads(endpoint_file.read_text(encoding='utf-8'))
     except (OSError, ValueError):
-        sys.stdout.write(json.dumps(fallback, ensure_ascii=False) + '\n')
+        _write_stdout_json(fallback)
         return 0
 
     token = endpoint.get('token') if isinstance(endpoint, dict) else None
     if not token:
-        sys.stdout.write(json.dumps(fallback, ensure_ascii=False) + '\n')
+        _write_stdout_json(fallback)
         return 0
 
     read_timeout = 288.0 if event == 'pre_tool_use' else 4.0
@@ -108,7 +123,7 @@ def main(argv=None):
         resp = None
 
     out = resp if isinstance(resp, dict) else fallback
-    sys.stdout.write(json.dumps(out, ensure_ascii=False) + '\n')
+    _write_stdout_json(out)
     return 0
 
 

@@ -225,7 +225,7 @@ class AntigravityContextWindowAndTurnTests(unittest.TestCase):
         for msg in active_msgs:
             self.assertEqual(msg['turnStatus'], 'inProgress')
             self.assertNotIn('turnCompletedAt', msg)
-        self.assertEqual([m['phase'] for m in active_msgs if m['role'] == 'assistant'], ['commentary', 'commentary'])
+        self.assertEqual([m.get('phase') for m in active_msgs if m['role'] == 'assistant'], ['commentary', None])
 
         # Idle native state supersedes an old RUNNING compact snapshot, without inventing clocks.
         with_running_step = [

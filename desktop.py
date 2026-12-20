@@ -102,6 +102,10 @@ if sys.argv[1:2] == ['local-service-host']:
     raise SystemExit(0)
 
 if sys.argv[1:2] == ['antigravity-hook']:
+    if hasattr(sys.stdin, 'reconfigure'):
+        sys.stdin.reconfigure(encoding='utf-8', errors='replace')
+    if hasattr(sys.stdout, 'reconfigure'):
+        sys.stdout.reconfigure(encoding='utf-8', errors='replace')
     from bridge.clients.antigravity.hook_client import main as hook_main
     raise SystemExit(hook_main(sys.argv[2:]))
 

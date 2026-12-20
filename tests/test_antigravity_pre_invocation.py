@@ -45,17 +45,17 @@ class AntigravityPreInvocationHookTests(unittest.TestCase):
 
     def test_stale_invocations_in_stopped_turn_terminate_but_new_desktop_turn_unlocks(self):
         self.server.set_permission_mode(CID, 'auto-allow')
-        # Normal turn starts at initialNumSteps=10
-        self.assertEqual(self.dispatch('pre_invocation', invocationNum=1, initialNumSteps=10), {})
+        # Normal turn starts at invocationNum=0, initialNumSteps=10
+        self.assertEqual(self.dispatch('pre_invocation', invocationNum=0, initialNumSteps=10), {})
         self.assertTrue(self.server.has_recent_heartbeat(CID))
 
         # Mobile presses Stop mid-turn
         self.server.request_stop(CID)
         self.assertIn(CID, self.server._stop_requests)
 
-        # Late invocation #2 of the SAME stopped turn is immediately terminated
+        # Late post-tool invocation #1 of the SAME stopped turn is immediately terminated
         self.assertEqual(
-            self.dispatch('pre_invocation', invocationNum=2, initialNumSteps=10),
+            self.dispatch('pre_invocation', invocationNum=1, initialNumSteps=10),
             {'terminationBehavior': 'terminate'},
         )
         self.assertIn(CID, self.server._stop_requests)
@@ -68,13 +68,13 @@ class AntigravityPreInvocationHookTests(unittest.TestCase):
 
         # Even after stop_ack, a replayed/stale invocation with the same initialNumSteps=10 stays blocked
         self.assertEqual(
-            self.dispatch('pre_invocation', invocationNum=1, initialNumSteps=10),
+            self.dispatch('pre_invocation', invocationNum=0, initialNumSteps=10),
             {'terminationBehavior': 'terminate'},
         )
         self.assertIn(CID, self.server._stop_requests)
 
-        # User returns to desktop and sends a new message -> new turn invocationNum=1, initialNumSteps=13
-        self.assertEqual(self.dispatch('pre_invocation', invocationNum=1, initialNumSteps=13), {})
+        # User returns to desktop and sends a new message -> new turn invocationNum=0, initialNumSteps=13
+        self.assertEqual(self.dispatch('pre_invocation', invocationNum=0, initialNumSteps=13), {})
         self.assertNotIn(CID, self.server._stop_requests)
         self.assertTrue(self.server.has_recent_heartbeat(CID))
         # Tools and normal invocations work again without requiring a mobile send or restart
@@ -82,38 +82,38 @@ class AntigravityPreInvocationHookTests(unittest.TestCase):
 
     def test_new_desktop_turn_unlocks_even_when_stop_hook_was_never_emitted(self):
         self.server.set_permission_mode(CID, 'auto-allow')
-        # Turn 1 observed at initialNumSteps=6
-        self.assertEqual(self.dispatch('pre_invocation', invocationNum=1, initialNumSteps=6), {})
+        # Turn 1 observed at invocationNum=0, initialNumSteps=6
+        self.assertEqual(self.dispatch('pre_invocation', invocationNum=0, initialNumSteps=6), {})
         self.server.request_stop(CID)
 
-        # Same-turn late invocation #1 or #2 with initialNumSteps=6 must NOT unlock
+        # Same-turn late invocation #0 or post-tool #1 must NOT unlock
         self.assertEqual(
-            self.dispatch('pre_invocation', invocationNum=1, initialNumSteps=6),
+            self.dispatch('pre_invocation', invocationNum=0, initialNumSteps=6),
             {'terminationBehavior': 'terminate'},
         )
         self.assertEqual(
-            self.dispatch('pre_invocation', invocationNum=2, initialNumSteps=8),
+            self.dispatch('pre_invocation', invocationNum=1, initialNumSteps=8),
             {'terminationBehavior': 'terminate'},
         )
         self.assertIn(CID, self.server._stop_requests)
 
-        # Brand new desktop turn starts at invocationNum=1 with strictly greater initialNumSteps=9
-        self.assertEqual(self.dispatch('pre_invocation', invocationNum=1, initialNumSteps=9), {})
+        # Brand new desktop turn starts at invocationNum=0 with strictly greater initialNumSteps=9
+        self.assertEqual(self.dispatch('pre_invocation', invocationNum=0, initialNumSteps=9), {})
         self.assertNotIn(CID, self.server._stop_requests)
         self.assertEqual(self.dispatch('pre_tool_use'), {'decision': 'allow'})
 
     def test_stop_before_first_pre_invocation_never_falsely_unlocks_stopped_turn(self):
         self.server.set_permission_mode(CID, 'auto-allow')
-        # Stop arrives before the stopped turn's own invocationNum=1 hits the IPC server
+        # Stop arrives before the stopped turn's own invocationNum=0 hits the IPC server
         self.server.request_stop(CID)
         self.assertEqual(
-            self.dispatch('pre_invocation', invocationNum=1, initialNumSteps=5),
+            self.dispatch('pre_invocation', invocationNum=0, initialNumSteps=5),
             {'terminationBehavior': 'terminate'},
         )
         self.assertIn(CID, self.server._stop_requests)
 
         # Subsequent desktop turn at initialNumSteps=7 cleanly unlocks
-        self.assertEqual(self.dispatch('pre_invocation', invocationNum=1, initialNumSteps=7), {})
+        self.assertEqual(self.dispatch('pre_invocation', invocationNum=0, initialNumSteps=7), {})
         self.assertNotIn(CID, self.server._stop_requests)
 
     def test_stop_hook_accepts_native_no_tool_call_termination_reason(self):
@@ -125,12 +125,12 @@ class AntigravityPreInvocationHookTests(unittest.TestCase):
 
     def test_stop_ack_without_strict_counter_progress_never_unlocks(self):
         variants = [
-            (None, {'invocationNum': 1}),
-            (10, {'invocationNum': 1}),
-            (None, {'invocationNum': 1, 'initialNumSteps': 20}),
-            (10, {'invocationNum': 0, 'initialNumSteps': 20}),
-            (10, {'invocationNum': 1, 'initialNumSteps': 20, 'initial_num_steps': 10}),
-            (10, {'invocationNum': 1, 'invocation_num': 2, 'initialNumSteps': 20}),
+            (None, {'invocationNum': 0}),
+            (10, {'invocationNum': 0}),
+            (None, {'invocationNum': 0, 'initialNumSteps': 20}),
+            (10, {'invocationNum': 1, 'initialNumSteps': 20}),
+            (10, {'invocationNum': 0, 'initialNumSteps': 20, 'initial_num_steps': 10}),
+            (10, {'invocationNum': 0, 'invocation_num': 1, 'initialNumSteps': 20}),
         ]
         for idx, (baseline, payload) in enumerate(variants):
             with self.subTest(baseline=baseline, payload=payload), \
@@ -139,7 +139,7 @@ class AntigravityPreInvocationHookTests(unittest.TestCase):
                 self.addCleanup(server.close)
                 dispatch = lambda event, **fields: server.dispatch_hook_event(event, {'conversationId': CID, **fields})
                 if baseline is not None:
-                    dispatch('pre_invocation', invocationNum=1, initialNumSteps=baseline)
+                    dispatch('pre_invocation', invocationNum=0, initialNumSteps=baseline)
                 queued = server.enqueue_follow_up(CID, 'keep queued')
                 server.request_stop(CID)
                 dispatch('stop', fullyIdle=True, terminationReason='NO_TOOL_CALL')
@@ -149,10 +149,10 @@ class AntigravityPreInvocationHookTests(unittest.TestCase):
                 self.assertEqual([item['id'] for item in server.get_queued_items(CID)], [queued['id']])
 
     def test_late_old_hook_cannot_lower_counter_baseline(self):
-        self.dispatch('pre_invocation', invocationNum=1, initialNumSteps=10)
+        self.dispatch('pre_invocation', invocationNum=0, initialNumSteps=10)
         self.dispatch('post_tool_use', initialNumSteps=6)
         self.server.request_stop(CID)
-        self.assertEqual(self.dispatch('pre_invocation', invocationNum=1, initialNumSteps=8),
+        self.assertEqual(self.dispatch('pre_invocation', invocationNum=0, initialNumSteps=8),
                          {'terminationBehavior': 'terminate'})
         self.assertIn(CID, self.server._stop_requests)
 

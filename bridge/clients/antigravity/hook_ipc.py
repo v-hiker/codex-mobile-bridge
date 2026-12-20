@@ -231,23 +231,44 @@ class HookIPCServer:
             if release_slot:
                 self._client_slots.release()
 
+    @staticmethod
+    def _payload_candidates(payload):
+        if not isinstance(payload, dict):
+            return []
+        candidates = [payload]
+        for key in ('common', 'preToolHookArgs', 'postToolHookArgs', 'preInvocationHookArgs',
+                    'postInvocationHookArgs', 'stopHookArgs', 'sessionStartHookArgs'):
+            nested = payload.get(key)
+            if isinstance(nested, dict):
+                candidates.append(nested)
+        return candidates
+
+    @classmethod
+    def _payload_field(cls, payload, *keys):
+        for item in cls._payload_candidates(payload):
+            for key in keys:
+                val = item.get(key)
+                if val is not None:
+                    return val
+        return None
+
     def _resolve_cid(self, payload):
-        return (
-            self.session_resolver(payload)
-            if self.session_resolver
-            else str(payload.get('conversationId') or '').strip()
-        )
+        if self.session_resolver:
+            return self.session_resolver(payload)
+        raw = self._payload_field(payload, 'conversationId', 'conversation_id', 'cascadeId', 'cascade_id')
+        return str(raw or '').strip()
 
     def dispatch_hook_event(self, event, payload):
         """Process a hook event payload and return the Antigravity stdout JSON dict."""
         cid = self._resolve_cid(payload)
         return self._dispatch_resolved(cid, event, payload)
 
-    @staticmethod
-    def _extract_nonneg_int(payload, *keys):
-        if not isinstance(payload, dict):
+    @classmethod
+    def _extract_nonneg_int(cls, payload, *keys):
+        candidates = cls._payload_candidates(payload)
+        if not candidates:
             return None
-        values = [payload[key] for key in keys if key in payload]
+        values = [item[key] for item in candidates for key in keys if key in item]
         if (not values or any(type(value) is not int or value < 0 for value in values)
                 or any(value != values[0] for value in values)):
             return None
@@ -339,7 +360,7 @@ class HookIPCServer:
     def _dispatch_resolved(self, cid, event, payload):
         if not cid:
             return {'decision': 'ask'} if event == 'pre_tool_use' else {}
-        transcript_path = str(payload.get('transcriptPath') or '')
+        transcript_path = str(self._payload_field(payload, 'transcriptPath', 'transcript_path') or '')
         if event == 'pre_invocation':
             with self._lock:
                 self._record_verified_hook_locked(cid)
@@ -383,7 +404,7 @@ class HookIPCServer:
             meta = self._stop_meta.setdefault(cid, {'stopped_at_steps': None})
             # A terminal acknowledgement does not identify a new user turn.
             # Require the first invocation and strictly advancing native steps.
-            is_first_invocation = invocation_num == 1
+            is_first_invocation = invocation_num == 0
             advanced_turn = (
                 is_first_invocation
                 and initial_steps is not None
@@ -418,7 +439,8 @@ class HookIPCServer:
                 # Default 'desktop' mode: let desktop Antigravity handle permission prompts natively
                 return {'decision': 'ask'}
 
-        tool_call = payload.get('toolCall') if isinstance(payload.get('toolCall'), dict) else {}
+        raw_tool_call = self._payload_field(payload, 'toolCall', 'tool_call')
+        tool_call = raw_tool_call if isinstance(raw_tool_call, dict) else {}
         tool_name = str(tool_call.get('name') or 'tool')
         tool_args = tool_call.get('args') if isinstance(tool_call.get('args'), dict) else {}
         request_id = f'agy-perm-{uuid.uuid4().hex[:12]}'
@@ -529,13 +551,14 @@ class HookIPCServer:
     def _handle_stop(self, cid, payload):
         if not cid:
             return {}
-        reason = str(payload.get('terminationReason') or '').lower()
+        reason = str(self._payload_field(payload, 'terminationReason', 'termination_reason') or '').strip().lower()
+        fully_idle = self._payload_field(payload, 'fullyIdle', 'fully_idle')
         with self._lock:
             self._bump_version_locked(cid)
             if cid in self._stop_requests:
                 self._heartbeats.pop(cid, None)
                 return {}
-            if payload.get('fullyIdle') is not True or reason not in ('model_stop', 'no_tool_call'):
+            if fully_idle is not True or reason not in ('model_stop', 'no_tool_call'):
                 self._heartbeats.pop(cid, None)
                 return {}
             texts = self._pop_queued_texts(cid)

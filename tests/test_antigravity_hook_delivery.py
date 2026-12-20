@@ -145,3 +145,78 @@ class HookDeliveryTests(unittest.TestCase):
         self.assertEqual(set(self.server._surface_hints), {'stopped-cid', 'queued-cid', 'fresh-1'})
         self.assertNotIn('old-1', self.server._heartbeats)
         self.assertNotIn('old-2', self.server._heartbeats)
+
+    def test_hook_client_round_trips_utf8_cjk_when_text_streams_use_cp936(self):
+        import io
+        from bridge.clients.antigravity import hook_client
+
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1] / '.tmp') as tmp:
+            state_dir = Path(tmp)
+            (state_dir / 'hook-endpoint.json').write_text(
+                json.dumps({'transport': 'tcp', 'host': '127.0.0.1', 'port': 55555, 'token': 'tok'}),
+                encoding='utf-8',
+            )
+            payload_bytes = json.dumps(
+                {'conversationId': 'cid-cjk', 'lastUserInput': '测试。你好世界，排队检查'},
+                ensure_ascii=False,
+            ).encode('utf-8')
+            in_buf = io.BytesIO(payload_bytes)
+            out_buf = io.BytesIO()
+            fake_in = io.TextIOWrapper(in_buf, encoding='cp936', errors='strict')
+            fake_out = io.TextIOWrapper(out_buf, encoding='cp936', errors='strict')
+            captured = {}
+
+            def fake_send(_endpoint, request, *, read_timeout):
+                captured['request'] = request
+                return {'decision': 'continue', 'reason': '手机端测试：继续处理。'}
+
+            with mock.patch.object(hook_client, '_send_and_recv', side_effect=fake_send), \
+                    mock.patch('sys.stdin', fake_in), \
+                    mock.patch('sys.stdout', fake_out):
+                rc = hook_client.main(['stop', '--state-dir', str(state_dir)])
+            self.assertEqual(rc, 0)
+            self.assertEqual(captured['request']['payload']['lastUserInput'], '测试。你好世界，排队检查')
+            decoded = json.loads(out_buf.getvalue().decode('utf-8'))
+            self.assertEqual(decoded, {'decision': 'continue', 'reason': '手机端测试：继续处理。'})
+
+    def test_hook_ipc_unwraps_nested_stop_pre_tool_and_invocation_payloads(self):
+        self.server.set_permission_mode('chat', 'auto-allow')
+        self.server.enqueue_follow_up('chat', 'nested follow up')
+        # Nested preInvocationHookArgs + common transcriptPath
+        self.assertEqual(
+            self.server.dispatch_hook_event('pre_invocation', {
+                'common': {'conversationId': 'chat', 'transcriptPath': '/tmp/nested-transcript.jsonl'},
+                'preInvocationHookArgs': {'invocationNum': 0, 'initialNumSteps': 5},
+            }),
+            {},
+        )
+        self.assertEqual(self.server._surface_hints.get('chat'), '/tmp/nested-transcript.jsonl')
+        self.assertEqual(self.server._last_initial_steps.get('chat'), 5)
+        # Nested preToolHookArgs toolCall unwrapping
+        self.assertEqual(
+            self.server.dispatch_hook_event('pre_tool_use', {
+                'preToolHookArgs': {'toolCall': {'name': 'read_file', 'args': {'Path': 'a.py'}}},
+            }),
+            {'decision': 'allow'},
+        )
+        # Nested postInvocationHookArgs initialNumSteps
+        self.assertEqual(
+            self.server.dispatch_hook_event('post_invocation', {
+                'postInvocationHookArgs': {'initialNumSteps': 8},
+            }),
+            {},
+        )
+        self.assertEqual(self.server._last_initial_steps.get('chat'), 8)
+        # Nested stopHookArgs triggers queued follow-up delivery
+        stop_reply = self.server.dispatch_hook_event('stop', {
+            'stopHookArgs': {'fullyIdle': True, 'terminationReason': 'NO_TOOL_CALL'},
+        })
+        self.assertEqual(stop_reply.get('decision'), 'continue')
+        self.assertIn('nested follow up', stop_reply.get('reason', ''))
+        # Nested sessionStartHookArgs resolves cleanly in adapter._hook_session
+        from bridge.clients.antigravity import adapter as agy_adapter
+        cands = agy_adapter.Antigravity._hook_payload_candidates({
+            'stopHookArgs': {'fullyIdle': True},
+            'sessionStartHookArgs': {'conversationId': 'c1'},
+        })
+        self.assertEqual(len(cands), 3)

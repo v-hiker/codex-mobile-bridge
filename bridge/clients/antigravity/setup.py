@@ -49,7 +49,7 @@ def build_hooks_manifest(state_dir, *, enabled=True, python_executable=None, hoo
             ],
             'PostToolUse': [
                 {
-                    'matcher': '*',
+                    'matcher': '.*',
                     'hooks': [
                         {'type': 'command', 'command': cmd('post_tool_use'), 'timeout': 5},
                     ],

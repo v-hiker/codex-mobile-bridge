@@ -2583,7 +2583,7 @@ class AntigravitySafetyTests(unittest.TestCase):
         wait_mock.assert_not_called()
 
         # Hook state version advances on pre_invocation and stop even without file writes
-        hooks.dispatch_hook_event('pre_invocation', {'conversationId': sid, 'invocationNum': 1, 'initialNumSteps': 1})
+        hooks.dispatch_hook_event('pre_invocation', {'conversationId': sid, 'invocationNum': 0, 'initialNumSteps': 1})
         with mock.patch.object(adapter.cli, 'available', return_value=True), \
                 mock.patch.object(adapter.cli, 'waiting_state_by_cid', return_value=({}, {CID})), \
                 mock.patch.object(adapter.cli, 'step_count_for', return_value=2):
@@ -2697,3 +2697,89 @@ class AntigravitySafetyTests(unittest.TestCase):
             hooks.dispatch_hook_event('post_tool_use', {'postToolHookArgs': {'conversationId': nested_cid}})
             saved_final = json.loads(hooks.verified_file.read_text(encoding='utf-8'))
             self.assertEqual(saved_final[expected], base_ts + 310.0)
+
+    def test_sync_watch_probe_detects_streaming_tail_text_at_same_step_count(self):
+        app_root = self.home / '.gemini' / 'antigravity'
+        logs = app_root / 'brain' / CID / '.system_generated' / 'logs'
+        logs.mkdir(parents=True, exist_ok=True)
+        (logs / 'transcript.jsonl').write_text(
+            json.dumps({'step_index': 0, 'type': 'USER_INPUT', 'content': 'go'}) + '\n',
+            encoding='utf-8',
+        )
+        adapter = self.adapter()
+        sid = gateway_id('app', CID)
+        probe = adapter.sync_watch_probe(sid)
+        self.assertIsNotNone(probe)
+
+        tail_holder = {'content': 'Hello'}
+        clock = {'t': 10.0}
+
+        def fake_tail(cid, start_index, *, surface='app', expected_step_count=None, max_age=1.0):
+            return [{'step_index': 1, 'type': 'PLANNER_RESPONSE', 'status': 'RUNNING', 'content': tail_holder['content']}]
+
+        with mock.patch('bridge.clients.antigravity.adapter.time.monotonic', side_effect=lambda: clock['t']), \
+                mock.patch.object(adapter.cli, 'available', return_value=True), \
+                mock.patch.object(adapter.cli, 'waiting_state_by_cid', return_value=({}, {CID})), \
+                mock.patch.object(adapter.cli, 'step_count_for', return_value=2), \
+                mock.patch.object(adapter.cli, 'live_tail_steps', side_effect=fake_tail) as tail_mock:
+            first = probe(was_active=True)
+            tail_holder['content'] = 'Hello streaming world'
+            clock['t'] = 10.35
+            second = probe(was_active=True)
+            self.assertEqual(tail_mock.call_count, 2)
+            self.assertEqual(tail_mock.call_args.kwargs.get('max_age'), 0.25)
+        self.assertNotEqual(first, second)
+        self.assertEqual(first[2][2], second[2][2])  # same step_count
+        self.assertNotEqual(first[2][3], second[2][3])  # tail digest updated
+
+    def test_normalize_steps_omits_phase_only_for_streaming_toolless_tail_assistant(self):
+        from bridge.clients.antigravity.model import normalize_steps
+        # Pure streaming assistant reply at end of active turn omits phase.
+        streaming_steps = [
+            {'step_index': 0, 'type': 'USER_INPUT', 'content': 'Ask'},
+            {'step_index': 1, 'type': 'PLANNER_RESPONSE', 'status': 'DONE', 'content': 'Checking',
+             'tool_calls': [{'name': 'read_file', 'args': {'Path': 'a.py'}, 'status': 'DONE'}]},
+            {'step_index': 2, 'type': 'PLANNER_RESPONSE', 'status': 'RUNNING', 'content': 'Streaming reply'},
+        ]
+        msgs, _, _ = normalize_steps(streaming_steps, session_active=True)
+        assistants = [m for m in msgs if m['role'] == 'assistant']
+        self.assertEqual([a.get('phase') for a in assistants], ['commentary', None])
+        self.assertTrue(all('_hasToolCalls' not in m for m in msgs))
+
+        # Active assistant step WITH tool_calls stays commentary.
+        tool_tail_steps = [
+            {'step_index': 0, 'type': 'USER_INPUT', 'content': 'Ask'},
+            {'step_index': 1, 'type': 'PLANNER_RESPONSE', 'status': 'RUNNING', 'content': 'Running tool',
+             'tool_calls': [{'name': 'run_command', 'args': {'CommandLine': 'echo hi'}, 'status': 'RUNNING'}]},
+        ]
+        tool_msgs, _, _ = normalize_steps(tool_tail_steps, session_active=True)
+        tool_assistant = next(m for m in tool_msgs if m['role'] == 'assistant')
+        self.assertEqual(tool_assistant.get('phase'), 'commentary')
+        self.assertNotIn('_hasToolCalls', tool_assistant)
+
+        # Completed turn still promotes last assistant to final_answer.
+        done_msgs, _, _ = normalize_steps(streaming_steps, session_active=False)
+        done_assistants = [m for m in done_msgs if m['role'] == 'assistant']
+        self.assertEqual([a.get('phase') for a in done_assistants], ['commentary', 'final_answer'])
+
+    def test_detail_include_live_tail_reads_live_tail_steps_in_background(self):
+        app_root = self.home / '.gemini' / 'antigravity'
+        _write_transcript(app_root, CID, [{'step_index': 0, 'type': 'USER_INPUT', 'content': 'hi'}])
+        adapter = self.adapter()
+        sid = gateway_id('app', CID)
+        live_step = [{'step_index': 1, 'type': 'PLANNER_RESPONSE', 'status': 'RUNNING', 'content': 'Partial'}]
+        with mock.patch.object(adapter.cli, 'available', return_value=True), \
+                mock.patch.object(adapter.cli, 'waiting_state_by_cid', return_value=({}, {CID})), \
+                mock.patch.object(adapter.cli, 'step_count_for', return_value=2), \
+                mock.patch.object(adapter.cli, 'live_tail_steps', return_value=live_step) as live_mock, \
+                mock.patch.object(adapter.cli, 'tail_error_steps', return_value=[]) as err_mock:
+            detail = adapter.call('detail', sid, {'background': True, 'includeLiveTail': True})
+        live_mock.assert_called_once()
+        self.assertEqual(live_mock.call_args.kwargs.get('max_age'), 0.25)
+        err_mock.assert_not_called()
+        self.assertTrue(any(m.get('text') == 'Partial' for m in detail['messages']))
+
+    def test_setup_manifest_uses_re2_matcher_for_post_tool_use(self):
+        from bridge.clients.antigravity.setup import build_hooks_manifest
+        manifest = build_hooks_manifest(self.directory / 'hooks-state')
+        self.assertEqual(manifest['codex-mobile-bridge']['PostToolUse'][0]['matcher'], '.*')

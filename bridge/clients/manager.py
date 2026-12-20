@@ -1961,6 +1961,7 @@ class DesktopSessions:
         else:
             if slice_read:
                 native_options['background'] = True
+                native_options['includeLiveTail'] = True
             prev_skip_files = getattr(_HISTORY_SYNC_LOCAL, 'skip_files', False)
             _HISTORY_SYNC_LOCAL.skip_files = True
             try:

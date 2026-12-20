@@ -251,7 +251,8 @@ def process(timeline, *, key, before=None, after=None, limit=20, known=None, ifV
     group = timeline.process_groups.get(key)
     if not group:
         raise SyncCursorChanged('过程记录已变化，正在更新')
-    if any(cursor and cursor != 'latest' and cursor not in {row['key'] for row in group}
+    group_keys = {row['key'] for row in group}
+    if any(cursor and cursor != 'latest' and cursor not in group_keys
            for cursor in (before, after)):
         raise SyncCursorChanged('过程记录已变化，正在更新')
     latest = not before and (after == 'latest' or not from_start and not after and group[-1].get('turnStatus') in _RUNNING)
@@ -284,7 +285,12 @@ def process(timeline, *, key, before=None, after=None, limit=20, known=None, ifV
             index = [*reversed(held), *index]
             result['previous'] = group[first]['key'] if first else None
     version = digest([index, result['previous'], result['next']])
-    deleted = sorted(set(known or ()) - timeline.positions.keys()) if timeline.meta.get('syncSourceComplete') else []
+    complete_group = not (
+        timeline.meta.get('syncPartialHead')
+        and timeline.rows
+        and group[0]['turnId'] == timeline.rows[0]['turnId']
+    )
+    deleted = sorted(set(known or ()) - group_keys) if complete_group else []
     return {**_conditional(index, [] if indexOnly else rows, version, known, ifVersion),
             **({'indexOnly': True} if indexOnly else {}), 'previous': result['previous'], 'next': result['next'], 'hasEarlier': bool(result['previous']),
             'hasMore': bool(result['next']), 'deleted': deleted, 'files': []}

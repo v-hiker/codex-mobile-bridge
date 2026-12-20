@@ -537,3 +537,59 @@ test('only a primary scrollbar drag holds process paints and a normal page alway
  assert.equal(renders.length,4);assert.equal(renders.at(-1).history,true);
  sync.dispose();
 });
+
+test('live commentary-to-final promotion deduplicates immediately and cleans vanished process page',async()=>{
+ const {ChatTimelineSync}=syncProjection(),frames=[];
+ const host={renderSync(page){this.cached=page.cached;frames.push(page.rows.map(row=>[row.key,row.phase||row.kind||'']));}};
+ const sync=Object.assign(Object.create(ChatTimelineSync.prototype),{target:{},host,rows:[],turns:new Map(),processes:new Map(),files:new Map(),ranges:new Map(),active:()=>true,refreshRunning(){}});
+ const oldQ={key:'old-q',role:'user',turnId:'old',order:0,text:'Old'};
+ const q={key:'q',role:'user',originalQuestion:true,turnId:'live',order:1,text:'Ask'};
+ const p={key:'proc',role:'activity',kind:'processPage',turnId:'live',order:2};
+ const tool={key:'tool',role:'activity',kind:'commandExecution',turnId:'live',order:0,text:'ls'};
+ const commentary={key:'ans',role:'assistant',phase:'commentary',turnId:'live',order:1,text:'Reply',version:'v1'};
+ const finalRow={key:'ans',role:'assistant',phase:'final_answer',turnId:'live',order:3,text:'Reply',version:'v2'};
+
+ // Seed older history + active process containing commentary answer 'ans'.
+ sync.accept({index:[oldQ,q,p],rows:[oldQ,q,p],turns:[{id:'old',status:'completed'},{id:'live',status:'inProgress',processes:[{key:'proc',processCursor:'proc',version:'p1'}]}],hasMore:false});
+ sync.processes.get('proc').rows=[tool,commentary];
+ assert.deepEqual(sync.project().filter(r=>r.key==='ans').length,1);
+
+ // Case 1: 'proc' still exists with 'tool', while 'ans' promotes to top-level final_answer.
+ sync.accept({index:[q,p,finalRow],rows:[q,p,finalRow],turns:[{id:'live',status:'completed',processes:[{key:'proc',processCursor:'proc',version:'p2'}]}],hasMore:true,before:'q'});
+ const frameAfterPromote=frames.at(-1);
+ assert.equal(frameAfterPromote.filter(([k])=>k==='ans').length,1);
+ assert.equal(frameAfterPromote.find(([k])=>k==='ans')[1],'final_answer');
+ assert.ok(frameAfterPromote.some(([k])=>k==='old-q'),'older loaded history before page.before stays intact');
+ assert.ok(!sync.processes.get('proc').rows.some(r=>r.key==='ans'),'stale commentary copy stripped from group.rows immediately');
+
+ // Subsequent readProcess without deleted still prunes vanished tail row on authoritative recent page.
+ sync.processes.get('proc').rows=[tool,{key:'stale-tail',role:'activity',turnId:'live',order:2,text:'gone'}];
+ sync.read=async()=>({index:[tool],rows:[tool],previous:null,next:null,deleted:[]});
+ await sync.readProcess('proc','recent');
+ assert.deepEqual(Array.from(sync.processes.get('proc').rows,r=>r.key),['tool']);
+
+ // Case 2: 'proc' vanishes completely from authoritative recent tail (e.g., turn only had 'ans').
+ sync.accept({index:[q,finalRow],rows:[q,finalRow],turns:[{id:'live',status:'completed',processes:[]}],hasMore:true,before:'q'});
+ assert.ok(!sync.rows.some(r=>r.key==='proc'),'vanished processPage pruned from this.rows');
+ assert.ok(!sync.processes.has('proc'),'vanished process removed from this.processes');
+ assert.ok(sync.rows.some(r=>r.key==='old-q'),'older history before page.before still preserved');
+});
+
+test('live unphased streaming reply moving into commentary removes stale top-level duplicate',()=>{
+ const {ChatTimelineSync}=syncProjection(),frames=[];
+ const host={renderSync(page){this.cached=page.cached;frames.push(page.rows.map(row=>row.key));}};
+ const sync=Object.assign(Object.create(ChatTimelineSync.prototype),{target:{},host,rows:[],turns:new Map(),processes:new Map(),files:new Map(),ranges:new Map(),active:()=>true,refreshRunning(){}});
+ const q={key:'q',role:'user',originalQuestion:true,turnId:'live',order:0,text:'Ask'};
+ const streaming={key:'ans',role:'assistant',turnId:'live',order:1,text:'Checking...',version:'v1'};
+ const p={key:'proc',role:'activity',kind:'processPage',turnId:'live',order:1};
+ const commentary={key:'ans',role:'assistant',phase:'commentary',turnId:'live',order:0,text:'Checking...',version:'v2'};
+
+ sync.accept({index:[q,streaming],rows:[q,streaming],turns:[{id:'live',status:'inProgress',processes:[]}],hasMore:false});
+ assert.deepEqual(Array.from(frames.at(-1)),['q','ans']);
+
+ // Model later attaches a tool call, moving 'ans' back inside processPage 'proc' as commentary.
+ sync.accept({index:[q,p],rows:[q,p],turns:[{id:'live',status:'inProgress',processes:[{key:'proc',processCursor:'proc',version:'p1'}]}],hasMore:false});
+ sync.processes.get('proc').rows=[commentary];
+ assert.deepEqual(Array.from(sync.rows,r=>r.key),['q','proc']);
+ assert.equal(sync.project().filter(r=>r.key==='ans').length,1);
+});

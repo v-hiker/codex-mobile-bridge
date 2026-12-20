@@ -1255,7 +1255,7 @@ class AntigravityCli:
                 }
         return AntigravityCli._normalize_ls_tail_step(raw_step, fallback_index)
 
-    def live_tail_steps(self, conversation_id, start_index, *, surface='app', expected_step_count=None):
+    def live_tail_steps(self, conversation_id, start_index, *, surface='app', expected_step_count=None, max_age=1.0):
         """Read bounded in-flight or error tail steps for an active conversation."""
         if not conversation_id or not isinstance(start_index, int) or start_index < 0:
             return []
@@ -1269,7 +1269,7 @@ class AntigravityCli:
         with self._cache_lock:
             generation = self._cache_generation
             cached = self._live_tail_cache.get(cache_key)
-            if cached and (now - cached[0]) < 1.0:
+            if cached and (now - cached[0]) < max_age:
                 return [dict(item) for item in cached[1]]
         res = self.call_ls_rpc(
             'GetCascadeTrajectorySteps',

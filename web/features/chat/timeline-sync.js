@@ -263,7 +263,19 @@ class ChatTimelineSync {
       }
       input.sort((a,b)=>a.order-b.order);
     }
-    const prior=this.rows.filter(row=>!deleted.has(row.key));
+    let prior=this.rows.filter(row=>!deleted.has(row.key));
+    if(!cached&&!history&&!range&&!pending&&Array.isArray(page.index)&&page.index.length){
+      const indexKeys=new Set(page.index.map(item=>item.key));
+      if(!page.hasMore){
+        prior=prior.filter(row=>indexKeys.has(row.key));
+      }else{
+        const tailStartKey=page.before&&indexKeys.has(page.before)?page.before:page.index[0].key;
+        const tailIdx=page.index.findIndex(item=>item.key===tailStartKey);
+        const tailKeys=new Set(page.index.slice(Math.max(0,tailIdx)).map(item=>item.key));
+        const cut=prior.findIndex(row=>tailKeys.has(row.key));
+        if(cut>=0)prior=[...prior.slice(0,cut),...prior.slice(cut).filter(row=>indexKeys.has(row.key))];
+      }
+    }
     const overlap=input.some(row=>prior.some(previous=>previous.key===row.key));
     this.rows=mergeChatSyncRows(prior,input,{older:history,range});
     const activeKeys=new Set(this.rows.map(row=>row.key));
@@ -292,6 +304,11 @@ class ChatTimelineSync {
         }
         this.processes.set(descriptor.key,group);
       }
+    }
+    const topLevelKeys=new Set((this.rows||[]).filter(row=>row.kind!=='processPage').map(row=>row.key));
+    for(const group of this.processes.values()){
+      if(group.rows.some(step=>topLevelKeys.has(step.key)))
+        group.rows=group.rows.filter(step=>!topLevelKeys.has(step.key));
     }
     for(const file of page.files||[])this.files.set(file.id,file);
     if(!pending&&!range&&!joined&&(history||!this.before||!overlap)){
@@ -328,7 +345,13 @@ class ChatTimelineSync {
   }
   project(cached=this.host.cached){
     const rows=[];
+    const topLevelKeys=new Set((this.rows||[]).filter(row=>row.kind!=='processPage').map(row=>row.key));
+    const emitted=new Set();
     const append=row=>{
+      if(row.kind!=='syncProcessPage'&&row.key!==undefined){
+        if(emitted.has(row.key))return;
+        emitted.add(row.key);
+      }
       const body=this.previewBodies?.get(row.key);
       if(body&&body.version===row.version&&body.text.length>=(row.text||'').length)
         row={...row,text:body.text,truncated:body.next!==null||!cached&&!!row.truncated};
@@ -345,7 +368,7 @@ class ChatTimelineSync {
       const marker={...row,role:'activity',kind:'syncProcessPage',id:undefined,processKey:row.key};
       const filling=group.open&&!group.error&&(group.loading||group.filling)&&!!(group.previous||group.next);
       append({...marker,key:'process-earlier:'+row.key,pageDirection:'earlier',pageVisible:!!group.previous&&!filling});
-      for(const step of group.rows)append(step);
+      for(const step of group.rows)if(!topLevelKeys.has(step.key))append(step);
       append({...marker,key:'process-later:'+row.key,pageDirection:'later',pageVisible:!!group.next||!!group.error||!!filling,pageError:!!group.error,pageLoading:!!filling});
     }
     return rows;
@@ -423,7 +446,8 @@ class ChatTimelineSync {
       const page=await this.read('process',query,source);
       if(!page||!this.active()||group.loading!==loading||group.version!==version||this.processes.get(key)!==group)return;
       const deleted=new Set(page.deleted||[]);
-      let incoming=page.rows||[];
+      const topLevelKeys=new Set((this.rows||[]).filter(row=>row.kind!=='processPage').map(row=>row.key));
+      let incoming=(page.rows||[]).filter(row=>!deleted.has(row.key)&&!topLevelKeys.has(row.key));
       if(this.target.offline){
         const retained=new Map(group.rows.map(row=>[row.key,row]));
         incoming=incoming.map(row=>{
@@ -431,7 +455,16 @@ class ChatTimelineSync {
           return current&&current.version!==row.version?current:row;
         });
       }
-      const baseRows=group.cachedPreview&&!this.target.offline?[]:group.rows.filter(row=>!deleted.has(row.key));
+      const pageKeys=new Set((page.index||incoming).map(row=>row.key));
+      let baseRows=group.cachedPreview&&!this.target.offline?[]:group.rows.filter(row=>!deleted.has(row.key)&&!topLevelKeys.has(row.key));
+      if(!this.target.offline&&direction==='recent'){
+        if(!page.previous&&!page.next){
+          baseRows=baseRows.filter(row=>pageKeys.has(row.key));
+        }else if(!page.next&&pageKeys.size){
+          const cut=baseRows.findIndex(row=>pageKeys.has(row.key));
+          if(cut>=0)baseRows=[...baseRows.slice(0,cut),...baseRows.slice(cut).filter(row=>pageKeys.has(row.key))];
+        }
+      }
       group.cachedPreview=false;
       group.rows=mergeChatSyncRows(baseRows,incoming,{older:direction==='earlier'});
       if(direction==='recent'||direction==='earlier')group.previous=page.previous;

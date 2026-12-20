@@ -1058,6 +1058,7 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
                     'id': f'step-{step_index}-assistant',
                     'role': 'assistant', 'timestamp': step_ts,
                     'text': content.strip() if isinstance(content, str) else '',
+                    '_hasToolCalls': bool(isinstance(tool_calls, list) and tool_calls),
                 }
                 if attachments:
                     msg['attachments'] = attachments
@@ -1168,7 +1169,14 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
             msg['turnStatus'] = turn_status
             msg['turnCompletionKnown'] = turn['completionKnown']
         for idx_a, msg in enumerate(assistants):
-            msg['phase'] = 'final_answer' if (turn_status == 'completed' and idx_a == len(assistants) - 1) else 'commentary'
+            has_tools = bool(msg.pop('_hasToolCalls', False))
+            is_last_assistant = idx_a == len(assistants) - 1
+            if turn_status == 'completed' and is_last_assistant:
+                msg['phase'] = 'final_answer'
+            elif is_active_tail and is_last_assistant and not has_tools and turn_msgs and msg is turn_msgs[-1]:
+                msg.pop('phase', None)
+            else:
+                msg['phase'] = 'commentary'
         start_step = turn.pop('_startStep', None)
         if isinstance(start_step, int):
             turn['sequence'] = start_step
