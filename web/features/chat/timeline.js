@@ -115,7 +115,9 @@ class ChatTimeline {
       const row=control||groupToggle?.closest?.('.chat-process-group')||activity?.closest?.('[data-key]');
       if(!row||(groupToggle?!this.container.contains(row):this.findNode(row.dataset.key)!==row))return;
       this.following=false;
-      this.anchor={key:row.dataset.key,offset:row.getBoundingClientRect().top-this.viewport.getBoundingClientRect().top};
+      this.anchor=typeof captureChatDisclosureAnchor==='function'
+        ?captureChatDisclosureAnchor(this.viewport,{control,groupToggle,activity,row})||{key:row.dataset.key,offset:row.getBoundingClientRect().top-this.viewport.getBoundingClientRect().top}
+        :{key:row.dataset.key,offset:row.getBoundingClientRect().top-this.viewport.getBoundingClientRect().top};
       if(control)this.syncNotice();
     };
     this.viewport.addEventListener('click',this.onActivityClick,true);

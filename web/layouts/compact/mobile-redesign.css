@@ -362,7 +362,7 @@
     font-size:13px;
     font-weight:500;
     box-shadow:var(--shadow-xs);
-    transition:background-color .14s ease,border-color .14s ease,color .14s ease;
+    transition:background-color .14s ease,border-color .14s ease,color .14s ease,box-shadow .14s ease,opacity .14s ease;
   }
   .chat-turn-completion:not(.chat-turn-locator):not(:disabled):active{
     background:color-mix(in srgb,var(--text) 5%,var(--surface));

@@ -5,23 +5,28 @@
 .chat-reading-feedback.is-visible>button:not(:disabled){pointer-events:auto}
 .chat-reading-feedback[data-state="loading"]>button.plain{display:inline-flex;align-items:center;gap:7px}
 .chat-reading-feedback .chat-reading-spinner{width:12px;height:12px;flex:none;color:var(--accent)}
-.timeline:has(.chat-turn-locator.is-stuck)>.chat-reading-feedback{justify-content:flex-end}
-.timeline:has(.chat-turn-locator.is-stuck)>.chat-reading-feedback>button.plain{max-width:44%}
-.timeline:has(>.chat-reading-feedback.is-visible) .chat-turn-locator.is-stuck{max-width:52%}
+.timeline:has(:is(.chat-turn-locator,.chat-turn-completion,.chat-process-group-toggle).is-stuck)>.chat-reading-feedback{justify-content:flex-end}
+.timeline:has(:is(.chat-turn-locator,.chat-turn-completion,.chat-process-group-toggle).is-stuck)>.chat-reading-feedback>button.plain{max-width:44%}
+.timeline:has(>.chat-reading-feedback.is-visible) :is(.chat-turn-locator,.chat-turn-completion,.chat-process-group-toggle).is-stuck{max-width:52%}
 .chat-turn-locator>.chat-turn-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media(pointer:coarse){.chat-reading-feedback>button.plain{min-height:44px}}
 @media(prefers-reduced-motion:reduce){.chat-reading-feedback>button.plain{transition:none;transform:none}}
 .chat-process-group{display:grid;grid-template-rows:1fr;opacity:1;visibility:visible;margin:var(--message-gap) 0 0;transition:grid-template-rows .24s ease,opacity .2s ease,visibility .24s,margin .24s}
 .chat-process-group[hidden]{display:none!important}
 .chat-process-group.chat-process-collapsed{display:grid!important;grid-template-rows:0fr;opacity:0;visibility:hidden;margin-block:0}
-.chat-process-group-inner{min-height:0;min-width:0;overflow:clip}
-.chat-process-group-toggle{display:inline-flex;align-items:center;gap:8px;max-width:100%;border:0;border-radius:9px;background:transparent;color:var(--muted);font:inherit;font-size:var(--message-size);min-height:30px;padding:4px 8px;text-align:left;transition:background-color .14s ease,color .14s ease}
+.chat-process-group-inner{min-height:0;min-width:0;overflow:visible}
+.chat-process-group.chat-process-collapsed>.chat-process-group-inner,.chat-process-group.is-animating>.chat-process-group-inner{overflow:clip}
+.chat-process-group-toggle{display:inline-flex;align-items:center;gap:8px;max-width:100%;border:0;border-radius:9px;background:transparent;color:var(--muted);font:inherit;font-size:var(--message-size);min-height:30px;padding:4px 8px;text-align:left;transition:background-color .14s ease,color .14s ease,border-color .14s ease,box-shadow .14s ease}
+.chat-process-group:not(.is-wide):not(.is-closed):not(.is-single):not(.is-prose) .chat-process-group-toggle:not([hidden]){display:flex;width:fit-content;max-width:100%;position:sticky;inset-block-start:var(--chat-sticky-top,0px);z-index:3}
+.chat-process-group:not(.is-wide) .chat-process-group-toggle.is-stuck{border-color:color-mix(in srgb,var(--line-strong) 85%,transparent);background:color-mix(in srgb,var(--surface) 92%,transparent);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);box-shadow:var(--shadow-sm);color:var(--text)}
 .chat-process-group-toggle>span:first-of-type{flex:none}
 .chat-process-group-hint{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;opacity:.72;font-weight:400;font-size:.92em}
 .chat-process-group-toggle:hover{background:color-mix(in srgb,var(--text) 4.5%,transparent);color:var(--text)}
 .chat-process-group-toggle:active{background:color-mix(in srgb,var(--text) 7%,transparent)}
 .chat-process-group-toggle[hidden]{display:none}
-.chat-process-group-region{display:grid;grid-template-rows:1fr;min-width:0;overflow:clip;transition:grid-template-rows .22s ease,opacity .22s}
+.chat-process-group-region{display:grid;grid-template-rows:1fr;min-width:0;overflow:visible;transition:grid-template-rows .22s ease,opacity .22s}
+.chat-process-group.is-closed .chat-process-group-region,.chat-process-group.is-region-animating .chat-process-group-region{overflow:clip}
+.chat-process-group.is-instant-collapse,.chat-process-group.is-instant-collapse .chat-process-group-region{transition:none!important}
 .chat-process-group.is-closed .chat-process-group-region{grid-template-rows:0fr;opacity:0}
 .chat-process-group-body{min-height:0;min-width:0;max-block-size:35dvh;overflow:auto;overflow-anchor:none;overscroll-behavior:auto;scrollbar-width:thin}
 .chat-process-group:not(.is-wide):not(.is-prose):not(.is-single) .chat-process-group-body{border-left:1.5px solid color-mix(in srgb,var(--line-strong) 78%,transparent);margin-left:7px;padding:0 0 0 10px;box-sizing:border-box}
@@ -37,6 +42,13 @@
 .chat-process-group .activity>summary::-webkit-details-marker{display:none}
 .chat-process-group .activity>summary:active{background:color-mix(in srgb,var(--text) 6%,transparent)}
 .chat-process-group .activity[open]>summary{color:var(--text);background:color-mix(in srgb,var(--text) 3.8%,transparent)}
+.chat-process-group:not(.is-wide) .activity[open]>summary{position:sticky;inset-block-start:0;z-index:2;background:color-mix(in srgb,var(--surface) 92%,var(--page))}
+.chat-process-group.is-single:not(.is-wide) .activity[open]>summary{inset-block-start:var(--chat-sticky-top,0px)}
+[data-process-height="full"] .chat-process-group:not(.is-wide):not(.is-single):not(.is-prose) .activity[open]>summary{inset-block-start:var(--chat-group-sticky-top,var(--chat-sticky-top,0px))}
+.chat-process-group:not(.is-wide) .activity[open]>summary.is-stuck{border-radius:0 0 10px 10px;background:color-mix(in srgb,var(--surface) 94%,transparent);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);box-shadow:0 2px 8px rgba(15,23,42,.08),0 0 0 1px color-mix(in srgb,var(--line-strong) 78%,transparent)}
+[data-theme="dark"] .chat-process-group:not(.is-wide) .activity[open]>summary.is-stuck{box-shadow:0 2px 10px rgba(0,0,0,.35),0 0 0 1px var(--line-strong)}
+.chat-process-group:not(.is-wide) .activity[data-activity-kind="reasoning"][open]>summary.is-stuck{border-bottom:1.5px solid color-mix(in srgb,#6d4fc2 38%,var(--line))}
+[data-theme="dark"] .chat-process-group:not(.is-wide) .activity[data-activity-kind="reasoning"][open]>summary.is-stuck{border-bottom-color:color-mix(in srgb,#b49df7 42%,var(--line))}
 .chat-process-group .activity[data-step-status="running"]>summary{color:var(--text);font-weight:550;background:color-mix(in srgb,var(--accent) 6%,transparent)}
 .chat-process-group .activity[data-step-status="running"]>summary::before{content:"";width:6px;height:6px;border-radius:50%;flex:none;background:var(--signal-live,#15803d);box-shadow:0 0 0 2.5px color-mix(in srgb,var(--signal-live,#15803d) 20%,transparent);animation:bridge-live-pulse 1.5s ease-in-out infinite}
 .activity>summary .chat-activity-text{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -99,10 +111,13 @@
 .chat-compaction{display:flex;align-items:center;gap:8px;font-size:var(--message-size);line-height:1.6;color:var(--muted);text-align:start;margin:var(--message-gap) 0 0;font-variant-numeric:tabular-nums}
 .chat-turn-completion{min-height:28px;margin:var(--message-gap) 0 0;padding:0}
 .chat-turn-completion.is-running::before{content:'';width:7px;height:7px;flex:none;border-radius:50%;background:var(--signal-live,#15803d);box-shadow:0 0 0 2.5px color-mix(in srgb,var(--signal-live,#15803d) 18%,transparent)}
-.chat-turn-completion.chat-turn-locator{width:fit-content;max-width:100%;padding:4px 11px;border:1px solid transparent;border-radius:999px;background:transparent;box-shadow:none;transition:background .2s,border-color .2s,box-shadow .2s}
+.chat-compact-layout>.chat-turn-completion.is-open:not(.chat-turn-locator):not(:disabled):not(.is-sticky-released){position:sticky;inset-block-start:var(--chat-sticky-top,0px);z-index:3}
+.chat-compact-layout>.chat-turn-completion.is-open:not(.chat-turn-locator).is-stuck{border-color:color-mix(in srgb,var(--accent) 28%,var(--line-strong));background:color-mix(in srgb,var(--surface) 92%,transparent);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);box-shadow:var(--shadow-sm)}
+.chat-compact-layout>.chat-turn-completion.is-open:not(.chat-turn-locator).is-yielded{opacity:0;pointer-events:none}
+.chat-turn-completion.chat-turn-locator{z-index:4;width:fit-content;max-width:100%;padding:4px 11px;border:1px solid transparent;border-radius:999px;background:transparent;box-shadow:none;transition:background .2s,border-color .2s,box-shadow .2s}
 .chat-turn-completion.chat-turn-locator.is-stuck{border-color:var(--line);background:color-mix(in srgb,var(--surface) 88%,transparent);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);box-shadow:var(--shadow-sm)}
 .chat-turn-locator.is-stuck.is-locating{background:var(--user);box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 18%,transparent)}
-@media(prefers-reduced-transparency:reduce){.chat-turn-completion.chat-turn-locator.is-stuck{background:var(--surface);backdrop-filter:none;-webkit-backdrop-filter:none}}
+@media(prefers-reduced-transparency:reduce){.chat-turn-completion.chat-turn-locator.is-stuck,.chat-process-group:not(.is-wide) .chat-process-group-toggle.is-stuck,.chat-process-group:not(.is-wide) .activity[open]>summary.is-stuck,.chat-compact-layout>.chat-turn-completion.is-open:not(.chat-turn-locator).is-stuck{background:var(--surface);backdrop-filter:none;-webkit-backdrop-filter:none}}
 @media(prefers-reduced-motion:reduce){.chat-turn-completion.chat-turn-locator{transition:none}}
 .chat-review{container-type:inline-size;display:flex;flex-direction:column;min-height:0;height:100%;background:var(--page);color:var(--text);animation:chat-review-enter .24s ease-out}
 .chat-review-head{display:flex;align-items:center;gap:6px;padding:10px 12px;border-bottom:1px solid var(--line);flex:none}
@@ -165,4 +180,4 @@
   .chat-review-agent-message{margin-bottom:16px}
 }
 @keyframes chat-review-enter{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
-@media(prefers-reduced-motion:reduce){.chat-process-group,.chat-process-group-region,.chat-process-group-toggle::after,.chat-process-group .activity>summary::after,.chat-process-group .activity[data-step-status="running"]>summary::before,.chat-review,.chat-review-info{transition-duration:.001ms;animation-duration:.001ms}}
+@media(prefers-reduced-motion:reduce){.chat-process-group,.chat-process-group-region,.chat-process-group .activity>summary,.chat-process-group-toggle,.chat-process-group-toggle::after,.chat-process-group .activity>summary::after,.chat-process-group .activity[data-step-status="running"]>summary::before,.chat-review,.chat-review-info{transition-duration:.001ms;animation-duration:.001ms}}

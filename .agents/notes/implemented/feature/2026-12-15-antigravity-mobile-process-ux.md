@@ -38,6 +38,7 @@ Status: implemented
 - [Antigravity 工具排版与 Swarm 看板修复](../bug-fix/2026-12-06-antigravity-238-tools-and-swarm-ui.md)：互补，继续在 `model.py` 扩展新工具摘要与排版。
 - [移动端口袋调度台重构](../architecture/2026-12-12-mobile-pocket-dispatch-redesign.md)：互补，复用校准语义色板、减少动态/透明降级与窄屏胶囊风格。
 - [Antigravity 实时同步去重、流式尾步呈现与 Hook UTF-8 传输修复](../bug-fix/2026-12-20-antigravity-live-streaming-sync-dedup-and-hook-utf8.md)：后续增量修复，补齐过程组去重、同 `step_count` 流式尾步摘要、`includeLiveTail` 与 Windows Hook UTF-8 传输。
+- [移动端思考过程与过程组三层吸顶及收起回锚](2026-12-20-mobile-process-sticky-headers.md)：后续增强，在保留既有折叠动画与运行定位条契约前提下新增三层吸顶与吸顶收起回锚。
 
 ## Alternatives considered
 

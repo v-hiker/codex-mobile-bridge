@@ -253,3 +253,16 @@ test('BridgeHaptics validates main-frame, visibility, allowlist, 40ms cooldown, 
   const java = fs.readFileSync(path.join(ROOT, 'mobile/android/src/io/github/try2love/codexbridge/MainActivity.java'), 'utf8');
   assert.match(java, /prompt\.equals\("codexbridge-haptic:"\+clipboardToken\)[\s\S]*GatewayURL\.sameOrigin\(url,pageOrigin\)/);
 });
+
+test('turn-presentation CSS defines compact sticky process headers with overflow gating and reduced-transparency fallbacks', () => {
+  const css = fs.readFileSync(path.join(ROOT, 'web/features/chat/turn-presentation.css'), 'utf8');
+  assert.match(css, /\.chat-process-group-inner\{[^}]*overflow:visible/);
+  assert.match(css, /\.chat-process-group\.chat-process-collapsed>\.chat-process-group-inner,\.chat-process-group\.is-animating>\.chat-process-group-inner\{overflow:clip\}/);
+  assert.match(css, /\.chat-process-group\.is-closed \.chat-process-group-region,\.chat-process-group\.is-region-animating \.chat-process-group-region\{overflow:clip\}/);
+  assert.match(css, /\.chat-process-group:not\(\.is-wide\):not\(\.is-closed\):not\(\.is-single\):not\(\.is-prose\) \.chat-process-group-toggle:not\(\[hidden\]\)\{[^}]*position:sticky;inset-block-start:var\(--chat-sticky-top,0px\)/);
+  assert.match(css, /\.chat-process-group:not\(\.is-wide\) \.activity\[open\]>summary\{[^}]*position:sticky/);
+  assert.match(css, /\.chat-compact-layout>\.chat-turn-completion\.is-open:not\(\.chat-turn-locator\):not\(:disabled\):not\(\.is-sticky-released\)\{[^}]*position:sticky/);
+  assert.match(css, /@media\(prefers-reduced-transparency:reduce\)\{[^}]*\.chat-process-group-toggle\.is-stuck[^}]*\.activity\[open\]>summary\.is-stuck[^}]*backdrop-filter:none/);
+  const custCss = fs.readFileSync(path.join(ROOT, 'web/features/settings/chat-customization.css'), 'utf8');
+  assert.match(custCss, /overflow:var\(--process-body-overflow,auto\)/);
+});

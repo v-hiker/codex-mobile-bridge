@@ -40,7 +40,10 @@ class DesktopSessionsView {
       const activity=event.target?.closest?.('summary')?.closest?.('.activity');
       const target=control||groupToggle?.closest?.('.chat-process-group')||activity?.closest?.('[data-key]');
       if(!target||!target.dataset.key||(groupToggle?!this.messageList.contains(target):this.messageNode(target.dataset.key)!==target))return;
-      this.reading={top:this.messages.scrollTop,following:false,anchor:{key:target.dataset.key,offset:target.getBoundingClientRect().top-this.messages.getBoundingClientRect().top}};
+      const anchor=typeof captureChatDisclosureAnchor==='function'
+        ?captureChatDisclosureAnchor(this.messages,{control,groupToggle,activity,row:target})||{key:target.dataset.key,offset:target.getBoundingClientRect().top-this.messages.getBoundingClientRect().top}
+        :{key:target.dataset.key,offset:target.getBoundingClientRect().top-this.messages.getBoundingClientRect().top};
+      this.reading={top:this.messages.scrollTop,following:false,anchor};
       if(this.workbench.current)this.workbench.current.reading=this.reading;
     },true);
     this.readingResize=new ResizeObserver(()=>{

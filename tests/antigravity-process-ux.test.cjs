@@ -345,3 +345,236 @@ test('running step labels use present tense, chatLatestLiveActivity tracks activ
   assert.equal(live,'正在运行 pytest -q');
   assert.equal(ctx.chatLatestLiveActivity([{role:'assistant',turnId:'t0',turnStatus:'completed',text:'done'}]),'');
 });
+
+test('chatSetDisclosure collapses a stuck summary synchronously and keeps it anchored at targetTop',()=>{
+  const {context,document}=makeContext();
+  const body=document.createElement('div');
+  body.className='chat-process-group-body';
+  body.scrollTop=600;body.scrollHeight=1600;body.clientHeight=300;
+  const details=document.createElement('details');
+  details.className='activity';
+  details.open=true;
+  details.scrollHeight=1200;
+  const summary=document.createElement('summary');
+  summary.className='is-stuck';
+  details.append(summary);
+  body.append(details);
+  // Before collapse: details started 480px above viewport, summary pinned at top=100.
+  details.getBoundingClientRect=()=>({top:details.open?100-480:100-480,height:details.open?1200:36,bottom:details.open?820:100-444});
+  summary.getBoundingClientRect=()=>({top:100,height:36,bottom:136});
+  let animated=false;
+  details.animate=()=>{animated=true;return {cancel(){},onfinish:null};};
+  context.getComputedStyle=el=>({overflowY:el===body?'auto':'visible'});
+
+  vm.runInContext('chatSetDisclosure',context)(details,false);
+  assert.equal(details.open,false);
+  assert.equal(animated,false);
+  assert.equal(summary.classList.contains('is-stuck'),false);
+  assert.equal(body.scrollTop,120);
+});
+
+test('stuck process group toggle collapses instantly and restores timeline scroll position',()=>{
+  const {context,document}=makeContext();
+  const rafQueue=[];
+  context.requestAnimationFrame=fn=>rafQueue.push(fn);
+  const viewport=document.createElement('div');
+  viewport.className='timeline';
+  viewport.scrollTop=700;viewport.scrollHeight=2000;viewport.clientHeight=500;
+  const container=document.createElement('div');
+  viewport.append(container);
+  const step1=document.createElement('details');step1.dataset.key='s1';step1.__chatMessage={role:'activity',turnId:'t1'};
+  const step2=document.createElement('details');step2.dataset.key='s2';step2.__chatMessage={role:'activity',turnId:'t1'};
+  const grouped=context.groupChatProcessNodes(container,[step1,step2],{compact:true});
+  const group=grouped[0];
+  container.append(group);
+  const toggle=group.querySelector('.chat-process-group-toggle');
+  toggle.classList.add('is-stuck');
+  group.getBoundingClientRect=()=>({top:group.classList.contains('is-closed')?-300:-300,height:group.classList.contains('is-closed')?38:900,bottom:600});
+  toggle.getBoundingClientRect=()=>({top:80,height:38,bottom:118});
+
+  toggle.click();
+  assert.equal(group.__open,false);
+  assert.equal(group.classList.contains('is-closed'),true);
+  assert.equal(group.classList.contains('is-instant-collapse'),true);
+  assert.equal(toggle.classList.contains('is-stuck'),false);
+  assert.equal(viewport.scrollTop,320);
+  while(rafQueue.length)rafQueue.shift()();
+  assert.equal(group.classList.contains('is-instant-collapse'),false);
+});
+
+test('captureChatDisclosureAnchor tracks stuck headers and maps inner scroll steps to their group',()=>{
+  const {context}=makeContext();
+  const viewport={getBoundingClientRect:()=>({top:60,bottom:600})};
+  const body={scrollHeight:900,clientHeight:260};
+  const group={
+    dataset:{key:'process-group:s1'},
+    classList:{contains:()=>false},
+    __body:body,
+    __toggle:{getBoundingClientRect:()=>({top:64,bottom:102,height:38})},
+    getBoundingClientRect:()=>({top:-200,bottom:400,height:600}),
+  };
+  const innerRow={
+    dataset:{key:'s2'},
+    getBoundingClientRect:()=>({top:180,bottom:216,height:36}),
+  };
+  const innerActivity={
+    open:true,
+    closest:sel=>sel==='.chat-process-group'?group:null,
+    querySelector:()=>({getBoundingClientRect:()=>({top:180,bottom:216,height:36})}),
+    getBoundingClientRect:()=>({top:180,bottom:216,height:36}),
+  };
+  // Inner scrolled group step anchors outer viewport to the group toggle offset.
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(context.captureChatDisclosureAnchor(viewport,{activity:innerActivity,row:innerRow}))),
+    {key:'process-group:s1',offset:4}
+  );
+  // Clicking a stuck group toggle anchors to the pinned toggle position, not group top.
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(context.captureChatDisclosureAnchor(viewport,{groupToggle:group.__toggle,row:group}))),
+    {key:'process-group:s1',offset:4}
+  );
+  // Single/full-height outer activity with a stuck summary anchors to the stuck summary.
+  const outerActivity={
+    open:true,
+    closest:()=>({dataset:{key:'process-group:single'},__body:{scrollHeight:500,clientHeight:500}}),
+    querySelector:()=>({getBoundingClientRect:()=>({top:72,bottom:108,height:36})}),
+    getBoundingClientRect:()=>({top:-240,bottom:420,height:660}),
+  };
+  const outerRow={dataset:{key:'r1'},getBoundingClientRect:()=>({top:-240,bottom:420,height:660})};
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(context.captureChatDisclosureAnchor(viewport,{activity:outerActivity,row:outerRow}))),
+    {key:'r1',offset:12}
+  );
+});
+
+test('refreshChatStickyLocator scopes completed turn sticky headers, yields to inner headers, and offsets running locator',()=>{
+  const makeClassList=(initial=[])=>{
+    const set=new Set(initial);
+    return {
+      contains:k=>set.has(k),
+      add:(...ks)=>ks.forEach(k=>set.add(k)),
+      remove:(...ks)=>ks.forEach(k=>set.delete(k)),
+      toggle:(k,v)=>{const next=v??!set.has(k);if(next)set.add(k);else set.delete(k);return next;},
+    };
+  };
+  let rafQueue=[];
+  const styleMap={};
+  const makeNode=(rect,classes=[])=>({
+    isConnected:true,hidden:false,style:{transform:'',setProperty(k,v){styleMap[k]=v;}},
+    classList:makeClassList(classes),
+    getBoundingClientRect:()=>rect,
+  });
+  let locatorRect={top:50,bottom:84,height:34};
+  let groupRect={top:120,bottom:620,height:500};
+  let toggleRect={top:120,bottom:158,height:38};
+  let turnControlRect={top:50,bottom:86,height:36};
+  const locator=makeNode(locatorRect,['chat-turn-locator']);
+  locator.getBoundingClientRect=()=>locatorRect;
+  const turnControl=makeNode(turnControlRect,['chat-turn-completion','is-open']);
+  turnControl.getBoundingClientRect=()=>turnControlRect;
+  const group=makeNode(groupRect,['chat-process-group']);
+  group.getBoundingClientRect=()=>groupRect;
+  group.__chatTurnControl=turnControl;
+  group.__body=makeNode({top:160,bottom:620,height:460});
+  const toggle=makeNode(toggleRect,['chat-process-group-toggle']);
+  toggle.getBoundingClientRect=()=>toggleRect;
+  toggle.closest=sel=>sel==='.chat-process-group'?group:null;
+  turnControl.__chatProcessNodes=[group];
+
+  let locators=[],toggles=[],summaries=[],turns=[];
+  let scrollHandler=null;
+  const viewport={
+    scrollTop:200,clientTop:0,style:{setProperty(k,v){styleMap[k]=v;}},
+    getBoundingClientRect:()=>({top:50,bottom:700,height:650}),
+    addEventListener(type,fn){if(type==='scroll')scrollHandler=fn;},
+    querySelectorAll(sel){
+      if(sel==='.chat-turn-locator')return locators;
+      if(sel.includes('.chat-process-group-toggle'))return toggles;
+      if(sel.includes('.activity[open] > summary'))return summaries;
+      if(sel.includes('.chat-turn-completion.is-open'))return turns;
+      return [];
+    },
+  };
+  const context=vm.createContext({
+    window:{},document:{},
+    getComputedStyle:el=>el===viewport?{paddingTop:'0px'}:el===group?{marginTop:'4px'}:el===group.__body?{overflowY:'visible'}:{top:'0px'},
+    requestAnimationFrame:fn=>{rafQueue.push(fn);},
+  });
+  vm.runInContext(fs.readFileSync(path.join(__dirname,'../web/features/chat/activity.js'),'utf8'),context);
+  const flush=()=>{const list=rafQueue;rafQueue=[];for(const fn of list)fn();};
+
+  // Phase 1: Completed turn in scope, inner toggle at its natural top below pinTop -> turnControl is stuck.
+  // pinTop = 50, cRect.height = 36, spacing = 4 -> naturalTop = 88 - 4 - 36 = 48 <= 51.
+  toggles=[toggle];turns=[turnControl];
+  groupRect={top:88,bottom:568,height:480};toggleRect={top:88,bottom:126,height:38};
+  context.refreshChatStickyLocator(viewport);flush();
+  assert.equal(turnControl.classList.contains('is-stuck'),true);
+  assert.equal(turnControl.classList.contains('is-yielded'),false);
+  assert.equal(turnControl.classList.contains('is-sticky-released'),false);
+  assert.equal(turnControl.style.transform,'');
+  assert.equal(styleMap['--chat-sticky-top'],'0px');
+
+  // Phase 1b: Approaching inner toggle pushes completed turn smoothly upward (70 - (50 + 36) = -16px).
+  groupRect={top:70,bottom:550,height:480};toggleRect={top:70,bottom:108,height:38};
+  scrollHandler();
+  assert.equal(turnControl.classList.contains('is-stuck'),true);
+  assert.equal(turnControl.classList.contains('is-yielded'),false);
+  assert.equal(turnControl.style.transform,'translateY(-16px)');
+
+  // Phase 2: Inner toggle sticks -> completed turn yields cleanly and hides.
+  groupRect={top:-80,bottom:400,height:480};toggleRect={top:50,bottom:88,height:38};
+  scrollHandler();
+  assert.equal(toggle.classList.contains('is-stuck'),true);
+  assert.equal(turnControl.classList.contains('is-yielded'),true);
+  assert.equal(turnControl.classList.contains('is-stuck'),false);
+
+  // Phase 3: Scrolled past last process node -> completed turn released.
+  groupRect={top:-600,bottom:-40,height:560};toggleRect={top:-120,bottom:-82,height:38};
+  scrollHandler();
+  assert.equal(turnControl.classList.contains('is-sticky-released'),true);
+  assert.equal(turnControl.classList.contains('is-stuck'),false);
+  assert.equal(turnControl.classList.contains('is-yielded'),false);
+  assert.equal(turnControl.style.transform,'');
+
+  // Phase 4: Running locator stuck sets --chat-sticky-top = height + 4.
+  locators=[locator];toggles=[];turns=[];
+  locatorRect={top:50,bottom:84,height:34};
+  scrollHandler();
+  assert.equal(locator.classList.contains('is-stuck'),true);
+  assert.equal(styleMap['--chat-sticky-top'],'38px');
+});
+
+test('chat-customization exposes --process-body-overflow visible when processHeight is unlimited',()=>{
+  const src=fs.readFileSync(path.join(__dirname,'../web/features/settings/chat-customization.js'),'utf8');
+  const prefsSrc=fs.readFileSync(path.join(__dirname,'../web/features/settings/chat-preferences.js'),'utf8');
+  const props={};
+  const surface={
+    clientWidth:390,clientHeight:700,dataset:{},
+    style:{setProperty(k,v){props[k]=v;}},
+    querySelectorAll:()=>[],
+  };
+  let saved={chatLayouts:{narrow:{processHeight:0},wide:{processHeight:35}}};
+  const doc={
+    getElementById:()=>null,
+    querySelectorAll:()=>[surface],
+  };
+  const context=vm.createContext({
+    window:{},document:doc,innerWidth:390,
+    BridgeI18n:{t:s=>s},
+    BridgeLayout:{isCompactViewport:()=>true},
+    BridgeAppearance:{get:()=>saved,commit(){},cancelPreview(){},preview(){}},
+    ResizeObserver:class{observe(){}},
+    matchMedia:()=>({matches:false}),
+  });
+  vm.runInContext(prefsSrc,context);
+  vm.runInContext(src,context);
+  assert.equal(surface.dataset.processHeight,'full');
+  assert.equal(props['--process-body-overflow'],'visible');
+  assert.equal(props['--process-max-height'],'none');
+
+  saved={chatLayouts:{narrow:{processHeight:35},wide:{processHeight:35}}};
+  context.window.BridgeChatCustomization.apply(saved);
+  assert.equal(surface.dataset.processHeight,'limited');
+  assert.equal(props['--process-body-overflow'],'auto');
+  assert.equal(props['--process-max-height'],'35dvh');
+});

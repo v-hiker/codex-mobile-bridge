@@ -78,17 +78,81 @@ function revealChatDisclosure(details,summary){
   const maxShift=Math.max(0,head.top-bodyRect.top);
   if(maxShift>0)body.scrollTop+=Math.min(overflow,maxShift);
 }
+function chatCollapseInstant(node){
+  if(!node?.classList)return;
+  node.classList.add('is-instant-collapse');
+  const clear=()=>node.classList.remove('is-instant-collapse');
+  if(typeof requestAnimationFrame==='function')requestAnimationFrame(clear);
+  else if(typeof setTimeout==='function')setTimeout(clear,0);
+  else clear();
+}
+function chatMarkOverflowTransition(node,className,target,fallbackMs){
+  if(!node?.classList||!target)return;
+  if(typeof matchMedia==='function'&&matchMedia('(prefers-reduced-motion: reduce)').matches)return;
+  node.classList.add(className);
+  const timerKey='__overflowTimer_'+className;
+  clearTimeout(node[timerKey]);
+  const done=()=>{
+    clearTimeout(node[timerKey]);node[timerKey]=null;
+    target.removeEventListener?.('transitionend',onEnd);
+    node.classList.remove(className);
+  };
+  const onEnd=event=>{
+    if(event.target===target&&event.propertyName==='grid-template-rows')done();
+  };
+  target.addEventListener?.('transitionend',onEnd);
+  if(typeof setTimeout==='function')node[timerKey]=setTimeout(done,fallbackMs);
+}
+function refreshChatGroupBodySticky(body){
+  if(!body?.querySelectorAll)return;
+  const scrollTop=body.scrollTop||0;
+  const states=[];
+  for(const details of body.querySelectorAll('details.activity')){
+    const summary=details.querySelector?.(':scope > summary')||details.querySelector?.('summary');
+    if(!summary)continue;
+    if(!details.open||scrollTop<=0){states.push([summary,false]);continue;}
+    const dRect=details.getBoundingClientRect?.();
+    const sRect=summary.getBoundingClientRect?.();
+    if(!dRect||!sRect){states.push([summary,false]);continue;}
+    states.push([summary,sRect.height>0&&sRect.top-dRect.top>2]);
+  }
+  for(const [summary,stuck] of states)summary.classList?.toggle?.('is-stuck',stuck);
+}
 function chatSetDisclosure(details,open){
   if(!open&&!details.open&&!details.__disclosureAnimation){details.style.overflow='';return;}
   details.__disclosureTarget=open;details.__disclosureAnimation?.cancel();
+  const existingSummary=details.querySelector?.(':scope > summary')||details.querySelector?.('summary');
+  if(!open&&details.open){
+    const scroller=typeof chatStickyScrollParent==='function'?chatStickyScrollParent(details):null;
+    const dRect=details.getBoundingClientRect?.(),sRect=existingSummary?.getBoundingClientRect?.();
+    const pinned=!!(scroller&&typeof scroller.scrollTop==='number'&&dRect&&sRect&&sRect.top-dRect.top>2);
+    existingSummary?.classList?.remove?.('is-stuck');
+    if(pinned){
+      const targetTop=sRect.top;
+      details.open=false;details.style.overflow='';details.__disclosureAnimation=null;
+      const nextTop=details.getBoundingClientRect?.().top;
+      if(typeof nextTop==='number')scroller.scrollTop=Math.max(0,scroller.scrollTop+nextTop-targetTop);
+      if(scroller.classList?.contains?.('chat-process-group-body'))refreshChatGroupBodySticky(scroller);
+      else if(typeof refreshChatStickyLocator==='function')refreshChatStickyLocator(scroller);
+      return;
+    }
+  }
   const from=details.getBoundingClientRect().height;
   details.open=true;
   if(open)details.__loadActivityBody?.();
   const summary=details.querySelector(':scope > summary')||details.querySelector('summary');
   const to=open?details.scrollHeight:(summary?summary.getBoundingClientRect().height:0);
+  const refreshSticky=()=>{
+    const scroller=typeof chatStickyScrollParent==='function'?chatStickyScrollParent(details):null;
+    if(!scroller)return;
+    if(scroller.classList?.contains?.('chat-process-group-body'))refreshChatGroupBodySticky(scroller);
+    else if(typeof refreshChatStickyLocator==='function')refreshChatStickyLocator(scroller);
+  };
   if(!details.animate||matchMedia('(prefers-reduced-motion: reduce)').matches||Math.abs(to-from)<1){
     details.open=open;details.style.overflow='';details.__disclosureAnimation=null;
     if(open)revealChatDisclosure(details,summary);
+    else summary?.classList?.remove?.('is-stuck');
+    refreshSticky();
     return;
   }
   details.style.overflow='hidden';
@@ -98,6 +162,8 @@ function chatSetDisclosure(details,open){
     if(details.__disclosureAnimation===animation){
       details.open=open;details.style.overflow='';details.__disclosureAnimation=null;
       if(open)revealChatDisclosure(details,summary);
+      else summary?.classList?.remove?.('is-stuck');
+      refreshSticky();
     }
   };
 }
@@ -105,6 +171,12 @@ function animateChatDisclosure(details){
   const summary=details.querySelector(':scope > summary')||details.querySelector('summary');
   details.addEventListener('toggle',()=>{
     if(!details.__disclosureAnimation&&details.__chatAutoOpen!==undefined&&details.open!==details.__chatAutoOpen)details.__chatChooseOpen?.(details.open);
+    if(!details.open)summary?.classList?.remove?.('is-stuck');
+    const scroller=typeof chatStickyScrollParent==='function'?chatStickyScrollParent(details):null;
+    if(scroller){
+      if(scroller.classList?.contains?.('chat-process-group-body'))refreshChatGroupBodySticky(scroller);
+      else if(typeof refreshChatStickyLocator==='function')refreshChatStickyLocator(scroller);
+    }
   });
   summary?.addEventListener('click',event=>{
     if(event.defaultPrevented||event.target.closest('button,a'))return;
@@ -195,7 +267,13 @@ function setChatProcessVisibility(nodes,open){
   const targets=new Set(nodes.map(node=>node.__chatProcessGroup||node));
   for(const node of targets){
     if(!open&&node.contains(document.activeElement))node.__chatTurnControl?.focus({preventScroll:true});
+    const wasCollapsed=node.classList?.contains?.('chat-process-collapsed');
+    if(wasCollapsed&&open)chatMarkOverflowTransition(node,'is-animating',node,280);
     node.classList.toggle('chat-process-collapsed',!open);
+    if(!open){
+      node.__toggle?.classList?.remove?.('is-stuck');
+      if(node.querySelectorAll)for(const s of node.querySelectorAll('summary.is-stuck'))s.classList.remove('is-stuck');
+    }
     // Keep expanded tools mounted and their scroll offsets intact.
     node.inert=!open;
     node.setAttribute('aria-hidden',String(!open));
@@ -260,6 +338,7 @@ function groupChatProcessNodes(container,nodes,{compact}){
       const region=document.createElement('div');region.className='chat-process-group-region';
       const body=document.createElement('div');body.className='chat-process-group-body';region.append(body);inner.append(toggle,region);group.append(inner);
       chainChatProcessScroll(body);
+      body.addEventListener?.('scroll',()=>refreshChatGroupBodySticky(body),{passive:true});
       Object.assign(group,{__body:body,__toggle:toggle,__region:region,__open:true});
       group.__preferredOpen=()=>{
         const owner=group.__chatTurnControl;
@@ -274,11 +353,22 @@ function groupChatProcessNodes(container,nodes,{compact}){
         applyChatStepDefaults(group);
       };
       toggle.onclick=()=>{
+        const closing=!!group.__open;
+        const gRect=group.getBoundingClientRect?.(),tRect=toggle.getBoundingClientRect?.();
+        const scroller=group.closest?.('.timeline');
+        const pinned=!!(closing&&scroller&&typeof scroller.scrollTop==='number'&&gRect&&tRect&&tRect.top-gRect.top>2);
+        const targetTop=pinned?tRect.top:0;
+        if(pinned)chatCollapseInstant(group);
         const owner=group.__chatTurnControl;
         group.__supersededCollapsed=false;
         if(owner)(owner.__chatGroupChoices??=new Map()).set(group.__choiceKey,!group.__open);
         else group.__manual=!group.__open;
         group.__applyDefaults();
+        if(pinned){
+          const nextTop=group.getBoundingClientRect?.().top;
+          if(typeof nextTop==='number')scroller.scrollTop=Math.max(0,scroller.scrollTop+nextTop-targetTop);
+        }
+        if(scroller&&typeof refreshChatStickyLocator==='function')refreshChatStickyLocator(scroller);
       };
     }
     group.dataset.key=key;group.__prose=prose;
@@ -286,7 +376,13 @@ function groupChatProcessNodes(container,nodes,{compact}){
     const resized=group.__compact!==compact;group.__compact=compact;
     group.__paint=()=>{
       const open=!group.__compact||group.__prose||group.__count<2||group.__open;
+      const wasClosed=group.classList?.contains?.('is-closed');
+      if(wasClosed&&open)chatMarkOverflowTransition(group,'is-region-animating',group.__region,260);
       group.classList.toggle('is-wide',!group.__compact);group.classList.toggle('is-closed',!open);
+      if(!open){
+        group.__toggle.classList?.remove?.('is-stuck');
+        if(group.__body?.querySelectorAll)for(const s of group.__body.querySelectorAll('summary.is-stuck'))s.classList.remove('is-stuck');
+      }
       group.__toggle.setAttribute('aria-expanded',String(open));group.__region.inert=!open;
       const text=BridgeI18n.t('思考与执行')+' '+group.__count;
       const hintText=!open&&group.__latestHint?' · '+group.__latestHint:'';

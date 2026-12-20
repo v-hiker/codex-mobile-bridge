@@ -22,8 +22,8 @@
       for(const key of foldingKeys)p[key]=saved[key];
     }
     surface.dataset.chatLayout=layout;surface.dataset.chatDensity=p.density;surface.dataset.actionStyle=p.actionStyle;
-    surface.dataset.workspaceMode=p.workspaceMode;
-    for(const [key,value] of Object.entries({'--message-size':p.fontSize+'px','--message-meta-size':(p.metaSize??p.fontSize)+'px','--code-size':p.codeSize+'px','--message-gap':gap+'px','--message-leading':{compact:1.6,standard:1.8,relaxed:2}[p.density],'--turn-gap':{compact:6,standard:8,relaxed:10}[p.density]+'pt','--bubble-padding':(p.bubblePadding??gap)+'px','--message-icon-size':p.iconSize+'px','--user-actions-align':p.userAlign,'--assistant-actions-align':p.assistantAlign,'--process-max-height':p.processHeight?p.processHeight+'dvh':'none'}))surface.style.setProperty(key,value);
+    surface.dataset.workspaceMode=p.workspaceMode;surface.dataset.processHeight=p.processHeight?'limited':'full';
+    for(const [key,value] of Object.entries({'--message-size':p.fontSize+'px','--message-meta-size':(p.metaSize??p.fontSize)+'px','--code-size':p.codeSize+'px','--message-gap':gap+'px','--message-leading':{compact:1.6,standard:1.8,relaxed:2}[p.density],'--turn-gap':{compact:6,standard:8,relaxed:10}[p.density]+'pt','--bubble-padding':(p.bubblePadding??gap)+'px','--message-icon-size':p.iconSize+'px','--user-actions-align':p.userAlign,'--assistant-actions-align':p.assistantAlign,'--process-max-height':p.processHeight?p.processHeight+'dvh':'none','--process-body-overflow':p.processHeight?'auto':'visible'}))surface.style.setProperty(key,value);
     p.actionOrder.forEach((id,index)=>{surface.style.setProperty('--action-'+id+'-order',index);surface.style.setProperty('--action-'+id+'-display',p.hiddenActions.includes(id)?'none':id==='time'?'block':'inline-flex');});
     const previous=surface.__chatPreferences;
     surface.__chatPreferences=p;
