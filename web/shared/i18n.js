@@ -35,6 +35,8 @@ function ensureEnglish(){
 function translateEnglish(source){
   if(typeof source==='string')source=source.replace(/^Error invoking remote method '[^']+': (?:Error: )?/,'');
   if(Object.hasOwn(en,source))return en[source];
+  const wslFailure=/^WSL 启动失败，系统错误：(Wsl\/[\w/]+)$/.exec(source);
+  if(wslFailure)return 'WSL failed to start. System error: '+wslFailure[1];
   const sshIndex=/^读取 SSH 主机“([\s\S]+)”的会话索引(失败|超时)，请检查该主机的 SSH 连接后重试$/.exec(source);
   if(sshIndex)return (sshIndex[2]==='超时'?'Reading the chat index on SSH host “'+sshIndex[1]+'” timed out.':'Cannot read the chat index on SSH host “'+sshIndex[1]+'”.')+' Check this host’s SSH connection and try again.';
   const sshSettings=/^无法读取 SSH 主机“([\s\S]+)”的连接设置，请检查该主机后重试$/.exec(source);

@@ -5366,7 +5366,26 @@ const en={
   "会话已空闲，不会自动发送 · 点「管理队列」移回输入框发送或取消": "Chat is idle and won't auto-send · Open Manage Queue to restore or cancel.",
   "原会话当前已空闲，待发送队列不会自动触发；可点「编辑」移回输入框直接发送，或点「取消」移除。若运行中持续未自动注入，请重启电脑端 Antigravity 以加载 Hook 插件。": "This chat is idle, so queued items won't trigger automatically. Tap Edit to move an item back to the input box, or Cancel to remove it. If items don't inject while running, restart Antigravity on your computer to load the hook plugin.",
   "排队/插话会在原会话运行中途或结束时由 Hook 自动注入；若长时间未触发，请重启电脑端 Antigravity。": "Queued and steer messages inject automatically via hooks while running or upon completion. If not delivered, restart Antigravity on your computer.",
-  "网关 Hook 已启用；若启用前已打开 Antigravity，请重启一次原客户端以激活审批与排队。": "Gateway hook enabled. If Antigravity was already open before enabling, restart it once to activate approvals and queuing."
+  "网关 Hook 已启用；若启用前已打开 Antigravity，请重启一次原客户端以激活审批与排队。": "Gateway hook enabled. If Antigravity was already open before enabling, restart it once to activate approvals and queuing.",
+  "尚未发送退出命令，请在电脑端将 Codex 窗口切到前台后重试": "No quit command was sent. Bring Codex to the foreground on your computer and try again.",
+  "ZCode 退出菜单尚未就绪，请在电脑端检查后重试": "The ZCode Quit menu is not ready. Check it on your computer and try again.",
+  "Codex 运行时已变化，请重新准备连接": "The Codex runtime changed. Prepare the connection again.",
+  "Codex 运行时文件身份已变化": "The Codex runtime files changed during verification.",
+  "未找到可用的 Codex 运行时，请先从原 App 完成更新": "No usable Codex runtime was found. Open the original app to finish updating.",
+  "系统拒绝执行 Codex 运行时，请先从原 App 完成更新": "The system denied permission to run Codex. Open the original app to finish updating.",
+  "Codex 共享接入能力核验超时，原 App 保持不变": "The Codex connection check timed out. The original app is unchanged.",
+  "无法核验 Codex 共享接入能力，原 App 保持不变": "Could not verify shared access to Codex. The original app is unchanged.",
+  "此 Codex 版本不支持共享接入，请先更新原 App": "This Codex version lacks shared access. Update the original app first.",
+  "启动并扫描": "Start and scan",
+  "WSL 已启动": "WSL is running",
+  "请选择已安装的 WSL 发行版": "Choose an installed WSL distribution.",
+  "请启用密码保护后再启动 WSL": "Enable password protection before starting WSL.",
+  "正在启动 WSL，请稍后重试": "WSL is starting. Try again shortly.",
+  "未发现可接入的 Codex 或 Claude Code 配置": "No available Codex or Claude Code profile was found.",
+  "未找到可读取的 Codex 环境或 Python": "No readable Codex environment or Python installation was found.",
+  "未找到可读取的 Claude Code 环境或 Python": "No readable Claude Code environment or Python installation was found.",
+  "WSL 读取超时": "The WSL request timed out.",
+  "WSL 读取失败，请检查发行版中的 Python 和用户权限": "Could not read WSL. Check Python and user permissions in the distribution."
 };
 globalThis.__BRIDGE_I18N_EN__=en;
 if(globalThis.BridgeI18n&&globalThis.BridgeI18n.registerEnglish)globalThis.BridgeI18n.registerEnglish(en);

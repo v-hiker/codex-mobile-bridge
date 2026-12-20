@@ -26,6 +26,7 @@ from bridge.clients.claude.accounts import ClaudeLoginDatabaseUnavailable
 from bridge.clients.deepseek.adapter import DeepSeek, BRIDGE_REVISION, LIFECYCLE_REVISIONS, UPDATE_REASON
 from bridge.clients.errors import BridgeUnavailable, TaskStateUnavailable, ResumePreflightBlocked
 from bridge.clients.codex.catalog import ModelStore, MODEL_REFRESH_SECONDS
+from bridge.clients.discovery import DISCOVERY_REVISION
 from bridge.features.accounts.draft_identity import draft_identity
 from bridge.features.auth.auth import replace_session_file
 from bridge.app.lifecycle import private_json
@@ -262,6 +263,8 @@ class DesktopSessions:
         self.claude_wsl = None
         self.wsl_inventory_scanned = False
         self.wsl_inventory_errors = []
+        self.wsl_distributions = []
+        self.wsl_start_lock = threading.Lock()
         if sys.platform == 'win32' and instance is None:
             from bridge.clients.claude.wsl import WslClaudeEntries
             self.claude_wsl = WslClaudeEntries(self.directory)
@@ -2829,7 +2832,7 @@ class DesktopSessions:
         # Discovery only: neither a GUI refresh nor a manual rescan launches apps.
         # Keep the old setup argument for callers from older desktop packages.
         from bridge.clients.discovery import (discover_clients, inventory_current, inventory_preferences,
-                                              inventory_fingerprint, inventory_registration, DISCOVERY_REVISION)
+                                              inventory_fingerprint, inventory_registration)
         with self.client_lock:
             preferences = self._discovery_preferences()
             if self.settings_unavailable:
@@ -2949,6 +2952,19 @@ class DesktopSessions:
             return True
         return False
 
+    def _codex_preparation_target(self, descriptor):
+        """Observe registered updates even when no client list is open."""
+        current = self.config.get('discovered', {}).get('codex', descriptor)
+        family = current.get('packageFamilyName')
+        if sys.platform == 'win32' and family:
+            from bridge.platforms.windows.discovery import package_registration_fingerprint
+            if (current.get('pendingInstallation') or
+                    self.config.get('discoveryPackages', {}).get(family) !=
+                    package_registration_fingerprint({family}).get(family)):
+                self._refresh_installation_inventory()
+                current = self.config['discovered']['codex']
+        return current
+
     def start_enabled(self):
         """Start selected clients only after the gateway service has started."""
         if not self.gateway_running or self.closed.is_set():
@@ -2996,34 +3012,32 @@ class DesktopSessions:
             return
         cancelled = self.runtime_preparation_cancel = threading.Event()
         from bridge.clients.desktop_app import DesktopApp
-        app = DesktopApp(descriptor['executable'], descriptor['dataDirectory'])
-
-        def current_app():
-            nonlocal app
-            try:
-                latest = self._descriptor('codex')
-            except (AttributeError, KeyError, OSError, ValueError):
-                return app
-            executable = (latest or {}).get('executable')
-            data_dir = (latest or {}).get('dataDirectory') or str(app.home)
-            if executable and Path(executable).is_file():
-                try:
-                    candidate = Path(executable).expanduser().resolve()
-                    home = Path(data_dir).resolve()
-                    if candidate != app.executable or home != app.home:
-                        app = DesktopApp(candidate, home)
-                except (OSError, ValueError):
-                    return app
-            return app
-
+        def stopping():
+            return self.closed.is_set() or cancelled.is_set()
         def prepare():
             cold_start = allow_cold_start
-            while not self.closed.is_set() and not cancelled.is_set():
-                with self.client_lock:
-                    if not self.config.get('enabled', {}).get('codex', True):
+            while not stopping():
+                try:
+                    with self.client_lock:
+                        if stopping() or not self.config.get('enabled', {}).get('codex', True):
+                            return
+                        current = self._codex_preparation_target(descriptor)
+                        if current.get('dataDirectory') != descriptor['dataDirectory']:
+                            return
+                    if sys.platform == 'win32' and current.get('packageFamilyName'):
+                        # Only the next ordinary launch follows the new package.
+                        # Check its files outside the lock shared by all clients.
+                        from bridge.clients.codex.desktop_runtime import reconcile_store_runtime
+                        reconcile_store_runtime(descriptor['dataDirectory'],
+                                                current.get('pendingInstallation') or current, cancelled=stopping)
+                    elif not current.get('executable'):
                         return
-                self.bridge.accounts.prepare_desktop_runtime(current_app(),
-                    cancelled=lambda: self.closed.is_set() or cancelled.is_set(), allow_cold_start=cold_start)
+                except (ValueError, OSError, subprocess.SubprocessError) as exc:
+                    logging.getLogger(__name__).warning('Codex installation check failed (%s)', type(exc).__name__)
+                    current = None
+                if current and current.get('executable') and not stopping():
+                    app = DesktopApp(current['executable'], current['dataDirectory'])
+                    self.bridge.accounts.prepare_desktop_runtime(app, cancelled=stopping, allow_cold_start=cold_start)
                 # Continue observing after success, including a later ordinary
                 # App launch. Only gateway startup may open a stopped App.
                 cold_start = False
@@ -3223,7 +3237,7 @@ class DesktopSessions:
                         if guard.snapshot(descriptor) != snapshot:
                             raise ValueError(CHANGED)
                         self.bridge.accounts.idle()
-                        guard.submit(snapshot)
+                        return guard.submitting(snapshot)
                     return self._stop_client(provider, descriptor, state, native_confirmation=native_confirmation,
                         acknowledge_unavailable=acknowledge_unavailable, before_stop=submit)
         try:
@@ -3238,13 +3252,11 @@ class DesktopSessions:
             elif not (acknowledge_unavailable and provider in ('codex', 'zcode') or
                     native_confirmation and provider == 'claude' and sys.platform == 'win32'):
                 raise
-        if before_stop is not None:
-            before_stop()
         if provider == 'claude':
             # Cancel the monitor before native quit, so it cannot relaunch Claude.
             self.adapters[provider].cancel(persist=False)
         try:
-            with _lifecycle_phase(provider, 'native-stop'):
+            with (before_stop() if before_stop is not None else nullcontext()), _lifecycle_phase(provider, 'native-stop'):
                 if force:
                     from bridge.clients.lifecycle import force_stop_client
                     force_stop_client(descriptor, state=state)
@@ -3502,7 +3514,7 @@ class DesktopSessions:
                 if confirmation.snapshot(descriptor) != snapshot:
                     raise ValueError(CHANGED)
                 self.bridge.accounts.idle()
-                confirmation.submit(snapshot)
+                return confirmation.submitting(snapshot)
 
             try:
                 self._stop_client('codex', descriptor, snapshot['state'],
@@ -3939,7 +3951,7 @@ class DesktopSessions:
                 rows.extend(self.instance_rows())
             result = {'clients': rows, 'computer': socket.gethostname(), 'gatewayRunning': self.gateway_running,
                       'wslSupported': entries is not None and sys.platform == 'win32',
-                      'inventoryAvailable': self.config.get('discoveryRevision') == 1 and bool(discovered) and
+                      'inventoryAvailable': self.config.get('discoveryRevision') == DISCOVERY_REVISION and bool(discovered) and
                           (sys.platform != 'win32' or self.instance is not None or self.wsl_inventory_scanned)}
             if self.instances is not None and self.instances.error:
                 result['instanceError'] = self.instances.error
@@ -3948,6 +3960,9 @@ class DesktopSessions:
                               inventoryAvailable=bool(discovered))
             if sys.platform == 'win32':
                 result['windowsSession'] = windows_session.status()
+                known = {entry.get('distribution') for client in rows for entry in client.get('entries', [])}
+                result['wslDistributions'] = [dict(row) for row in self.wsl_distributions
+                                              if row['distribution'] not in known]
             self.client_cache = (time.monotonic(), result)
             with self.client_snapshot_lock:
                 if not self.closed.is_set():
@@ -4918,6 +4933,8 @@ class DesktopSessions:
             raise ValueError('Codex 配置请求无效')
         if action == 'scan-wsl':
             return self.scan_wsl()
+        if action == 'start-wsl' and set(value) == {'action', 'distribution'}:
+            return self.start_wsl(value['distribution'])
         if action == 'claude-prerequisites':
             result = self.adapters['claude'].prerequisites(request_permission=value.get('requestPermission') is True)
             return {**result, 'gatewayRunning': self.gateway_running}
@@ -5026,19 +5043,51 @@ class DesktopSessions:
                 return self.adapters['deepseek'].uninstall()
         raise ValueError('不支持的接入操作')
 
-    def _scan_wsl_inventory(self):
+    def _scan_wsl_inventory(self, *, target=None):
         # One attempt per manager's first full inventory, including a failed
         # attempt. Only an explicit scan retries; registries keep saved entries.
-        self.wsl_inventory_scanned = True
-        self.wsl_inventory_errors = []
+        from bridge.platforms.windows import wsl
+        if target is None:
+            self.wsl_inventory_scanned = True
+            self.wsl_inventory_errors = []
+        else:
+            self.wsl_inventory_errors = [item for item in self.wsl_inventory_errors if item['distribution'] != target]
+        try:
+            installed = wsl.installed_distributions()
+            running = set(wsl.running_distributions(strict=True)) if installed else set()
+            self.wsl_distributions = [{'distribution': name, 'running': name in running} for name in installed]
+        except (OSError, UnicodeError):
+            self.wsl_inventory_errors.append({'distribution':'WSL', 'error':'WSL 状态暂未确认，请刷新后重试'})
         for name, registry in (('Codex', getattr(self.bridge, 'entries', None)), ('Claude Code', self.claude_wsl)):
             if registry is None:
                 continue
             try:
-                self.wsl_inventory_errors.extend(registry.scan().get('errors', []))
+                result = registry.scan() if target is None else registry.scan(target=target)
+                self.wsl_inventory_errors.extend(result.get('errors', []))
             except (OSError, ValueError, TimeoutError, KeyError, subprocess.SubprocessError) as error:
                 self.wsl_inventory_errors.append({'distribution': 'WSL '+name, 'error': str(error)})
         self.client_cache = None
+
+    def start_wsl(self, distribution):
+        from bridge.platforms.windows import wsl
+        self._require_client_settings()
+        if self.claude_wsl is None or not getattr(self.bridge, 'entries', None) or not self.gateway_running:
+            raise ValueError('请先启动网关')
+        if not isinstance(distribution, str) or not any(row['distribution'] == distribution for row in self.wsl_distributions):
+            raise ValueError('请选择已安装的 WSL 发行版')
+        if not self.wsl_start_lock.acquire(blocking=False):
+            raise ValueError('正在启动 WSL，请稍后重试')
+        try:
+            # Do not hold the client lifecycle lock across a cold OS boot.
+            wsl.start(distribution)
+            with self.client_lock:
+                if self.closed.is_set() or not self.gateway_running:
+                    raise ValueError('网关正在停止')
+                self._scan_wsl_inventory(target=distribution)
+                return {**self.clients(refresh=True), 'errors': [
+                    item for item in self.wsl_inventory_errors if item['distribution'] == distribution]}
+        finally:
+            self.wsl_start_lock.release()
 
     def scan_wsl(self):
         entries = getattr(self.bridge, 'entries', None)
