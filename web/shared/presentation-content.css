@@ -47,14 +47,14 @@
 .message>.message-actions{margin-top:var(--message-gap);font-size:var(--message-size)}
 .message-actions :is(button,.message-time){font-size:inherit}
 .message-actions button{padding-block:0}
-.message-body :is(p,ul,ol,blockquote,pre,.markdown-table){margin-block:0 var(--message-gap)}
+.message-body :is(p,ul,ol,blockquote,pre,.markdown-table,details.markdown-details){margin-block:0 var(--message-gap)}
 .message-body :is(h1,h2,h3,h4,h5,h6){margin-block:var(--message-gap)}
 .message-body>.markdown-body>:first-child{margin-top:0}
 .message-body>.markdown-body>:last-child{margin-bottom:0}
 .message pre,.activity pre{background:var(--code);border-color:var(--line);font-size:var(--code-size)}
 .markdown-body code{background:var(--code)}
 .markdown-body pre code{background:none}
-.markdown-body blockquote{color:var(--muted);border-color:var(--accent);background:color-mix(in srgb,var(--accent) 4%,transparent);border-radius:0 8px 8px 0;padding:8px 14px}
+.markdown-body blockquote:not(.markdown-alert){color:var(--muted);border-color:var(--accent);background:color-mix(in srgb,var(--accent) 4%,transparent);border-radius:0 8px 8px 0;padding:8px 14px}
 .markdown-body th{background:var(--surface)}
 .markdown-body table{font-size:.9em}
 .markdown-body h1{font-size:1.45em}.markdown-body h2{font-size:1.25em}.markdown-body h3{font-size:1.1em}.markdown-body h4,.markdown-body h5,.markdown-body h6{font-size:1em}

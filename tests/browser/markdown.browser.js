@@ -20,10 +20,20 @@
   check('table cells and alignment', node.querySelectorAll('table th').length === 2 && node.querySelector('td.align-right')?.textContent === '可用');
   check('literal code', node.querySelector('p code')?.textContent === 'inline()' && node.querySelector('pre code')?.textContent === 'const html = "<script>not executable</script>";\n' && !node.querySelector('script'));
 
-  const unsafe = render('<script>window.markdownInjected=true</script>\n\n<img src=x onerror=alert(1)>\n\n[bad](javascript:alert%281%29) [encoded](jav&#x61;script:alert%281%29) [data](data:text/html,bad) [relative](/api/logout) [protocol](//example.com)\n\n![remote](https://example.com/tracker.png)\n\n[site](https://example.com/path?q=1 "说明") https://example.com/plain');
-  check('HTML stays text', !unsafe.querySelector('script,img,iframe,svg,style') && unsafe.textContent.includes('<img src=x onerror=alert(1)>'));
+  const unsafe = render('<script>window.markdownInjected=true</script>\n\n<img src=x onerror=alert(1)>\n\n<b onclick=alert(1)>bad</b>\n\n[bad](javascript:alert%281%29) [encoded](jav&#x61;script:alert%281%29) [data](data:text/html,bad) [relative](/api/logout) [protocol](//example.com)\n\n![remote](https://example.com/tracker.png)\n\n[site](https://example.com/path?q=1 "说明") https://example.com/plain');
+  check('HTML stays text', !unsafe.querySelector('script,img,iframe,svg,style,b') && unsafe.textContent.includes('<img src=x onerror=alert(1)>') && unsafe.textContent.includes('<b onclick=alert(1)>bad</b>'));
   check('safe external links only', unsafe.querySelectorAll('a').length === 3 && [...unsafe.querySelectorAll('a')].every(a => a.protocol === 'https:' && a.target === '_blank' && a.rel === 'noopener noreferrer'));
   check('no inline handlers or styles', [...unsafe.querySelectorAll('*')].every(el => [...el.attributes].every(a => !/^on|^style$/i.test(a.name))));
+
+  const rich = render('| 工具 | 说明 |\n| --- | --- |\n| **Codex<br>Pi** | 按 <kbd>Ctrl</kbd>+<kbd>K</kbd>，H<sub>2</sub>O |\n\n**步骤 1：**开始执行\n\n- [x] 已完成\n- [ ] 待办\n\n> [!WARNING]\n> 注意检查');
+  check('safe inline HTML, CJK emphasis and GFM extensions render',
+    rich.querySelectorAll('td br').length === 1 &&
+    rich.querySelectorAll('kbd').length === 2 &&
+    rich.querySelector('sub')?.textContent === '2' &&
+    [...rich.querySelectorAll('strong')].some(el => el.textContent === '步骤 1：') &&
+    rich.querySelectorAll('input.markdown-task-checkbox[disabled]').length === 2 &&
+    rich.querySelector('blockquote.markdown-alert-warning') !== null &&
+    !rich.textContent.includes('<br>'));
 
   const files = [{id:'report', reference:'/workspace/报告 v1.md:12', name:'报告 v1.md', image:false}, {id:'image', reference:'/workspace/图 表.png', name:'图 表.png', image:true}];
   const host = 'remote-ssh-discovered:example';

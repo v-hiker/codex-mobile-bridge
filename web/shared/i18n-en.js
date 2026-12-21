@@ -5385,7 +5385,13 @@ const en={
   "未找到可读取的 Codex 环境或 Python": "No readable Codex environment or Python installation was found.",
   "未找到可读取的 Claude Code 环境或 Python": "No readable Claude Code environment or Python installation was found.",
   "WSL 读取超时": "The WSL request timed out.",
-  "WSL 读取失败，请检查发行版中的 Python 和用户权限": "Could not read WSL. Check Python and user permissions in the distribution."
+  "WSL 读取失败，请检查发行版中的 Python 和用户权限": "Could not read WSL. Check Python and user permissions in the distribution.",
+  "备注": "Note",
+  "提示": "Tip",
+  "重要": "Important",
+  "注意": "Warning",
+  "警告": "Caution",
+  "未完成": "Incomplete"
 };
 globalThis.__BRIDGE_I18N_EN__=en;
 if(globalThis.BridgeI18n&&globalThis.BridgeI18n.registerEnglish)globalThis.BridgeI18n.registerEnglish(en);
