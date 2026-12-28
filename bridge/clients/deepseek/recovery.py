@@ -13,7 +13,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from bridge.clients.lifecycle import _app, _commands, inspect_client
+from bridge.clients.lifecycle import _app, _commands, inspect_client, is_deepseek_subprocess_runner
 from bridge.clients.deepseek.adapter import DeepSeek, LIFECYCLE_REVISIONS
 from bridge.clients.errors import BridgeUnavailable
 from bridge.features.accounts.models import NoRedirect
@@ -64,7 +64,8 @@ def _snapshot(descriptor):
     # A profile-mismatched Host or unknown executable mode must never be killed.
     allowed = set(state['mainPids']) | set(state['runtimePids'])
     unknown = [pid for pid in state['pids'] if pid not in allowed and
-               not re.search(r'(?:^|\s)--type(?:=|\s)', commands[pid])]
+               not re.search(r'(?:^|\s)--type(?:=|\s)', commands[pid]) and
+               not is_deepseek_subprocess_runner(commands[pid])]
     return {'executable': str(app.executable), 'home': str(app.home), 'state': state,
             'identities': identities, 'unrecognized': unknown}
 
@@ -210,7 +211,8 @@ def _quitting_snapshot(descriptor, expected, *, gui_allowed=False):
                 identity['command'] = expected['identities'][pid]['command']
             allowed = set(state['mainPids']) | set(state['runtimePids'])
             unknown = [pid for pid in state['pids'] if pid not in allowed and
-                       not re.search(r'(?:^|\s)--type(?:=|\s)', commands[pid])]
+                       not re.search(r'(?:^|\s)--type(?:=|\s)', commands[pid]) and
+                       not is_deepseek_subprocess_runner(commands[pid])]
             return {'executable': str(app.executable), 'home': str(app.home), 'state': state,
                     'identities': identities, 'unrecognized': unknown}
         state = inspect_client(descriptor)

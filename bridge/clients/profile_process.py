@@ -28,6 +28,7 @@ def scope_processes(descriptor, pids, commands):
     if not profile and not descriptor.get('excludeProfiles'):
         return pids, commands
     from bridge.clients.deepseek.recovery import _identities
+    from bridge.clients.lifecycle import is_deepseek_subprocess_runner
     identities = _identities(pids)
     selected, excluded, children = set(), set(), set()
     expected = profile.roots['userData'] if profile else Path(descriptor['dataDirectory'])
@@ -35,7 +36,7 @@ def scope_processes(descriptor, pids, commands):
         command = commands.get(pid, '')
         if not command:
             selected.add(pid)  # Unknown identity blocks lifecycle operations.
-        elif re.search(r'(?:^|\s)--type(?:=|\s)', command):
+        elif re.search(r'(?:^|\s)--type(?:=|\s)', command) or is_deepseek_subprocess_runner(command):
             children.add(pid)
         elif 'dsh-desktop-host' in command:
             home = profile.roots['runtimeHome'] if profile else Path(descriptor['dataDirectory'])

@@ -183,3 +183,52 @@ try{
   await assert.rejects(fetch(`http://127.0.0.1:${secondHost.port}/mobile`,{method:'POST'}));
   console.log('PASS: Harness authenticated session adapter, code-free reads, model catalog, queued prompt, synchronized question and stale-dialog cancellation.');
 }finally{for(const dispose of disposers.reverse())await dispose();if(handlers.has('dispose'))await handlers.get('dispose')();await rm(folder,{recursive:true,force:true});}
+
+// DSH 0.4.0-rc.1 compatibility: modelController via ctx.get() and sessionController.events().
+{
+  const folder4=await mkdtemp(join('.tmp','mobile-harness-040-')),endpoint4=join(folder4,'endpoint.json'),configPath4=join(folder4,'config.json');
+  await writeFile(configPath4,JSON.stringify({token:'fixture-secret-040',endpoint:endpoint4}));
+  const disposers4=[],branchCalls4=[];
+  const row4={sessionId:'session-040',cwd:folder4,running:false,updatedAt:2,projections:{asOfSeq:5,values:{title:'DSH 0.4',modelSelection:{next:{provider:'deepseek-account',model:'deepseek-chat',reasoningEffort:'high'}}}}};
+  const services4={
+    modelController:{catalog:async()=>({default:{provider:'deepseek-account',model:'deepseek-chat',reasoningEffort:'high'},routableProviders:['deepseek-account'],groups:[{id:'deepseek-account',name:'DeepSeek Account',models:[{id:'deepseek-chat',name:'DeepSeek Chat',reasoning:{efforts:[{id:'high'}],defaultEffort:'high'}}]}],failures:[]})},
+    deepseekAccount:{getState:async()=>({status:'credential-stored'})},
+    agentDefaultModel:{currentSelection:()=>({provider:'deepseek-account',model:'deepseek-chat',reasoningEffort:'high'})},
+    pluginInventory:{list:async()=>({entries:[],agentPresets:[]})},
+  };
+  const ctx4={
+    get modelController(){throw Error('cannot get property modelController without inject');},
+    get:name=>services4[name],
+    sessionController:{
+      list:async()=>({items:[row4]}),
+      projections:async()=>({asOfSeq:5}),
+      events:async request=>request.maxMessages===1
+        ?{cursor:request.throughSeq,records:[{event:{seq:5,type:'turn/end',data:{reason:{kind:'completed'}}}}],hasMore:false}
+        :{cursor:request.throughSeq,records:[{event:{seq:4,type:'user/message',data:{content:[{type:'text',text:'hi 0.4'}]}}}],hasMore:false},
+      fork:async value=>{branchCalls4.push(value);return {sessionId:'child-040'};},
+    },
+    sessionSkillCatalog:{list:async()=>({skills:[]})},
+    permissionPresets:{catalog:()=>({options:[{value:'default',name:'Default'}],defaultPreset:'default'})},
+    workspaceRegistry:{list:()=>[]},
+    agents:{list:()=>[],get:()=>null},
+    on:()=>{},
+    effect:setup=>{const dispose=setup();disposers4.push(dispose);return dispose;},
+  };
+  await apply(ctx4,{configPath:configPath4});
+  const {port:port4}=JSON.parse(await readFile(endpoint4,'utf8'));
+  const req4=async(action,body={},sid='session-040')=>fetch(`http://127.0.0.1:${port4}/mobile`,{method:'POST',headers:{Authorization:'Bearer fixture-secret-040','Content-Type':'application/json'},body:JSON.stringify({action,sid,body})});
+  try{
+    const stRes=await req4('status');assert.equal(stRes.status,200);
+    const st=await stRes.json();assert.equal(st.connected,true);assert.equal(st.configured,true);assert.equal(st.bridgeRevision,12);
+    const acRes=await req4('account');assert.equal(acRes.status,200);
+    const ac=await acRes.json();assert.equal(ac.status,'configured');assert.equal(ac.models[0].id,'deepseek-account/deepseek-chat');
+    const catRes=await req4('catalog');assert.equal(catRes.status,200);
+    const cat=await catRes.json();assert.equal(cat.models[0].id,'deepseek-account/deepseek-chat');
+    const detRes=await req4('detail');assert.equal(detRes.status,200);
+    const det=await detRes.json();assert.equal(det.connected,true);assert.equal(det.records[0].event.seq,4);
+    const fkRes=await req4('fork',{messageId:'5'});assert.equal(fkRes.status,200);
+    assert.deepEqual(await fkRes.json(),{status:'ready',result:{id:'child-040'}});
+    assert.deepEqual(branchCalls4,[{sessionId:'session-040',atSeq:5,allowMigration:false}]);
+    console.log('PASS: DSH 0.4.0-rc.1 modelController.catalog() and sessionController.events() compatibility.');
+  }finally{for(const dispose of disposers4.reverse())await dispose();await rm(folder4,{recursive:true,force:true});}
+}

@@ -49,6 +49,31 @@ class DshUtilityHostTests(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertEqual(self.state({11: 'DSH.exe', 12: command})['runtimePids'], [])
 
+    def test_windows_subprocess_local_runner_is_ignored_child(self):
+        exe = r'"D:\Program Files\DeepSeek Harness\DeepSeek Harness.exe"'
+        profile = str(Path('fixture-home')/'profiles/desktop')
+        result = self.state({
+            11: exe,
+            12: (exe + r' --expose-internals "D:\Program Files\DeepSeek Harness\resources\app.asar\dsh\node_modules\@deepseek-ai\dsh-desktop-host\lib\index.js" '
+                 + r'"D:\Program Files\DeepSeek Harness\resources\app.asar\dsh" ' + profile),
+            13: (exe + r' "D:\Program Files\DeepSeek Harness\resources\app.asar\dsh\node_modules\@deepseek-ai\dsh-subprocess-local\lib\runner.js" '
+                 + r'-- "D:\Program Files\DeepSeek Harness\resources\app.asar.unpacked\dsh\node_modules\@deepseek-ai\dsh-cua-windows\native\bin\win-x64\dsh-cua-windows.exe" --host-pid 12'),
+        })
+        self.assertEqual(result['mainPids'], [11])
+        self.assertEqual(result['runtimePids'], [12])
+        self.assertFalse(result['unknown'])
+
+    def test_spoofed_subprocess_runner_flags_or_tail_are_not_exempt(self):
+        exe = r'"D:\Program Files\DeepSeek Harness\DeepSeek Harness.exe"'
+        for command in (
+            exe + r' --eval "x" -- "C:\node_modules\@deepseek-ai\dsh-subprocess-local\lib\runner.js"',
+            exe + r' --expose-internals "D:\Program Files\DeepSeek Harness\resources\app.asar\dsh\node_modules\@deepseek-ai\dsh-subprocess-local\lib\runner.js"',
+            exe + r' --foo -- "D:\Program Files\DeepSeek Harness\resources\app.asar\dsh\node_modules\@deepseek-ai\dsh-subprocess-local\lib\runner.js"',
+        ):
+            with self.subTest(command=command):
+                result = self.state({11: exe, 13: command})
+                self.assertTrue(result['unknown'])
+
 
 class DshNativeQuitTests(unittest.TestCase):
     def setUp(self):

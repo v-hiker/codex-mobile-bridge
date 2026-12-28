@@ -11,6 +11,11 @@ export async function recordLocation(ctx,sid){
   if(saved?.header?.id!==sid||saved.location?.kind!=='jsonl'||typeof saved.location.path!=='string')return {path:null};
   return {path:saved.location.path};
 }
+function readSessionPage(controller,request,signal){
+  if(typeof controller?.events==='function')return controller.events(request,signal);
+  if(typeof controller?.page==='function')return controller.page(request,signal);
+  throw Error('当前 Harness 未提供历史分页接口');
+}
 export async function readHistoryPage(controller,row,body={},signal=new AbortController().signal){
   const limit=body.historyLimit??40;
   if(!Number.isInteger(limit)||limit<1||limit>100)throw Error('历史页大小无效');
@@ -21,8 +26,8 @@ export async function readHistoryPage(controller,row,body={},signal=new AbortCon
   }
   const projection=cursor?null:await controller.projections({sessionId:row.sessionId},signal);
   const seq=cursor?.seq??projection?.asOfSeq??row.projections?.asOfSeq;
-  if(!Number.isSafeInteger(seq)||seq<0)throw Error('历史版本无效');
-  const page=await controller.page({address:{kind:'session',sessionId:row.sessionId},throughSeq:seq,...cursor?{beforeSeq:cursor.before}:{},maxMessages:limit},signal);
+  if(!Number.isSafeInteger(seq)||seq<-1)throw Error('历史版本无效');
+  const page=await readSessionPage(controller,{address:{kind:'session',sessionId:row.sessionId},throughSeq:seq,...cursor?{beforeSeq:cursor.before}:{},maxMessages:limit},signal);
   const rows=page.records||[],boundary=rows[0]?.event?.seq;
   if(!Array.isArray(rows)||typeof page.hasMore!=='boolean'||page.hasMore&&(!Number.isSafeInteger(boundary)||cursor&&boundary>=cursor.before))throw Error('历史分页响应无效');
   return {rows,seq,history:{before:page.hasMore?Buffer.from(JSON.stringify({sid:row.sessionId,seq,before:boundary})).toString('base64url'):null,hasMore:page.hasMore}};
@@ -134,11 +139,17 @@ export async function apply(ctx,config){
     return {projectId:members[0]||null,projects,scope:'native',identity:{id:row.sessionId,cwd:row.cwd}};
   };
   const bounded=async promise=>{let timer;try{return await Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('插件目录读取超时，请重试')),6000);})]);}finally{clearTimeout(timer);}};
+  const modelCatalog=async()=>{
+    const controller=typeof ctx.get==='function'?ctx.get('modelController'):ctx.modelController;
+    if(typeof controller?.catalog==='function')return controller.catalog();
+    if(typeof ctx.sessionController.modelCatalog==='function')return ctx.sessionController.modelCatalog();
+    throw Error('当前 Harness 未提供模型目录接口');
+  };
   const localized=value=>typeof value==='string'?value:value?.['zh-CN']||value?.zh||value?.en||'';
   const catalog=async(sid,section='all')=>{
     const row=normalize(await find(sid)),result={currentModel:row.model,currentEffort:row.effort,capabilities:row.capabilities};
     if(section!=='plugins'&&section!=='skills'){
-      const raw=await bounded(ctx.sessionController.modelCatalog());
+      const raw=await bounded(modelCatalog());
       result.models=raw.groups.flatMap(g=>g.models.map(m=>({id:g.id+'/'+m.id,name:m.name,efforts:(m.reasoning?.efforts||[]).map(e=>e.id),defaultEffort:m.reasoning?.defaultEffort})));
       if(!result.currentModel&&raw.default?.provider&&raw.default?.model){result.currentModel=raw.default.provider+'/'+raw.default.model;result.currentEffort=raw.default.reasoningEffort||'';}
       result.capabilities.effort=result.capabilities.effort&&result.models.some(m=>m.efforts.length>0);
@@ -183,7 +194,7 @@ export async function apply(ctx,config){
         }
       }
     }
-    const raw=await bounded(ctx.sessionController.modelCatalog()),sources=raw.groups.filter(g=>configured.has(g.id)&&g.models.length>0).map(g=>({id:g.id,kind:g.id==='deepseek-account'?'account':'api',label:g.name||g.id,...configured.get(g.id)}));
+    const raw=await bounded(modelCatalog()),sources=raw.groups.filter(g=>configured.has(g.id)&&g.models.length>0).map(g=>({id:g.id,kind:g.id==='deepseek-account'?'account':'api',label:g.name||g.id,...configured.get(g.id)}));
     const groups=raw.groups.filter(g=>configured.has(g.id)).map(g=>({id:g.id,name:g.name||g.id,models:g.models.map(m=>({id:g.id+'/'+m.id,name:m.name,efforts:(m.reasoning?.efforts||[]).map(e=>e.id),defaultEffort:m.reasoning?.defaultEffort}))}));
     const session=sid?normalize(await find(sid)):null,provider=session?.model.split('/')[0]||raw.default?.provider;
     const current=sources.find(s=>s.id===provider)||null;
@@ -273,7 +284,7 @@ export async function apply(ctx,config){
       if(!capabilities().fork)throw Error('当前 Harness 未提供原生分支接口');
       const atSeq=Number(body.messageId);
       if(typeof body.messageId!=='string'||!/^\d+$/.test(body.messageId)||!Number.isSafeInteger(atSeq)||atSeq<0)throw Error('分支消息标识无效');
-      const page=await ctx.sessionController.page({address:{kind:'session',sessionId:sid},throughSeq:atSeq,maxMessages:1},signal());
+      const page=await readSessionPage(ctx.sessionController,{address:{kind:'session',sessionId:sid},throughSeq:atSeq,maxMessages:1},signal());
       const anchor=page.records?.find(record=>record.event?.seq===atSeq)?.event;
       if(anchor?.type!=='turn/end'||anchor.data?.reason?.kind!=='completed')throw Error('原回复尚未完成或已不可用，请刷新聊天后重试');
       const child=await ctx.sessionController.fork({sessionId:sid,atSeq,allowMigration:false});

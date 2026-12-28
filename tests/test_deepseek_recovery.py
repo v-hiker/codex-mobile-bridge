@@ -398,6 +398,38 @@ class RecoveryQuitTests(unittest.TestCase):
                 _quit({}, self.before)
             kill.assert_not_called()
 
+    def test_subprocess_local_runner_is_not_unrecognized_in_snapshot_or_preview(self):
+        exe = Path(r'D:\Program Files\DeepSeek Harness\DeepSeek Harness.exe')
+        home = Path(r'C:\Users\wangy\.dsh')
+        commands = {
+            11: f'"{exe}"',
+            12: (f'"{exe}" --expose-internals '
+                 r'"D:\Program Files\DeepSeek Harness\resources\app.asar\dsh\node_modules\@deepseek-ai\dsh-desktop-host\lib\index.js" '
+                 + str(home/'profiles/desktop')),
+            13: (f'"{exe}" '
+                 r'"D:\Program Files\DeepSeek Harness\resources\app.asar\dsh\node_modules\@deepseek-ai\dsh-subprocess-local\lib\runner.js" '
+                 r'-- "D:\Program Files\DeepSeek Harness\resources\app.asar.unpacked\dsh\node_modules\@deepseek-ai\dsh-cua-windows\native\bin\win-x64\dsh-cua-windows.exe" --host-pid 12'),
+        }
+        state = {'running': True, 'pids': [11, 12, 13], 'mainPids': [11], 'runtimePids': [12], 'unknown': False}
+        identities = {pid: {'parent': 11 if pid == 12 else 12 if pid == 13 else 1, 'start': 'same'} for pid in (11, 12, 13)}
+        adapter = Mock()
+        adapter.discover_existing.return_value = {'installed': True}
+        with patch('bridge.clients.deepseek.recovery.sys.platform', 'win32'), \
+                patch('bridge.clients.lifecycle.sys.platform', 'win32'), \
+                patch('bridge.clients.deepseek.recovery.inspect_client', return_value=state), \
+                patch('bridge.clients.deepseek.recovery._app', return_value=Mock(executable=exe, home=home)), \
+                patch('bridge.clients.deepseek.recovery._identities', return_value=identities), \
+                patch('bridge.clients.deepseek.recovery._commands', return_value=commands), \
+                patch('bridge.clients.deepseek.recovery._evidence', return_value={'busy': False, 'unknown': False, 'verifiedIdle': [12]}):
+            snap = _snapshot({'id': 'deepseek', 'installed': True, 'executable': str(exe), 'dataDirectory': str(home)})
+            self.assertEqual(snap['unrecognized'], [])
+            preview = DeepSeekRecovery().preview({'id': 'deepseek', 'installed': True, 'executable': str(exe), 'dataDirectory': str(home)}, adapter, restart=True)
+            self.assertTrue(preview['canRecover'])
+            self.assertFalse(preview['busy'])
+            self.assertFalse(preview['unknown'])
+            self.assertEqual(preview['guiCount'], 1)
+            self.assertEqual(preview['backgroundCount'], 1)
+
 
 if __name__ == '__main__':
     unittest.main()

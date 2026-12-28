@@ -102,6 +102,20 @@ def inspect_clients(descriptors):
             for provider, (descriptor, app) in apps.items()}
 
 
+def is_deepseek_subprocess_runner(command):
+    """Recognize DSH 0.4+'s packaged dsh-subprocess-local runner child."""
+    import re
+    if not isinstance(command, str) or '@deepseek-ai' not in command or 'dsh-subprocess-local' not in command:
+        return False
+    head = command.split(' -- ', 1)[0]
+    if re.search(r'(?:^|\s)(?:--(?:eval|print|run|expose-internals)|-[ep])(?:[=\s]|$)', head):
+        return False
+    flags = re.IGNORECASE if sys.platform == 'win32' else 0
+    return bool(re.search(
+        r'(?:^|[\s"\'])[^"\']*[/\\]node_modules[/\\]@deepseek-ai[/\\]dsh-subprocess-local[/\\]lib[/\\]runner\.js(?:$|[\s"\'])',
+        head, flags))
+
+
 def _process_state(descriptor, app, pids, commands):
     import re
     from bridge.clients.profile_process import scope_processes
@@ -120,6 +134,8 @@ def _process_state(descriptor, app, pids, commands):
             continue
         if re.search(r'(?:^|\s)--type(?:=|\s)', command):
             continue  # Electron renderer/GPU/utility child, closed by its owner.
+        if descriptor['id'] == 'deepseek' and is_deepseek_subprocess_runner(command):
+            continue  # Host-owned subprocess runner child, closed by its Host owner.
         if descriptor['id'] == 'deepseek' and '@deepseek-ai' in command and 'dsh-desktop-host' in command:
             profile = str(app.home/'profiles/desktop')
             # ps keeps spaces in arguments; require the whole expected path and
