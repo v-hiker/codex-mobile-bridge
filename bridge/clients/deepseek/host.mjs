@@ -25,7 +25,7 @@ export async function readHistoryPage(controller,row,body={},signal=new AbortCon
   const page=await controller.page({address:{kind:'session',sessionId:row.sessionId},throughSeq:seq,...cursor?{beforeSeq:cursor.before}:{},maxMessages:limit},signal);
   const rows=page.records||[],boundary=rows[0]?.event?.seq;
   if(!Array.isArray(rows)||typeof page.hasMore!=='boolean'||page.hasMore&&(!Number.isSafeInteger(boundary)||cursor&&boundary>=cursor.before))throw Error('历史分页响应无效');
-  return {rows,history:{before:page.hasMore?Buffer.from(JSON.stringify({sid:row.sessionId,seq,before:boundary})).toString('base64url'):null,hasMore:page.hasMore}};
+  return {rows,seq,history:{before:page.hasMore?Buffer.from(JSON.stringify({sid:row.sessionId,seq,before:boundary})).toString('base64url'):null,hasMore:page.hasMore}};
 }
 // Retain only display metadata from request headers; never forward the header itself.
 export async function historyRecords(ctx,rows,signal=new AbortController().signal){
@@ -95,7 +95,8 @@ export async function apply(ctx,config){
     const compactSupported=!!row&&modeServices(row).compact;
     return {compactSupported,compact:compactSupported&&row.running===false&&![...questions.values()].some(q=>q.sid===row.sessionId)};
   };
-  const capabilities=row=>({tasks:typeof ctx.get?.('jobs')?.list==='function'||!!ctx.get?.('subagents'),...compactCapabilities(row),resume:!!row&&typeof ctx.agents?.get==='function'&&!ctx.agents.get(row.sessionId)&&typeof ctx.sessionController.resolveAgent==='function',plan:!!modeServices(row).plan,goal:!!modeServices(row).goals,goalEdit:true,goalPause:!row||workState(row).goal?.status==='active',goalResume:!!row&&['paused','blocked'].includes(workState(row).goal?.status),goalPauseStops:true,models:typeof ctx.sessionController.selectModel==='function',manualModels:typeof ctx.sessionController.selectModel==='function',manualEffort:typeof ctx.sessionController.selectModel==='function',effort:typeof ctx.sessionController.selectModel==='function',permissions:typeof ctx.permissionPresets?.set==='function',attachments:typeof ctx.sessionController.prompt==='function',skills:typeof ctx.sessionSkillCatalog?.list==='function',queue:typeof ctx.sessionController.prompt==='function',steer:typeof ctx.sessionController.prompt==='function',fork:typeof ctx.sessionController.fork==='function',rename:!!row&&!!nativeSession(row.sessionId)&&typeof ctx.get?.('sessionTitle')?.rename==='function',organization:workspaceCapable(),archive:typeof ctx.workspaceRegistry.archiveSession==='function'&&typeof ctx.workspaceRegistry.unarchiveSession==='function',unarchive:typeof ctx.workspaceRegistry.archiveSession==='function'&&typeof ctx.workspaceRegistry.unarchiveSession==='function'});
+  const suggestions=()=>ctx.get?.('llm');
+  const capabilities=row=>({standaloneSuggestions:typeof suggestions()?.stream==='function',tasks:typeof ctx.get?.('jobs')?.list==='function'||!!ctx.get?.('subagents'),...compactCapabilities(row),resume:!!row&&typeof ctx.agents?.get==='function'&&!ctx.agents.get(row.sessionId)&&typeof ctx.sessionController.resolveAgent==='function',plan:!!modeServices(row).plan,goal:!!modeServices(row).goals,goalEdit:true,goalPause:!row||workState(row).goal?.status==='active',goalResume:!!row&&['paused','blocked'].includes(workState(row).goal?.status),goalPauseStops:true,models:typeof ctx.sessionController.selectModel==='function',manualModels:typeof ctx.sessionController.selectModel==='function',manualEffort:typeof ctx.sessionController.selectModel==='function',effort:typeof ctx.sessionController.selectModel==='function',permissions:typeof ctx.permissionPresets?.set==='function',attachments:typeof ctx.sessionController.prompt==='function',skills:typeof ctx.sessionSkillCatalog?.list==='function',queue:typeof ctx.sessionController.prompt==='function',steer:typeof ctx.sessionController.prompt==='function',fork:typeof ctx.sessionController.fork==='function',rename:!!row&&!!nativeSession(row.sessionId)&&typeof ctx.get?.('sessionTitle')?.rename==='function',organization:workspaceCapable(),archive:typeof ctx.workspaceRegistry.archiveSession==='function'&&typeof ctx.workspaceRegistry.unarchiveSession==='function',unarchive:typeof ctx.workspaceRegistry.archiveSession==='function'&&typeof ctx.workspaceRegistry.unarchiveSession==='function'});
   const membership=row=>{
     if(!workspaceCapable())return {};
     const members=ctx.workspaceRegistry.list().filter(w=>w.sessionIds.includes(row.sessionId));
@@ -136,7 +137,7 @@ export async function apply(ctx,config){
   const localized=value=>typeof value==='string'?value:value?.['zh-CN']||value?.zh||value?.en||'';
   const catalog=async(sid,section='all')=>{
     const row=normalize(await find(sid)),result={currentModel:row.model,currentEffort:row.effort,capabilities:row.capabilities};
-    if(section!=='plugins'){
+    if(section!=='plugins'&&section!=='skills'){
       const raw=await bounded(ctx.sessionController.modelCatalog());
       result.models=raw.groups.flatMap(g=>g.models.map(m=>({id:g.id+'/'+m.id,name:m.name,efforts:(m.reasoning?.efforts||[]).map(e=>e.id),defaultEffort:m.reasoning?.defaultEffort})));
       if(!result.currentModel&&raw.default?.provider&&raw.default?.model){result.currentModel=raw.default.provider+'/'+raw.default.model;result.currentEffort=raw.default.reasoningEffort||'';}
@@ -144,7 +145,12 @@ export async function apply(ctx,config){
     }
     if(section!=='models'){
       const skills=await bounded(ctx.sessionSkillCatalog.list({sessionId:sid},signal()));
-      result.skills=skills.skills.map(s=>({id:s.name,name:s.name,kind:'skill',description:s.description,provider:s.provider,selectable:s.invocation?.userInvocable!==false}));
+      result.nativeSkillCommands=true;
+      result.skills=skills.skills.filter(s=>typeof s?.name==='string').map(s=>({
+        id:s.name,name:s.name,kind:'skill',description:s.description,provider:s.provider,
+        selectable:s.enabled!==false&&s.invocation?.userInvocable!==false&&/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(s.name),
+      }));
+      if(section==='skills')return result;
       const inventory=ctx.get?.('pluginInventory')||ctx.pluginInventory;
       if(inventory){
         try{
@@ -237,7 +243,7 @@ export async function apply(ctx,config){
       quitting=true;
       return {status:'accepted',pid:process.pid,generation};
     }
-    if(action==='status')return {connected:true,bridgeRevision:11,...config.plugin?{plugin:config.plugin}:{},projectDirectories:true,createModels:true,recordLocation:typeof ctx.get?.('sessionPersistence')?.stat==='function',nativeQuit:typeof ctx.get?.('appExit')==='function',configured:(await account()).status==='configured'};
+    if(action==='status')return {connected:true,bridgeRevision:12,...config.plugin?{plugin:config.plugin}:{},projectDirectories:true,createModels:true,recordLocation:typeof ctx.get?.('sessionPersistence')?.stat==='function',nativeQuit:typeof ctx.get?.('appExit')==='function',configured:(await account()).status==='configured'};
     if(action==='account')return account(sid);
     if(action==='list')return {connected:true,sessions:(await list()).filter(r=>r.origin!=='subagent').map(r=>({...normalize(r),archived:(ctx.workspaceRegistry.archivedSessionIds||[]).includes(r.sessionId)})).sort((a,b)=>Number(a.archived)-Number(b.archived))};
     if(action==='projects'){const seen=new Map();for(const row of await list())if(row.cwd)seen.set(row.cwd,{key:row.cwd,cwd:row.cwd,name:row.cwd.replaceAll('\\','/').split('/').pop()});for(const w of ctx.workspaceRegistry.list())seen.set(w.path,{key:w.path,cwd:w.path,name:w.title||w.name||w.path,workspaceId:w.id});return {projects:[...seen.values()]};}
@@ -332,7 +338,41 @@ export async function apply(ctx,config){
     if(action==='open')return {ok:true};
     if(action==='resume'){const found=await ctx.sessionController.resolveAgent(sid);if(found.error)throw found.error;if(found.agent?.id!==sid)throw Error('Native session identity changed');return {status:'ready'};}
     if(action==='image')return readHistoryImage(ctx,sid,body.source,signal());
-    if(action==='detail'){const page=await readHistoryPage(ctx.sessionController,row,body,signal());return {session:normalize(row),capabilities:capabilities(row),records:await historyRecords({sessionId:sid,get:name=>ctx.get?.(name)},page.rows,signal()),history:page.history,steps:values(row).todos||[],connected:true};}
+    if(action==='detail'){const page=await readHistoryPage(ctx.sessionController,row,body,signal());return {session:{...normalize(row),...capabilities(row).standaloneSuggestions?{suggestionSeq:page.seq}:{}},capabilities:capabilities(row),records:await historyRecords({sessionId:sid,get:name=>ctx.get?.(name)},page.rows,signal()),history:page.history,steps:values(row).todos||[],connected:true};}
+    if(action==='prediction'){
+      // A bare provider request has no tools, agent, session mutation or title side effects.
+      const llm=suggestions(),changed='账号或会话已变化，请重新打开建议设置';
+      if(typeof llm?.stream!=='function'||!Number.isSafeInteger(body.seq)||body.seq<0||
+         typeof body.model!=='string'||typeof body.parent!=='string'||typeof body.input!=='string'||
+         !body.input||body.input.length>96000||typeof body.prompt!=='string'||body.prompt.length>9000)throw Error(changed);
+      const provider=body.parent.split('/')[0];
+      if(!provider||!body.model.startsWith(provider+'/'))throw Error(changed);
+      const listing=await catalog(sid,'models');
+      const model=listing.models.find(m=>m.id===body.model);
+      if(!model||body.effort&&!model.efforts.includes(body.effort))throw Error('输入建议设置无效');
+      const check=async()=>{
+        const projected=await bounded(ctx.sessionController.projections({sessionId:sid},signal()));
+        const latest=normalize(await find(sid));
+        if(projected.asOfSeq!==body.seq||latest.status!=='idle'||latest.requests.length||
+           latest.goal?.status==='active'||latest.model!==body.parent||llm!==suggestions())throw Error(changed);
+      };
+      await check();
+      const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),20000);
+      let text='',complete=false;
+      try{
+        for await(const part of llm.stream({provider,model:body.model.slice(provider.length+1),
+          system:body.prompt,messages:[{role:'user',content:[{type:'text',text:body.input}]}],
+          maxTokens:1024,...body.effort?{reasoningEffort:body.effort}:{},signal:abort.signal})){
+          if(part.type==='text-delta')text+=part.text;
+          if(text.length>8192||part.type==='tool-call-delta')throw Error();
+          if(part.type==='finish'){complete=part.reason?.kind==='stop';break;}
+        }
+        if(!complete)throw Error();
+      }catch{throw Error('暂时无法生成输入建议');}
+      finally{clearTimeout(timer);abort.abort();}
+      await check();
+      return {text};
+    }
     if(action==='catalog')return catalog(sid,body.section||'all');
     if(action==='tasks')return {tasks:tasks(row)};
     if(action==='stop-task'){
@@ -378,7 +418,17 @@ export async function apply(ctx,config){
     if(action==='stop'){await ctx.sessionController.cancel({sessionId:sid});return {status:'accepted'};}
     if(action==='send'){
       if(body.attachments?.length||body.resolvedFiles?.length)throw Error('此应用的消息附件仅支持图片；其他文件请使用文件传输。');
-      let text=body.text||'';if(body.plugins?.length){const c=await catalog(sid,'plugins');if(body.plugins.some(id=>!c.skills.some(s=>s.id===id&&s.selectable!==false)))throw Error('插件已不可用');text='请使用以下已安装技能：'+body.plugins.join(', ')+'\n\n'+text;}
+      let text=body.text||'';
+      if(body.plugins!=null&&!Array.isArray(body.plugins))throw Error('插件已不可用');
+      if(body.plugins?.length){
+        const selected=[...new Set(body.plugins)];
+        if(selected.length>8)throw Error('最多选择 8 个 Skill');
+        const current=await catalog(sid,'skills');
+        const offered=new Set(current.skills.filter(s=>s.selectable).map(s=>s.id));
+        if(selected.some(id=>!offered.has(id)))throw Error('技能已不可用，请刷新后选择');
+        // Harness reads whitespace-delimited skill gestures in user text blocks.
+        text=selected.map(id=>'/'+id).join(' ')+(text?'\n\n'+text:'');
+      }
       const content=text?[{type:'text',text}]:[];
       for(const image of body.resolvedImages||[]){const match=/^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/]+={0,2})$/.exec(image.url);if(!match)throw Error('图片格式无效');content.push({type:'image',mediaType:match[1],data:match[2],...(image.name?{name:image.name}:{})});}
       if(!content.length)throw Error('请输入内容');
@@ -393,7 +443,7 @@ export async function apply(ctx,config){
     const credential=String(req.headers.authorization||'').replace(/^Bearer /,'');const a=Buffer.from(credential),b=Buffer.from(token);
     if(req.method!=='POST'||req.url!=='/mobile'||req.headers.origin||a.length!==b.length||!timingSafeEqual(a,b)){res.writeHead(403);res.end();return;}
     let size=0,chunks=[];for await(const chunk of req){size+=chunk.length;if(size>maxRequestBytes)throw Error('请求过大');chunks.push(chunk);}const {action,sid,body={}}=JSON.parse(Buffer.concat(chunks));
-    const mutating=['create','fork','rename','archive','stop','send','respond','settings','resume','work-mode','goal','compact','stop-task'].includes(action)||(action==='access'&&Boolean(body?.mode))||(action==='organization'&&body?.operation==='set-project');
+    const mutating=['create','fork','rename','archive','stop','send','respond','settings','resume','work-mode','goal','compact','stop-task','prediction'].includes(action)||(action==='access'&&Boolean(body?.mode))||(action==='organization'&&body?.operation==='set-project');
     if(mutating&&quitting)throw Error('Harness 正在退出，请稍后重试');
     let result;
     if(mutating)activeMutations++;

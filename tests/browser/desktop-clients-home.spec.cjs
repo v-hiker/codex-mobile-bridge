@@ -55,12 +55,13 @@ async function openClients(page, browserName) {
     const inventory = () => ({clients:structuredClone(clients),gatewayRunning:snapshot.runtime.running,inventoryAvailable:true,
       ...(fixture.windowsSession?{windowsSession:fixture.windowsSession}:{})});
     const deferred = kind => new Promise(resolve => { fixture['release'+kind] = resolve; });
-    window.fixture = {snapshot,clients,account,calls,capabilities,csp:[],
+    window.fixture = {snapshot,clients,account,calls,capabilities,csp:[],opened:[],
       publish: () => publish({snapshot:structuredClone(snapshot)}),
       pushClients: () => publish({clients:true}),
     };
     window.bridgeDesktop = {
       platform:'win32',
+      open:async url=>fixture.opened.push(url),
       onEvents: callback => { publish = callback; return () => {}; },
       snapshot:async () => structuredClone(snapshot),
       language:async () => 'zh-CN',
@@ -69,6 +70,7 @@ async function openClients(page, browserName) {
       accounts:async request => {
         calls.accounts.push(request);
         if(request.action==='quotaContinuation')return {enabled:false,tasks:[]};
+        if(request.action==='geminiReset')return fixture.resetAnnouncement||{enabled:false};
         return {activeId:account.id,current:{name:account.name,kind:account.kind,status:'ready'},loginAccount:structuredClone(account),
           accounts:[structuredClone(account)],desktopRuntime:{supported:true,configured:true},canManageDesktop:true,...fixture.accountState};
       },
@@ -523,6 +525,69 @@ test('desktop enrollment discards a previous profile draft and ignores late sele
   await expect(box.locator('input[type=password]')).toHaveValue('');
   await expect(box.locator('form input').nth(1)).toHaveValue('');
   expect(await page.evaluate(()=>fixture.calls.accounts.filter(v=>['switch','login','import','addApi'].includes(v.action)))).toEqual([]);
+  await done();
+});
+
+for(const kind of ['api','chatgpt'])test('desktop saves the unsaved Codex '+kind+' from its current row',async ({page,browserName})=>{
+  const done=await openClients(page,browserName);
+  await page.evaluate(kind=>{
+    const original=window.bridgeDesktop.accounts;
+    const current={name:'Unsaved',status:'ready',kind,id:null};
+    const state=fixture.accountState={current,managementRevision:'shown',externalChange:false,activeId:null,loginAccount:null};
+    window.bridgeDesktop.accounts=async request=>{
+      if(request.action==='scanCurrent')state.discovery={candidates:[
+        {kind,name:'Unsaved',id:'candidate',canImport:true,baseUrl:'https://example.invalid/v1',model:'m'}]};
+      if(request.action==='import'){
+        state.current={...current,id:'saved'};state.activeId='saved';state.accounts=[state.current];
+      }
+      return original(request);
+    };
+  },kind);
+  await row(page,'codex').locator('[data-manage-client]').click();
+  const current=page.locator('#accounts-content .accounts-current');
+  const button=current.getByRole('button',{name:'保存当前接入'});
+  await expect(current).toContainText('未保存到列表');
+  const actions=()=>page.evaluate(()=>fixture.calls.accounts.filter(r=>!['list','details','quotaContinuation'].includes(r.action)));
+  expect(await actions()).toEqual([]);
+  await button.click();
+  if(kind==='api'){
+    const form=page.locator('#accounts-content .enroll-panel form:visible');
+    await expect(form.locator('input[type=password]')).toHaveValue('');
+    await expect(form.locator('input[type=password]')).toBeDisabled();
+    await form.getByRole('button',{name:'保存配置'}).click();
+  }
+  await expect(button).toBeHidden();
+  await expect(current).not.toContainText('未保存到列表');
+  const calls=await actions();
+  expect(calls.map(r=>r.action)).toEqual(['scanCurrent','import']);
+  expect(calls[0]).toMatchObject({kind,revision:'shown',entry:'desktop'});
+  expect(calls[1].candidateId).toBe('candidate');
+  await done();
+});
+
+test('desktop saves a separate official login without switching the active Codex API',async ({page,browserName})=>{
+  const done=await openClients(page,browserName);
+  await page.evaluate(()=>{
+    const original=window.bridgeDesktop.accounts;
+    const api={name:'My API',status:'ready',kind:'api',id:'api',baseUrl:'https://example.invalid',model:'m'};
+    const login={name:'Personal',kind:'chatgpt',id:'current-login',transient:true,accountKey:'login'};
+    const state=fixture.accountState={current:api,activeId:api.id,accounts:[api],loginAccount:login,managementRevision:'shown'};
+    window.bridgeDesktop.accounts=async request=>{
+      if(request.action==='scanCurrent')state.discovery={candidates:[{...login,id:'candidate',canImport:true}]};
+      if(request.action==='import')state.loginAccount={...login,id:'official',transient:false};
+      return original(request);
+    };
+  });
+  await row(page,'codex').locator('[data-manage-client]').click();
+  const panel=page.locator('#accounts-content');
+  const button=panel.getByRole('button',{name:'保存当前账号',exact:true});
+  await expect(panel.getByRole('button',{name:'保存当前接入'})).toBeHidden();
+  await button.click();
+  await expect(button).toBeHidden();
+  await expect(panel.locator('.accounts-current')).toContainText('My API');
+  const calls=await page.evaluate(()=>fixture.calls.accounts.filter(r=>['switch','scanCurrent','import'].includes(r.action)));
+  expect(calls.map(r=>r.action)).toEqual(['scanCurrent','import']);
+  expect(calls[0]).toMatchObject({kind:'chatgpt',accountKey:'login'});
   await done();
 });
 
@@ -1107,6 +1172,36 @@ test('Codex CLI settings keep SSH controls without offering desktop initializati
   await expect(page.locator('[data-client-tab=connection]')).toHaveCount(0);
   await expect(page.locator('[data-client-tab=accounts]')).toHaveAttribute('aria-pressed','true');
   expect(await page.evaluate(()=>fixture.calls.toggle)).toEqual([]);
+  await done();
+});
+
+test('desktop Gemini announcement uses one gateway request on the Antigravity accounts tab',async({page,browserName},info)=>{
+  const done=await openClients(page,browserName);
+  await page.evaluate(()=>{
+    fixture.clients.push({id:'antigravity',icon:'antigravity',name:'Antigravity',installed:true,configured:true,capabilities:{accounts:true,management:true}});
+    fixture.providerState={antigravity:{accounts:[],activeIds:[],capabilities:{addApi:false}}};
+    fixture.resetAnnouncement={enabled:true,reminder:false,state:'ready',
+      updatedAt:Date.now()/1000,announcement:{at:Date.now()/1000,scope:'all',text:'Gemini quota is resetting.',
+        translation:{locale:'zh',text:'Gemini 额度正在重置。'},url:'https://x.com/example/status/12345'}};
+    fixture.pushClients();
+  });
+  await row(page,'antigravity').locator('[data-manage-client]').click();
+  const card=page.locator('[data-client-config=antigravity] .accounts-global-reset');
+  await expect(card).toBeVisible();
+  await expect(card).toContainText('所有方案');
+  await expect(card).not.toContainText('待人工复核');
+  const post=card.locator('.accounts-global-announcement');
+  await expect(post).toContainText('Gemini 额度正在重置。');
+  await post.getByRole('button',{name:'查看原文'}).click();
+  await expect(post).toContainText('Gemini quota is resetting.');
+  await post.getByRole('button',{name:'查看译文'}).click();
+  await expect(post).toContainText('Gemini 额度正在重置。');
+  await expect(post.locator('.accounts-global-expand')).toBeHidden();
+  await post.locator('a').click();
+  await card.locator('.accounts-global-source a').click();
+  expect(await page.evaluate(()=>fixture.opened)).toEqual(['https://x.com/example/status/12345','https://gemini-resets.com/zh-CN?ref=gh-codex-mobile-bridge']);
+  expect(await page.evaluate(()=>fixture.calls.accounts.filter(request=>request.action==='geminiReset'))).toEqual([{action:'geminiReset',check:'open'}]);
+  await page.screenshot({path:info.outputPath('desktop-gemini-reset.png')});
   await done();
 });
 

@@ -1,5 +1,253 @@
-<a id="v224-preview1"></a>
+## v2.2.4-preview.5 · 输入建议、回复朗读与远程连接体验升级
+<a id="v224-preview5"></a>
+
+### 接着写，也可以听回复
+
+- 输入框为空时，优先显示当前会话已有的输入建议。看到建议后按空格即可填入，编辑后再自行发送。输入法正在组词、已有草稿、附件、引用或技能时，建议会让开。
+- 在工具面板点「生成输入建议」可按需生成一次，可能消耗模型额度。可用模型和选项因接入方式而异，提示词可按应用或账号设置。感谢 [@pcj1997](https://github.com/pcj1997) 在 [#352](https://github.com/try2love/codex-mobile-bridge/pull/352) 中贡献 Codex 消息预测、输入法处理和共享中继支持。
+- 点回复旁的「朗读」，用本机系统声音听正文，支持暂停、跳转和调速。自动朗读默认关闭，开启后只读当前可见会话中新完成的回复。切换会话或退到后台就会停止。
+
+### 电脑连接与文件
+
+- 同一台手机经验证的登录记录会合并显示，解除绑定前可查看影响范围。手机显示实际连接的网关地址，临时隧道中断后可查看下次重试时间。
+- 修复部分云连接收不到新消息、回复图片无法加载和附件下载失败的问题。更新接入组件时保留正在运行的客户端，等下次正常启动再启用新版。
+- 在支持的本地 Antigravity、Claude Code 和 DeepSeek Harness 会话中，即使没有打开项目，也可选择电脑上的文件和文件夹。Cowork 限于已授权的挂载目录。ZCode 只支持文件，确认后才会发送文件内容，最多 10 个文件、合计 20 MiB。
+- 发送进度直接显示在聊天中。改进任务完成状态和用时显示，减少切换聊天时重复查询额度，已启用的 Fast 模式显示在模型名前。
+
+### 升级提示
+
+请先备份网关数据，再更新电脑端并覆盖安装同渠道手机 App。Preview 4 已验证的手机可继续使用原绑定。从更早版本升级时，若手机显示六位码，请在电脑「登录与设备 → 登录设备」选择「确认原手机」。自建共享中继如需使用输入建议，请一并更新中继。
+
+手机构建号 **177**，iOS 显示版本 **2.2.4**。iOS 和鸿蒙提供未签名安装包与源码，覆盖安装请沿用原签名。
+
+**v2.2.3 仍为最新稳定版。** 预览版保存会话筛选或分组后，用 v2.2.3 打开同一数据目录可能导致网关启动失败。需要随时退回稳定版的用户，建议暂留 v2.2.3。
+
+### English
+
+#### Input suggestions and read-aloud
+
+- An empty composer shows an existing suggestion from the current conversation when available. Press Space to insert it, then edit and send it yourself. Suggestions stay out of the way during IME composition or when a draft, attachment, reference or skill is present.
+- Choose **Generate input suggestion** in the tools panel to request one suggestion. This may use model credits. Options vary by client, and you can customize prompts by app or account. Thanks to [@pcj1997](https://github.com/pcj1997) for Codex message prediction, IME handling and shared relay support in [#352](https://github.com/try2love/codex-mobile-bridge/pull/352).
+- Use **Read aloud** beside a reply to listen with a local system voice. Pause, seek or adjust the speed. Automatic reading is off by default. When enabled, it reads only newly completed replies in the visible conversation. Switching chats or leaving the app stops playback.
+
+#### Connections and files
+
+- Verified sign-ins from the same phone are grouped together. Review which connections will be affected before unlinking. The phone shows the connected gateway address, and temporary tunnels show when they will retry.
+- Fixed missing live updates on some cloud connections, inline images that would not load and failed attachment downloads. Connector updates take effect on the next normal launch so active clients can keep working.
+- Supported local Antigravity, Claude Code and DeepSeek Harness sessions can reference files and folders on the computer without an open project. Cowork is limited to authorized mounts. ZCode accepts files only and asks for confirmation before sending their contents, up to 10 files and 20 MiB total.
+- Track pending sends in the conversation. Completion status and elapsed time are more accurate, switching chats reuses recent quota readings, and the model name now shows when Fast mode is active.
+
+#### Upgrading
+
+Back up your gateway data, update the computer, then install the phone app over the same channel. Phones verified on Preview 4 keep their pairing. If a phone upgrading from an earlier version shows a six-digit code, confirm the original phone under signed-in devices on the computer. Update self-hosted shared relays to use input suggestions.
+
+Mobile build **177**. iOS displays **2.2.4**. iOS and HarmonyOS packages are unsigned and include separate source archives. Use your existing signing identity for in-place upgrades.
+
+**v2.2.3 remains the latest stable release.** After you save conversation filters or groups in Preview, opening the same data directory in v2.2.3 may prevent the gateway from starting. Stay on v2.2.3 if you need immediate rollback.
+
+## v2.2.4-preview.4 · 长回复按需同步，局域网直连升级为 HTTPS
+<a id="v224-preview4"></a>
+
+**请同时更新电脑端和手机 App。** 先备份网关数据，更新电脑端，再覆盖安装手机 App。打开原来的电脑时，如果手机显示六位确认码，请在电脑「登录与设备 → 登录设备」选择原手机，点击「确认原手机」，输入手中这台手机显示的数字。绑定已撤销、已过期或设备密钥丢失时，请重新配对。
+
+### 长会话阅读与离线使用
+
+- Codex、Claude、DeepSeek、ZCode 和 Antigravity 会复用已核对的正文。长回复仍在输出时，手机可以只接收新增部分。重新打开聊天时，缺少的内容按需补读。
+- 修复超长回复末尾显示不全、上翻历史遇到大记录时无法继续，以及部分 Claude 本地和 SSH 会话翻页遗漏消息的问题。
+- 修复 Windows 上翻阅 Antigravity 大型会话时误报“历史读取期间发生变化”的问题。
+- 修复离线上下文反复保存和 Android 离线聊天截屏全黑的问题。跳过提问时保留草稿，任务用时从原始提问开始估算。
+
+### 连接与设备验证
+
+- 局域网直连使用 HTTPS，手机 App 扫码时核对电脑证书。远程登录增加设备密钥验证，支持在同一台电脑的已验证入口之间切换。局域网监听异常时，网关会尝试自动恢复。
+- 浏览器请使用受信任的 HTTPS 入口，原登录可能需要重新验证。自建反向代理请保留原始 Host、`X-CMB-Device` 和 WebSocket 子协议，并在网关配置可信代理。源码用户请更新 `requirements-relay.txt` 中的依赖。
+
+### 模型与客户端
+
+- 思考强度跟随当前账号和模型的可用选项。修复部分模型开关 Fast 时保存失败的问题。桌面设置稍后返回时，已手动修改的选项会保留。
+- 改进 Claude 1M 模型识别、API 报错显示和会话列表读取。Antigravity App 的审批跟随原生会话，改进新版 Linux AppImage、Windows 免安装版和 macOS 应用链接的识别。
+- 可在「外观与显示」开启 Gemini 重置动态。展开公告即可查看原帖，来源提供中文译文时可切换原文。
+
+感谢 [@GoTop](https://github.com/GoTop) 贡献离线保存、Claude 历史、会话列表与模型相关改进（#340、#345、#346、#347、#349），感谢 [@windowmmk](https://github.com/windowmmk) 补充新版 Antigravity Linux AppImage 识别（#351）。
+
+### 安装与回退
+
+手机构建号 **176**，iOS 显示版本 **2.2.4**。iOS 和鸿蒙提供未签名安装包及源码，覆盖安装请沿用原签名。Android 旧测试包如未提示更新，请下载本页同渠道 APK 覆盖安装，保留应用数据。
+
+**v2.2.3 仍为最新稳定版。** 预览版保存会话筛选或分组后，用 v2.2.3 直接打开同一数据目录可能导致网关启动失败。需要随时退回稳定版的用户，建议暂留 v2.2.3。
+
+### English
+
+**Update both the gateway and the mobile app.** Back up your gateway data, update the computer first, then install the mobile update in place. If your phone shows a six-digit code, select the original phone under the gateway’s signed-in devices, choose the option to confirm it and enter the code shown on your own phone. Pair again if the binding expired, was revoked or lost its device key.
+
+#### Long conversations and offline reading
+
+- Codex, Claude, DeepSeek, ZCode and Antigravity reuse verified text. While a long reply grows, the phone can fetch just the new text. Reopening a chat retrieves missing sections as needed.
+- Fixed clipped endings, stalled history loading on large records and missing messages when paging through local or SSH Claude sessions.
+- Fixed a false “history changed while reading” error when paging through large Antigravity sessions on Windows.
+- Fixed repeated offline saves and black screenshots in offline Android chats. Skipping a question preserves the draft. Elapsed time is estimated from the original prompt.
+
+#### Connections and device verification
+
+- Direct LAN connections use HTTPS. The mobile app verifies the computer’s certificate when you scan the pairing code. Remote sign-in now verifies a device key. Switch between verified routes to the same computer. The gateway attempts to restore a stalled LAN listener automatically.
+- Use a trusted HTTPS address in browsers. You may need to sign in again. Reverse proxies must forward the original Host, `X-CMB-Device` and WebSocket subprotocols. Configure trusted proxies in the gateway. For source installations, update dependencies from `requirements-relay.txt`.
+
+#### Models and clients
+
+- Reasoning effort follows the options available for your account and model. Fixed failures when toggling Fast on some models. Late desktop settings preserve your edits.
+- Improved Claude 1M model matching, API error display and session list loading. Antigravity App approvals stay with the native session. Improved detection of renamed Linux AppImages, portable Windows installs and linked macOS apps.
+- Enable Gemini reset announcements in display settings. Expand a post to visit the source or switch between the original and a Chinese translation when available.
+
+Thanks to [@GoTop](https://github.com/GoTop) for offline saving, Claude history, session list and model improvements (#340, #345, #346, #347, #349), and [@windowmmk](https://github.com/windowmmk) for Antigravity Linux AppImage detection (#351).
+
+#### Installation and rollback
+
+Mobile build **176**. iOS displays **2.2.4**. iOS and HarmonyOS downloads include unsigned packages and source code. Keep your signing identity for in-place updates. If an older Android test build does not offer the update, install the matching APK from this page over your existing app.
+
+**v2.2.3 remains the latest stable release.** After a preview saves session filters or grouping, v2.2.3 may fail to start with the same data directory. Stay on v2.2.3 if you need to switch back immediately.
+
+## v2.2.4-preview.3 · 文件修改审阅、离线查看与工具等待倒计时
+<a id="v224-preview3"></a>
+
+在手机上点开一轮对话里改过的文件，就能对照新增和删除的内容。想知道一行代码为什么改，可以向上或向下展开当时的上下文。工具还在等待时，收起执行过程也能看到剩余时间。
+
+### 在对话中逐个查看文件修改
+
+- **从文件列表打开修改详情。** Codex、Claude、DeepSeek、ZCode 和 Antigravity 都支持按文件查看有记录的修改。修复长对话翻页后部分修改详情为空或显示不全的问题。
+- **展开修改前后的代码。** 能确认文件当时的版本时，可以继续展开上下文，或查看当时的完整文件。历史记录只有片段时，只显示能核实的内容，避免混入后来写入的代码。
+- **离线继续阅读。** 新版 Android、iOS 和鸿蒙 App 会保存在线打开过的修改片段。断网后仍可查看已保存的部分，尚未加载的内容需要联网后再打开。读完整份修改后可以复制。
+
+### 工具等待倒计时
+
+- 工具明确给出等待时长和开始时间时，聊天中会显示剩余时间。展开执行过程仍可查看原始命令。
+- 手机短暂断网时，最近一次运行的任务会继续估算用时和剩余等待时间。回到前台时重新计算，恢复连接后同步实际进度。倒计时归零只表示预定等待时间已到，任务是否完成以工具返回的状态为准。
+
+### 精简斜杠菜单
+
+- 输入 `/` 时，Codex、Claude、DeepSeek、ZCode 和 Antigravity 不再逐项列出技能。点左下角的「＋」或输入 `/skills`，都能打开同一个技能选择器。Antigravity 的系统指令和工作流仍在菜单里。
+- 记得技能名时，仍可直接输入支持的完整名称。如果查询期间改了草稿或切换了会话，稍后返回的结果不会覆盖新输入或触发发送。
+
+### 桌面连接
+
+- 修复关闭 Claude Desktop 连接时，较晚返回的消息确认可能干扰断开连接的问题。
+- 修复 macOS 上解除 Codex 接管时，网关可能误报登录启动配置已更改、无法完成清理的问题。
+
+### 升级提示
+
+建议先更新网关，再覆盖安装手机 App。离线查看文件修改需要新版 App。如果仍显示旧页面，请选择「更多 → 刷新页面」。手机构建号 **174**，iOS 显示版本 **2.2.4**。iOS 和鸿蒙提供未签名安装包及源码，覆盖安装请沿用原签名。
+
+如果安装了 Android Test 172（`2.2.4-preview.2026122103`），应用内检查更新不会提示本版。请下载本页的 Android APK 直接覆盖安装，无需卸载或清除数据。
+
+**v2.2.3 仍为最新稳定版。** 试用前请备份网关数据。预览版保存会话筛选或分组后，直接用 v2.2.3 打开同一数据目录可能导致网关启动失败。需要随时退回稳定版的用户，建议暂留 v2.2.3。
+
+### English
+
+Tap a file in a conversation to compare additions and deletions. Expand the surrounding lines to see what the code looked like at the time. When a tool pauses, you can see how much time is left even with the steps collapsed.
+
+#### Review changes file by file
+
+- **Open a file from the list of changes.** Review recorded edits from Codex, Claude, DeepSeek, ZCode and Antigravity. This fixes missing or incomplete changes when loading older pages in long conversations.
+- **Read the surrounding code.** When the historical version can be verified, expand the lines above and below an edit or view the entire file as it was then. If only a fragment is available, the viewer shows the verified portion and leaves out later edits.
+- **Keep reading offline.** The updated Android, iOS and HarmonyOS apps save the parts of a change you open online. You can revisit those parts offline and load the rest after reconnecting. Copy the full change once it has finished loading.
+
+#### Tool countdowns
+
+- When a tool provides a clear wait duration and start time, the chat shows the time remaining. Expand the steps to see the original command.
+- If your phone loses its connection, elapsed time and the countdown for the latest active task continue as estimates. The app recalculates them when you return and syncs progress after reconnecting. At zero, the planned wait has elapsed. The tool still reports when the task actually finishes.
+
+#### A shorter slash menu
+
+- Typing `/` in Codex, Claude, DeepSeek, ZCode or Antigravity no longer lists every skill. Tap **+** or type `/skills` to open the same skill picker. Antigravity system commands and workflows stay in the menu.
+- You can still type a supported skill’s full name. If you edit the draft or switch conversations while the app looks it up, a late result won’t replace your text or send a message.
+
+#### Desktop connections
+
+- Fixed a race where a late message acknowledgement could interfere with disconnecting from Claude Desktop.
+- Fixed an issue on macOS where disabling Codex integration could leave its login item in place because the gateway mistook a read for a configuration change.
+
+#### Upgrading
+
+Update the gateway first, then install the mobile update in place. Offline file review requires the updated app. If you still see the old interface, choose More → Reload page. Mobile build **174**. iOS displays **2.2.4**. The iOS and HarmonyOS downloads include unsigned packages and source code. Keep your existing signing identity.
+
+If you installed Android Test 172 (`2.2.4-preview.2026122103`), the in-app updater will not offer this release. Download the Android APK from this page and install it over the existing app. Keep your app data in place.
+
+**v2.2.3 remains the latest stable release.** Back up your gateway data before trying this preview. After the preview saves session filters or grouping, v2.2.3 may fail to start with the same data directory. Stay on v2.2.3 if you need an immediate return to stable.
+
+## v2.2.4-preview.2 · Antigravity 原生交互增强、Codex 连接恢复与聊天体验优化
+<a id="v224-preview2"></a>
+
+在手机上用 Antigravity 时，可以先开侧聊追问，也可以在撤销前看清哪些文件会受影响。切回正在生成的对话时，网关会补读最新内容，长回复也能保持在刚才读到的位置。
+
+### Antigravity
+
+- **在主对话旁追问。** 用 `/btw` 发起侧聊，之后还能回来继续提问。主对话里的草稿会保留，也可以从已有对话创建分支。
+- **撤销前先看范围。** 查看受影响的消息和文件，选择只撤销对话，或同时回退文件。范围不完整时，页面会提示你到原客户端核实。
+- **查看计划和回复详情。** 打开实施计划、任务清单和完成说明，把反馈加入草稿。每条回复按原生记录显示模型和思考强度。
+- **单独设置当前会话的权限。** 主会话可切换本地权限或恢复继承，与网关审批分开显示。侧聊中的权限仅供查看。
+
+### Codex 接入与快捷指令
+
+- Codex 在外部重启后，网关会重新核对连接。若本次启动未加载接入组件，页面会提示你检查桌面任务后再初始化。桌面端可以分开保存官方登录和 API 接入，保存官方登录时保留正在使用的 API。
+- 快捷指令新增中文说明，按当前会话列出可用指令与技能。Claude 支持每条消息调用一个原生技能。
+
+### 聊天加载与阅读
+
+- **回到聊天后继续接收回复。** 修复切换网络或从后台返回时，会话列表正常更新、正文却留在旧内容或空白页的问题。读取超时后可以点「重试」，草稿会保留，已发送的消息不会因此重发。
+- **长回复保持阅读位置。** 在底部阅读时继续跟随输出。上翻后再从列表返回，或加载更早的执行步骤时，尽量保持在你正在读的段落。
+- **新增「设置 → 会话读取诊断」。** 如果正文再次卡住，请先保留当前页面，重试一次后复制摘要。最近 64 条状态和计时仅保存在当前页面内存中，不含聊天原文、地址、账号或会话标识，不会自动上传。刷新页面会清空记录。
+
+### Windows 与 WSL
+
+- **改善 Codex 原生接入。** 修复 Microsoft Store 更新后，多个启动入口指向同一程序时网关可能无法重新连接的问题。改进运行时识别和退出确认，避免重复发出结果未明的退出请求。
+- **减少后台 PowerShell 启动。** 网关查找桌面客户端和 Antigravity 时，仅需进程路径的查询优先使用 Windows 原生接口。感谢 [@dzrdzrdzr](https://github.com/dzrdzrdzr) 的 [PR #337](https://github.com/try2love/codex-mobile-bridge/pull/337)。
+- **按需启动 WSL。** 已停止的发行版也会出现在列表中。设置网关密码后，可在电脑端「客户端与接入」或手机端「应用管理」选择发行版，点击「启动并扫描」查找 Codex 和 Claude Code。普通刷新不会启动发行版。
+
+### 升级提示
+
+建议先更新网关，再覆盖安装手机 App。如果仍显示旧页面，请在手机上选择「更多 → 刷新页面」。iOS 和鸿蒙提供未签名安装包及源码，覆盖安装请沿用原签名。手机构建号 **173**，iOS 显示版本 **2.2.4**。
+
+如果安装了 Android Test 172（`2.2.4-preview.2026122103`），应用内检查更新不会提示本版。请下载本页的 Android APK 直接覆盖安装，无需卸载或清除数据。
+
+**v2.2.3 仍为最新稳定版。** 试用前请备份网关数据。预览版保存会话筛选或分组后，直接用 v2.2.3 打开同一数据目录可能导致网关启动失败。需要随时退回稳定版的用户，建议暂留 v2.2.3。
+
+### English
+
+Ask a follow-up in an Antigravity side chat or review the files an undo would affect, right from your phone. When you return to an active conversation, the gateway catches up on new content and keeps your place in long replies.
+
+#### Antigravity
+
+- **Ask a side question.** Start a side chat with `/btw` and return to it later without losing your main draft. You can also branch from an existing conversation.
+- **Preview an undo.** Review affected messages and files, then undo the conversation alone or include file changes. If the preview is incomplete, the app prompts you to check the original client.
+- **Review plans and replies.** Open implementation plans, task lists and completion summaries. Add feedback to your draft and see the model and reasoning effort recorded for each reply.
+- **Set permissions per conversation.** Change local permissions on the main chat or restore inherited settings. Gateway approvals appear separately. Side chat permissions are read-only.
+
+#### Codex connections and commands
+
+- The gateway rechecks its connection when Codex restarts externally. If the app started without the integration, you can review desktop tasks before initializing it. The desktop panel lets you save an official sign-in separately while keeping the active API connection.
+- Slash commands now have Chinese descriptions. The menu shows commands and skills available in the current session. Claude supports one native skill per message.
+
+#### Chat loading and reading
+
+- **Catch up when you return.** Fixed cases where the conversation list refreshed but the chat stayed blank or out of date after a network change or a switch back to the app. Retry a stalled read without losing your draft or resending a message.
+- **Keep your place in long replies.** Text already on screen stays visible as new chunks arrive. The view follows the latest output at the bottom and preserves your reading position when you scroll up, reopen a chat or load earlier steps.
+- **Diagnose a stalled chat.** Before reloading the page, retry once and copy the summary from Settings → Chat loading diagnostics. The page keeps the latest 64 status and timing events in memory. The summary excludes chat text, addresses, accounts and session IDs. Nothing is uploaded automatically. Reloading clears the report.
+
+#### Windows and WSL
+
+- **Reconnect to Codex after Microsoft Store updates.** The gateway identifies the default app when several launch entries share one executable. It also checks the active runtime and avoids repeating a quit request while its outcome is unknown.
+- **Fewer background PowerShell launches.** Desktop client and Antigravity scans use native Windows APIs when only process paths are needed. Thanks to [@dzrdzrdzr](https://github.com/dzrdzrdzr) for [PR #337](https://github.com/try2love/codex-mobile-bridge/pull/337).
+- **Start WSL on demand.** Stopped distributions appear in the list. With password protection enabled, select a distribution and choose Start and scan to find Codex and Claude Code. Refreshing the list leaves stopped distributions alone.
+
+#### Upgrade notes
+
+Update the gateway first, then install the mobile update in place. If you still see the old interface, choose More → Reload page. The iOS and HarmonyOS downloads include unsigned packages and source code. Keep your existing signing identity. Mobile build **173**. iOS displays **2.2.4**.
+
+If you installed Android Test 172 (`2.2.4-preview.2026122103`), the in-app updater will not offer this release. Download the Android APK from this page and install it over the existing app. Keep your app data in place.
+
+**v2.2.3 remains the latest stable release.** Back up your gateway data before trying this preview. After the preview saves session filters or grouping, v2.2.3 may fail to start with the same data directory. Stay on v2.2.3 if you need an immediate return to stable.
+
 ## v2.2.4-preview.1 · 多账号接入、远程会话与网关体验升级
+<a id="v224-preview1"></a>
 
 现在可以先在网关里添加账号，等手头的任务结束后再切换。用手机接续电脑上的 Codex SSH 聊天、查看 Antigravity 任务和翻阅长对话也更方便了。**建议网关与手机 App 配套更新。**
 

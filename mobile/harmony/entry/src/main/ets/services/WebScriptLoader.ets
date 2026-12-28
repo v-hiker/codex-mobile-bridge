@@ -6,7 +6,7 @@ export class WebScriptLoader {
   static load(context: common.Context, token: string, language: string, base: string, includeOffline: boolean = true,
     connectionName: string = '', routeBound: boolean = false): string {
     const decoder = util.TextDecoder.create('utf-8', { ignoreBOM: true });
-    let script = '';
+    let script = includeOffline ? 'window.BridgeMobileCapabilities=Object.freeze({fileDownload:true});\n' : '';
     const names = ['channel-link.js', 'offline-shell/native-list.js', 'mobile-ui.js', 'mobile-clipboard.js', 'mobile-system-bars.js'];
     if (includeOffline) { names.push('mobile-offline.js'); }
     for (const name of names) {
@@ -19,8 +19,9 @@ export class WebScriptLoader {
     const downloadSource = decoder.decodeToString(context.resourceManager.getRawFileContentSync('mobile-download.js'));
     script += downloadSource.split('__BRIDGE_CLIPBOARD_TOKEN__').join(token) + '\n';
     // Password login can finish after onPageEnd, even when offline history is disabled.
-    script += 'document.addEventListener("bridge-authenticated",()=>window.prompt(' +
-      JSON.stringify('codexbridge-channels:' + token) + ',"authenticated"));\n';
+    script += 'const saveSession=()=>window.prompt(' + JSON.stringify('codexbridge-channels:' + token) + ',"authenticated");' +
+      'document.addEventListener("bridge-direct-binding",saveSession);' +
+      'document.addEventListener("bridge-authenticated",()=>{if(!window.BridgeDirect?.bound)saveSession()});\n';
     // A document-start rule may also match a frame. Only the chosen top-level
     // gateway document receives the secret or the native layout marker.
     return '(function(){if(window!==window.top)return;const base=' + JSON.stringify(base) +

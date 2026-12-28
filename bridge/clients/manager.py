@@ -24,7 +24,8 @@ from bridge.features.sessions.offline_delivery import (
     DeliveryBlocked, admit as admit_delivery, fingerprint as delivery_fingerprint, proof as delivery_proof, require_intent)
 from bridge.clients.claude.accounts import ClaudeLoginDatabaseUnavailable
 from bridge.clients.deepseek.adapter import DeepSeek, BRIDGE_REVISION, LIFECYCLE_REVISIONS, UPDATE_REASON
-from bridge.clients.errors import BridgeUnavailable, TaskStateUnavailable, ResumePreflightBlocked
+from bridge.clients.errors import (BridgeUnavailable, HistoryPageTooLarge,
+                                   TaskStateUnavailable, ResumePreflightBlocked)
 from bridge.clients.codex.catalog import ModelStore, MODEL_REFRESH_SECONDS
 from bridge.clients.discovery import DISCOVERY_REVISION
 from bridge.features.accounts.draft_identity import draft_identity
@@ -34,17 +35,23 @@ from bridge.platforms.windows import session as windows_session
 from bridge.features.sessions.pins import SessionPins
 from bridge.features.sessions.archive import ArchiveCommands
 from bridge.features.sessions.projects import Projects
-from bridge.features.sessions.timeline import Timeline
+from bridge.features.sessions.timeline import Timeline, content_identity, encoded
+from bridge.features.sessions.stream_json import has_stored_text
+from bridge.features.sessions.tool_images import public_turns
+from bridge.features.sessions.file_changes import PRIVATE_FIELDS, recorded_changes
 from bridge.features.sessions import sync as history_sync
 from bridge.features.sessions.display_metadata import DisplayMetadata, RenameCommands
 from bridge.features.sessions.organization_commands import OrganizationCommands
 from bridge.features.sessions.organization import OrganizationNotSent
+from bridge.features.sessions.suggestions import SuggestionCache
+from bridge.clients import desktop_suggestions
 from bridge.features.sessions.create import project_directory, project_directory_listing
 from bridge.clients.codex.remote import ssh_read, payload
 from bridge.resources import source_text
 
-READS = {'list', 'detail', 'catalog', 'projects', 'create-models', 'account', 'access', 'organization', 'tasks'}
-WRITES = {'send', 'stop', 'settings', 'respond', 'create', 'access', 'resume', 'fork', 'revert', 'pin', 'archive', 'rename', 'organization', 'goal', 'compact', 'stop-task', 'edit-message', 'queue-action'}
+READS = {'list', 'detail', 'catalog', 'projects', 'create-models', 'account', 'access', 'organization', 'tasks',
+         'revert-preview', 'artifact', 'side-chat'}
+WRITES = {'prediction', 'send', 'stop', 'settings', 'respond', 'create', 'access', 'resume', 'fork', 'revert', 'pin', 'archive', 'rename', 'organization', 'goal', 'compact', 'stop-task', 'edit-message', 'queue-action', 'create-side-chat'}
 
 
 CLAUDE_HISTORY_NOTICE = '客户端尚未提供当前可选模型，历史模型仅供查看'
@@ -161,6 +168,25 @@ def _claude_catalog_sources(value, account=None, *, legacy=False):
     return result
 
 
+def _read_detail_page(manager, provider, adapter, binding, body, read, budget):
+    """One cursor, one binding. Only an explicit history size signal may retry."""
+    limit = body.get('historyLimit', 40)
+    while budget:
+        budget -= 1
+        try:
+            return read(body), limit, budget
+        except HistoryPageTooLarge:
+            if type(limit) is not int or not 1 < limit <= 100:
+                raise
+            with manager.read_lock:
+                if (manager.binding_epochs[provider] != binding or
+                        adapter is not None and manager.adapters.get(provider) is not adapter):
+                    raise BridgeUnavailable('客户端状态已变化，请重试') from None
+            limit = max(1, limit // 4)
+            body = {**body, 'historyLimit': limit}
+    return None, limit, 0
+
+
 def _copy_read(value):
     # Native responses are JSON; only containers need copying, not large strings.
     if isinstance(value, dict):
@@ -220,10 +246,12 @@ class DesktopSessions:
         self.startup_thread = None
         self.runtime_preparation_thread = None
         self.runtime_preparation_cancel = threading.Event()
+        self.deepseek_upgrade_timer = None
         self.client_lock = threading.RLock()
         self.client_cache = None
         self.client_snapshot = None
         self.client_snapshot_lock = threading.Lock()
+        self.client_status_event_lock = threading.Lock()
         self.client_refreshing = False
         self.client_refresh_error = False
         self.client_refresh_retry_at = 0
@@ -289,6 +317,7 @@ class DesktopSessions:
         self.history_scans = OrderedDict()
         self.history_views = OrderedDict()
         self.history_cursor_secret = secrets.token_bytes(32)
+        self.suggestion_cache = SuggestionCache()
         self.pending_resumes = {provider: {} for provider in self.locks}
         self.activity = {}
         self.activity_pending = set()
@@ -589,6 +618,17 @@ class DesktopSessions:
                         self.binding_changes[provider] -= 1
 
     @staticmethod
+    def _cowork_root(session):
+        return next((path for path in session.get('folders') or ()
+                     if isinstance(path, str) and Path(path).is_absolute()), None)
+
+    @classmethod
+    def _can_reference_host(cls, provider, session):
+        if provider not in ('antigravity', 'deepseek', 'claude') or session.get('host') not in (None, 'local'):
+            return False
+        return session.get('backend') != 'cowork' or bool(cls._cowork_root(session))
+
+    @staticmethod
     def _composer_capabilities(value):
         caps = value.get('capabilities', (value.get('session') or {}).get('capabilities', {}))
         if isinstance(caps, dict) and type(caps.get('attachments')) is bool:
@@ -601,14 +641,14 @@ class DesktopSessions:
 
     def _read(self, provider, action, sid=None, body=None):
         body = body or {}
-        skip_files = (action == 'detail' and getattr(_HISTORY_SYNC_LOCAL, 'skip_files', False) is True)
+        in_history_scan = (action == 'detail' and getattr(_HISTORY_SYNC_LOCAL, 'in_history_scan', False) is True)
         with self.read_lock:
             if self.closed.is_set():
                 raise BridgeUnavailable('客户端连接已关闭')
             adapter = self.adapters[provider]
             epoch = self.read_epochs[provider]
             binding = self.binding_epochs[provider]
-            key = (provider, id(adapter), epoch, action, sid, json.dumps(body, sort_keys=True), skip_files)
+            key = (provider, id(adapter), epoch, action, sid, json.dumps(body, sort_keys=True), in_history_scan)
             future = self.reads.get(key) if not self.read_changes[provider] else None
             owner = future is None
             if owner:
@@ -617,10 +657,21 @@ class DesktopSessions:
                     self.reads[key] = future
         if owner:
             try:
-                value = self._adapter_call(provider, action, sid, body)
+                if action == 'detail' and not in_history_scan:
+                    # The sync scan already owns its budget across pages. Other
+                    # detail consumers (including notifications) own a single page.
+                    value, _, _ = _read_detail_page(
+                        self, provider, adapter, binding, body,
+                        lambda options: self._adapter_call(provider, action, sid, options), 6)
+                else:
+                    value = self._adapter_call(provider, action, sid, body)
                 if action == 'detail' and isinstance(value, dict):
                     caps = self._composer_capabilities(value)
                     if type(caps.get('attachments')) is bool:
+                        session = value.get('session') or {}
+                        if (caps.get('projectReferences') is True and caps.get('send') is True
+                                and self._can_reference_host(provider, session)):
+                            caps.setdefault('hostReferences', True)
                         value['capabilities'] = caps
                     from bridge.features.sessions.model import desktop_file_attachments, user_display_text
                     for message in value.get('messages', []):
@@ -636,7 +687,7 @@ class DesktopSessions:
                             bind_project_files(self._receipts(adapter), sid, value.get('messages', []),
                                                value.get('session', {}).get('cwd'))
                     self.history_images.bind(provider, sid, value.get('messages', []))
-                    if not skip_files:
+                    if not in_history_scan:
                         from bridge.features.workspace.files import workspace_references
                         value['files'] = workspace_references(value.get('messages', []), value.get('session', {}).get('cwd'), host_files=True)
                     # A truncated tail or any older page can start or end in
@@ -656,13 +707,15 @@ class DesktopSessions:
         # Copy before the last generation check so a slow copy cannot publish
         # a response from an account that was switched in the meantime.
         result = _copy_read(future.result())
-        if action == 'detail' and not skip_files and isinstance(result, dict):
+        if action == 'detail' and not in_history_scan and isinstance(result, dict):
             # Keep private projection inputs in the read cache. Public details can
             # contain independent copies of the same message under each turn.
             for group in [result, *(result.get('turns') or [])]:
                 for message in group.get('messages') or []:
-                    message.pop('_turnFileChanges', None)
-                    message.pop('_turnFileChangesBasis', None)
+                    for field in PRIVATE_FIELDS:
+                        message.pop(field, None)
+            if result.get('turns'):
+                result['turns'] = public_turns(result['turns'])
         with self.read_lock:
             if self.closed.is_set() or self.binding_epochs[provider] != binding or self.adapters.get(provider) is not adapter:
                 raise BridgeUnavailable('客户端状态已变化，请重试')
@@ -787,7 +840,7 @@ class DesktopSessions:
             self.model_capabilities[owned] = (identity, epoch, capabilities)
         return _copy_read(capabilities)
 
-    def _draft_account_identity(self, provider, sid, detail):
+    def _draft_account_identity(self, provider, sid, detail, *, suggestions=None):
         """Use verified account ownership only; unknown routes stay transient."""
         if provider in ('zcode', 'antigravity'):
             return detail.get('draftAccountIdentity', '')
@@ -811,9 +864,17 @@ class DesktopSessions:
                     if (row and row['kind'] == 'api' and
                             profile['origin'].startswith(row['originBase']+':')):
                         key = json.loads(Path(row['secretPath']).read_text(encoding='utf-8')).get('key')
+                        if suggestions is not None:
+                            suggestions['route'] = 'claude-api'
                         return draft_identity('claude', 'local-cli', row['id'], row.get('baseUrl'),
                                               row.get('authScheme'), key) if key and row.get('baseUrl') else ''
                 from bridge.clients.claude.remote_worker import draft_account_identity
+                if suggestions is not None:
+                    from bridge.clients.claude.suggestions import local_owner
+                    owner = local_owner(profile, local.get('cwd'))
+                    if owner:
+                        suggestions['route'] = 'claude-code'
+                        return draft_identity('claude', 'local-cli', owner)
                 owner = draft_account_identity(profile['directory'], local.get('cwd'))
                 if owner:
                     return draft_identity('claude', 'local-cli', owner)
@@ -829,10 +890,15 @@ class DesktopSessions:
                     credential = config.get('inferenceGatewayApiKey')
                     owner = ('api', gateway['id'], endpoint,
                              config.get('inferenceGatewayAuthScheme', 'bearer'), credential) if endpoint and credential else None
+                    if owner and suggestions is not None:
+                        suggestions['savedApi'] = any(item['kind'] == 'api' and item.get('fingerprint') == fingerprint
+                                                      for item in store._index()['accounts'])
                 elif kind == 'official' and fingerprint:
                     row = next((item for item in store._index()['accounts']
                                 if item['kind'] == kind and item.get('fingerprint') == fingerprint), None)
                     owner = ('saved', row['id'], fingerprint) if row else ('current', fingerprint)
+                    if suggestions is not None:
+                        suggestions['official'] = True
                 else:
                     owner = None
             return draft_identity('claude', 'desktop', *owner) if owner else ''
@@ -1704,34 +1770,6 @@ class DesktopSessions:
         return result
 
     @staticmethod
-    def _merge_turn_file_changes(turn, changes, basis='recorded'):
-        existing = turn.get('fileChanges')
-        by_path = {row['path']: dict(row) for row in existing} if isinstance(existing, list) else {}
-        order = list(by_path.keys())
-        for item in changes:
-            if not isinstance(item, dict) or not item.get('path'):
-                continue
-            path = item['path']
-            added = int(item.get('added') or 0)
-            removed = int(item.get('removed') or 0)
-            diff = str(item.get('diff') or '')
-            if path not in by_path:
-                by_path[path] = {'path': path, 'added': added, 'removed': removed, 'diff': diff}
-                order.append(path)
-            else:
-                prev = by_path[path]
-                prev['added'] += added
-                prev['removed'] += removed
-                if diff:
-                    joined = f"{prev['diff']}\n{diff}" if prev['diff'] else diff
-                    if len(joined) > 24000:
-                        joined = joined[:24000].rsplit('\n', 1)[0] + '\n ...（补丁过长，已截断）'
-                    prev['diff'] = joined
-        if by_path:
-            turn['fileChanges'] = [by_path[path] for path in order]
-            turn['fileChangesBasis'] = basis or 'recorded'
-
-    @staticmethod
     def _history_turns(messages, session):
         # Native adapters may expose only one loaded window. Do not invent an
         # older source cursor or connect/resume a writer to obtain one.
@@ -1754,13 +1792,7 @@ class DesktopSessions:
                 turns[-1]['status'] = message['turnStatus']
                 turns[-1]['completionKnown'] = (message.get('turnCompletionKnown') is not False and
                                                message['turnStatus'] in ('completed', 'interrupted', 'failed'))
-            raw_changes = message.get('_turnFileChanges')
-            raw_basis = message.get('_turnFileChangesBasis')
-            normalized = {k: v for k, v in message.items() if k not in ('_turnFileChanges', '_turnFileChangesBasis')}
-            normalized['kind'] = message.get('kind') or message.get('type') or message.get('role', 'unknown')
-            turns[-1]['messages'].append(normalized)
-            if isinstance(raw_changes, list) and raw_changes:
-                DesktopSessions._merge_turn_file_changes(turns[-1], raw_changes, raw_basis)
+            turns[-1]['messages'].append(message)
             for source, target in (('turnStartedAt', 'startedAt'), ('turnCompletedAt', 'completedAt')):
                 if message.get(source) is not None:
                     turns[-1][target] = message[source]
@@ -1769,6 +1801,19 @@ class DesktopSessions:
         for turn in turns:
             if not turn.get('status'):
                 turn['status'] = 'unknown'
+            # Only an explicit failed outcome at the end of a known turn can
+            # resolve an unknown status. Live work and unanswered requests win.
+            tail = turn['messages'][-1]
+            if (turn['id'] != 'history' and turn['status'] == 'unknown' and tail.get('role') == 'error'
+                    and tail.get('status') == 'failed' and (turn is not turns[-1] or
+                    session.get('status') == 'idle' and not session.get('requests'))):
+                turn.update(status='failed', completionKnown=True)
+            changes = recorded_changes(turn['messages'])
+            if changes:
+                turn.update(fileChanges=changes, fileChangesBasis='recorded')
+            turn['messages'] = [{**{k: v for k, v in row.items() if k not in PRIVATE_FIELDS},
+                                 'kind': row.get('kind') or row.get('type') or row.get('role', 'unknown')}
+                                for row in turn['messages']]
         return turns
 
     def sync_watch_source(self, provider, sid):
@@ -1786,78 +1831,79 @@ class DesktopSessions:
             # read at a conservative interval.
             return None
         paths = [path]
+        cursor = None
         if path.name == 'transcript.jsonl':
             paths.append(path.with_name('transcript_full.jsonl'))
+            if callable(getattr(type(adapter), 'watch_cursor', None)):
+                try:
+                    cursor = adapter.watch_cursor(sid)
+                except (OSError, ValueError, KeyError, BridgeUnavailable):
+                    return None
         if path.suffix in ('.db', '.sqlite'):
             paths.append(path.with_name(path.name + '-wal'))
 
+        # A native writer may flush the final message *before* it clears
+        # its busy flag. Check just the head after a quiet live interval.
+        # Subscribers share this probe. No timer reads an idle transcript.
         try:
             extra_probe = adapter.sync_watch_probe(sid) if hasattr(adapter, 'sync_watch_probe') else None
         except (OSError, ValueError, KeyError, BridgeUnavailable):
             extra_probe = None
 
-        last_stamps = None
-        last_file_change = time.monotonic()
-        last_watch_check = 0.0
-        last_watch_ver = None
-        was_non_idle = False
+        observed = None
+        due = delay = serial = 0
 
         def probe():
-            nonlocal last_stamps, last_file_change, last_watch_check, last_watch_ver, was_non_idle
+            nonlocal observed, due, delay, serial
             self.require_enabled(provider)
             stamps = tuple(history_sync.watch_file(item) for item in paths)
-            has_stamps = any(stamps)
+            if cursor:
+                stamps += (cursor(),)
             with self.read_lock:
                 binding = self.binding_epochs[provider]
-                current_adapter = getattr(self, 'adapters', {}).get(provider)
-                history_views = getattr(self, 'history_views', None)
-                cached_view = (
-                    history_views.get((provider, sid, binding, id(current_adapter)))
-                    if history_views else None
-                )
-                view_idle = bool(cached_view.get('idle', True)) if cached_view else True
+                identity = (provider, sid, binding, id(adapter))
+                view = getattr(self, 'history_views', {}).get(identity)
+                # Another conversation may evict the body projection. Keep
+                # monitoring this visible turn until a new head or binding.
+                prior = observed[2] if observed and observed[0] == binding else None
+                live = view.get('liveHead', prior) if view else prior
             if extra_probe is not None:
-                runtime_state = extra_probe(was_active=not view_idle)
+                runtime_state = extra_probe(was_active=bool(live))
                 hook_state, db_row, ls_state = runtime_state
                 has_runtime = bool(
                     hook_state is not None or db_row is not None or ls_state[0] or ls_state[1] > 0
                 )
-                if has_stamps or has_runtime:
+                if any(stamps) or has_runtime:
                     return binding, stamps, runtime_state
                 return None
-            if not has_stamps:
+            if not any(stamps):
                 return None
             now = time.monotonic()
-            if stamps != last_stamps:
-                last_stamps = stamps
-                last_file_change = now
-            if not view_idle:
-                was_non_idle = True
-            if (not view_idle or was_non_idle) and (now - last_file_change) >= 1.0 and (now - last_watch_check) >= 1.5:
-                last_watch_check = now
-                try:
-                    last_watch_ver = self.history_sync(provider, sid, 'watch', {}).get('version')
-                except (OSError, ValueError, KeyError, BridgeUnavailable):
-                    pass
-                with self.read_lock:
-                    history_views = getattr(self, 'history_views', None)
-                    after_view = (
-                        history_views.get((provider, sid, binding, id(current_adapter)))
-                        if history_views else None
-                    )
-                    after_idle = bool(after_view.get('idle', True)) if after_view else True
-                if after_idle and stamps == last_stamps:
-                    was_non_idle = False
-            return binding, stamps, last_watch_ver
+            marker = binding, stamps, live
+            if marker != observed:
+                observed = marker
+                delay = 2.5
+                due = now + delay
+            elif live and now >= due:
+                if callable(getattr(type(adapter), 'watch_activity', None)):
+                    state = adapter.watch_activity(sid)
+                else:
+                    state = self.call(provider, 'detail', sid, {'historyLimit': 1}).get('session') or {}
+                delay = min(10, delay * 2)
+                due = time.monotonic() + delay
+                if (state.get('status') in ('active', 'idle') and
+                        (state['status'], bool(state.get('requests'))) != live):
+                    serial += 1
+            return binding, stamps, serial
 
         return probe, lambda old, delay: time.sleep(delay), .2
 
     @staticmethod
-    def _history_source_revision(provider, page):
+    def _history_source_window(provider, page):
         history = page.get('history') or {}
         revision = history.get('revision')
         if isinstance(revision, (str, int)) and not isinstance(revision, bool) and revision != '':
-            return 'native', revision
+            return ('native', revision), 0
         before = history.get('before')
         # Claude CLI local and remote cursors bind every page to the transcript
         # file's identity and modification stamp. Desktop UUID cursors do not.
@@ -1865,20 +1911,24 @@ class DesktopSessions:
             try:
                 origin, fingerprint, end = json.loads(base64.urlsafe_b64decode(before + '=' * (-len(before) % 4)))
                 if (isinstance(origin, str) and isinstance(fingerprint, list) and len(fingerprint) == 5
-                        and all(type(value) is int for value in fingerprint) and type(end) is int and end > 0):
-                    return 'claude-file', origin, tuple(fingerprint)
+                        and all(type(value) is int for value in fingerprint) and type(end) is int and 0 < end <= fingerprint[2]):
+                    # Complete records filtered by the adapter still cost disk
+                    # reads, even on an empty page or after a scan continuation.
+                    return ('claude-file', origin, tuple(fingerprint)), fingerprint[2] - end
             except (ValueError, TypeError):
                 pass
-        return None
+        return None, 0
 
     @staticmethod
     def _history_transcript_revision(provider, adapter, sid):
-        # Antigravity's detail reader reconciles exactly these two local log
-        # files. A summary DB or a renderer's unverified path is insufficient.
+        # A native undo can rewind the cursor without rewriting either log.
         if provider != 'antigravity' or adapter is None:
             return None
         try:
-            raw = adapter.record_path(sid)
+            if callable(getattr(type(adapter), 'record_snapshot', None)):
+                raw, cursor = adapter.record_snapshot(sid)
+            else:
+                raw, cursor = adapter.record_path(sid), None
             path = Path(raw) if raw else None
         except (OSError, ValueError, KeyError, BridgeUnavailable):
             return None
@@ -1887,32 +1937,46 @@ class DesktopSessions:
         compact = history_sync.watch_file(path)
         if compact is None:
             return None
-        return 'antigravity-files', str(path), compact, history_sync.watch_file(
+        return 'antigravity-files', str(path), cursor, compact, history_sync.watch_file(
             path.with_name('transcript_full.jsonl'))
 
     @staticmethod
     def _history_page_fingerprint(page):
         session = page.get('session') or {}
-        return history_sync.digest([
-            page.get('history'), page.get('messages', []),
-            session.get('status'), session.get('turnStatus'),
-            session.get('requests'), session.get('liveProgress'),
-            session.get('queuedCount'),
-        ])
+        fields = [page.get('history'), page.get('messages', []),
+                  session.get('status'), session.get('turnStatus'), bool(session.get('requests')),
+                  session.get('liveProgress'), session.get('queuedCount')]
+        payload = encoded(fields)
+        # Stored strings serialize as previews. A tail edit must invalidate
+        # unversioned cached pages even when the first 1024 characters match.
+        identity = encoded(content_identity(fields)) if has_stored_text(fields) else payload
+        return hashlib.sha256(identity).hexdigest()[:24], len(payload)
 
     @staticmethod
     def _project_history(batches, newest, more, complete):
         session = newest.get('session') or {}
         history = newest.get('history') or {}
         messages = [message for batch in reversed(batches) for message in batch]
+        if newest.get('_turnStream'):
+            messages = history_sync.join_turn_events(messages, more=more)
+        control = {key: session.get(key) for key in
+                   ('status', 'turnStatus', 'requests', 'connected', 'queue', 'access', 'model', 'effort',
+                    *history_sync.CONTEXT_FIELDS)}
+        if 'artifacts' in session:
+            control['artifacts'] = session['artifacts']
+        turns = DesktopSessions._history_turns(messages, session)
+        # A turn derived from a whole user event keeps its identity when older
+        # events are prepended. A native turn ID alone does not prove that the
+        # first user message isn't a supplement to an earlier prompt.
+        anchored = (newest.get('_turnStream') or
+                    messages and not messages[0].get('turnId') and messages[0].get('id')
+                    and turns[0]['id'] == 'user:' + str(messages[0]['id']))
         timeline = Timeline()
-        timeline.update({'sequence': len(batches) - 1, 'turns': DesktopSessions._history_turns(messages, session),
+        timeline.update({'sequence': len(batches) - 1, 'turns': turns,
                          'historyWindowMore': more, 'syncSourceComplete': complete,
-                         'syncPartialHead': not complete,
+                         'syncPartialHead': not complete and not anchored,
                          'syncSourceRevision': history.get('revision') or history.get('before'),
-                         'syncControl': {key: session.get(key) for key in
-                                         ('status', 'turnStatus', 'requests', 'connected', 'queue', 'access', 'model', 'effort',
-                                          *history_sync.CONTEXT_FIELDS)},
+                         'syncControl': control,
                          **{key: session[key] for key in history_sync.CONTEXT_FIELDS if key in session}},
                         conversation=True, retain_attachments=True)
         order_origin = len(timeline.rows)
@@ -1947,9 +2011,30 @@ class DesktopSessions:
                 self.history_scans.pop(scan)
             cached = self.history_views.get(identity)
 
-        native_options = {'historySync': True} if provider == 'zcode' else {}
-        # A single stable native tail shape lets subsequent process, body or
-        # older requests independently revalidate the scan against its source.
+        native_options = {'historySync': True} if provider in ('zcode', 'deepseek') else {}
+        # Charge retries to the same per-request read budget. Keep a successful
+        # tail shape across continuations so its fingerprint remains comparable.
+        budget = 6
+        tail_limit, older_limit, reductions = record['limits'] if record else (40, 100, {})
+        # A warm view can suggest a smaller read at the same cursor. A scan
+        # continuation must revalidate its own tail at the original size.
+        hints = cached['reductions'] if cached and not record else {}
+
+        def read_page(limit, before=None):
+            nonlocal budget
+            requested = limit
+            limit = min(limit, hints.get(before, limit))
+            body = {'historyLimit': limit, **native_options}
+            if before is not None:
+                body['historyBefore'] = before
+            page, limit, budget = _read_detail_page(
+                self, provider, adapter, binding, body,
+                lambda options: self.call(provider, 'detail', sid, options), budget)
+            # Record only reductions, never every page in a long history.
+            if limit < requested:
+                reductions[before] = limit
+            return page, limit
+
         file_revision = DesktopSessions._history_transcript_revision(provider, adapter, sid)
         slice_read = provider == 'antigravity' and mode in ('process', 'body')
         # Only disk-backed idle slices can bypass the tail. A live step may
@@ -1958,6 +2043,16 @@ class DesktopSessions:
                        and cached.get('revision_bound') and file_revision is not None
                        and cached['revision'] == file_revision
                        and not history_sync.needs_older(cached['timeline'], mode, options))
+        # A reader that just opened a body can finish that exact immutable
+        # version without fetching the entire native reply per 16k fragment.
+        # First reads, edits, invalidations and file evidence still revalidate.
+        chunk = (options.get('key'), options.get('version'), options.get('offset'))
+        window = mode == 'body' and 'blocks' in options
+        if (not scan and mode == 'body' and not transfer_attachments and cached
+                and (not slice_read or window and cached['revision'] == file_revision)
+                and options.get('fileIndex') is None and options.get('fileContext') is None
+                and cached.get('nextBody') == chunk and options.get('ifVersion') is None):
+            reuse_slice = True
         if reuse_slice:
             timeline = cached['timeline']
             newest = {'session': {'cwd': cached.get('cwd')}}
@@ -1965,10 +2060,12 @@ class DesktopSessions:
             if slice_read:
                 native_options['background'] = True
                 native_options['includeLiveTail'] = True
-            prev_skip_files = getattr(_HISTORY_SYNC_LOCAL, 'skip_files', False)
-            _HISTORY_SYNC_LOCAL.skip_files = True
+                if mode == 'body' and options.get('fileIndex') is not None:
+                    native_options['fileReview'] = True
+            previous_scan = getattr(_HISTORY_SYNC_LOCAL, 'in_history_scan', False)
+            _HISTORY_SYNC_LOCAL.in_history_scan = True
             try:
-                newest = self.call(provider, 'detail', sid, {'historyLimit': 40, **native_options})
+                newest, tail_limit = read_page(tail_limit)
                 if adapter is None:
                     with self.read_lock:
                         constructed = getattr(self, 'adapters', {}).get(provider)
@@ -1984,7 +2081,8 @@ class DesktopSessions:
                             scope = (identity, mode, options)
                             cached = None
                 tail = DesktopSessions._history_page_fingerprint(newest)
-                revision = DesktopSessions._history_source_revision(provider, newest) or file_revision
+                revision, tail_bytes = DesktopSessions._history_source_window(provider, newest)
+                revision = revision or file_revision
                 native_history = newest.get('history') or {}
                 if file_revision and 'revision' not in native_history:
                     newest = {**newest, 'history': {**native_history, 'revision': history_sync.digest(file_revision)}}
@@ -2003,13 +2101,23 @@ class DesktopSessions:
                     watch_timeline = DesktopSessions._project_history([newest.get('messages', [])], newest,
                         bool(native_history.get('hasMore')),
                         not native_history.get('hasMore') and native_history.get('complete', True))
+                    if newest.get('_turnStream'):
+                        # Even a wholly unresolved tail must wake a watcher on an edit.
+                        watch_timeline.meta['syncSourceRevision'] = tail[0]
                     watch_version = history_sync.watch(watch_timeline)['version']
                     if mode == 'watch':
                         timeline = watch_timeline
 
                 proved_view = cached and cached['tail'] == tail and cached['revision'] == revision
                 if proved_view:
+                    hints = cached['reductions']
                     proved_view = not history_sync.needs_older(cached['timeline'], mode, options) if mode != 'watch' else False
+                else:
+                    # Once the source changes, retire old hints. Keep a
+                    # smaller size only if this new tail also needed it.
+                    if tail_limit == hints.get(None):
+                        reductions.pop(None, None)
+                    hints = {}
                 if proved_view and cached['revision_bound']:
                     timeline = cached['timeline']
 
@@ -2017,23 +2125,40 @@ class DesktopSessions:
                     matches_view = bool(proved_view and tuple(signatures) == cached['signatures'][:len(signatures)])
                     # Checkpoints grow geometrically while looking for an anchor.
                     # A long turn is not projected again for every native 100-row page.
-                    budget = 5 if record else 6
-                    for _ in range(budget):
+                    payload_bytes = sum(size for _, size in signatures)
+                    while not batches or budget:
                         if not batches:
                             native = newest
                             current_signature = tail
+                            observed_revision, file_bytes = revision, tail_bytes
                         else:
                             try:
-                                native = self.call(provider, 'detail', sid, {
-                                    'historyLimit': 100, 'historyBefore': native_cursor, **native_options})
+                                native, older_limit = read_page(older_limit, native_cursor)
+                                if native is None:
+                                    break
+                            except HistoryPageTooLarge:
+                                # Only the optional older fill can be deferred. Never
+                                # skip the record or publish a head without its prompt.
+                                if mode != 'recent' or options.get('turnLimit'):
+                                    raise
+                                candidate = DesktopSessions._project_history(batches, newest, True, False)
+                                candidate.meta['syncPageUnavailable'] = True
+                                if history_sync.large_recent_start(candidate) is None:
+                                    raise
+                                timeline = candidate
+                                break
+                            except BridgeUnavailable:
+                                raise
                             except ValueError:
                                 if scan:
                                     return {'pending': True, 'scanReset': True}
                                 raise
                             current_signature = DesktopSessions._history_page_fingerprint(native)
+                            observed_revision, file_bytes = DesktopSessions._history_source_window(provider, native)
+                            if file_revision and revision == file_revision:
+                                observed_revision = file_revision
+                        payload_bytes += current_signature[1]
                         native_history = native.get('history') or {}
-                        observed_revision = (file_revision if revision == file_revision else
-                                             DesktopSessions._history_source_revision(provider, native))
                         if revision is not None and observed_revision is not None and observed_revision != revision:
                             return {'pending': True, 'scanReset': True}
                         if observed_revision is None and revision and revision[0] != 'claude-file':
@@ -2043,7 +2168,8 @@ class DesktopSessions:
                         more = bool(native_history.get('hasMore'))
                         native_cursor = native_history.get('before') if more else None
                         complete = not more and native_history.get('complete', True)
-                        stalled = not native_cursor or native_cursor in seen
+                        if more and (not isinstance(native_cursor, str) or not native_cursor or native_cursor in seen):
+                            raise BridgeUnavailable('历史游标未前进，请刷新重试')
                         if native_cursor:
                             seen.add(native_cursor)
                         if matches_view:
@@ -2055,15 +2181,16 @@ class DesktopSessions:
                                 # native pages before its existing projection is reused.
                                 timeline = cached['timeline']
                                 break
-                        if not more or stalled or len(batches) >= checkpoint and not matches_view:
+                        if not more or len(batches) >= checkpoint and not matches_view:
                             candidate = (watch_timeline if mode == 'recent' and len(batches) == 1 else
                                          DesktopSessions._project_history(batches, newest, more, complete))
-                            if not more or stalled or not history_sync.needs_older(candidate, mode, options):
+                            candidate.meta['syncScanBytes'] = max(file_bytes, payload_bytes)
+                            if not more or not history_sync.needs_older(candidate, mode, options):
                                 timeline = candidate
                                 break
                             checkpoint = len(batches) * 2
             finally:
-                _HISTORY_SYNC_LOCAL.skip_files = prev_skip_files
+                _HISTORY_SYNC_LOCAL.in_history_scan = previous_scan
         if timeline is None:
             if file_revision and DesktopSessions._history_transcript_revision(provider, adapter, sid) != file_revision:
                 return {'pending': True, 'scanReset': True}
@@ -2072,7 +2199,7 @@ class DesktopSessions:
                 if self.binding_epochs[provider] != binding:
                     raise BridgeUnavailable('客户端状态已变化，请重试')
                 self.history_scans[token] = {'scope': scope, 'expires': time.monotonic() + 75,
-                                            'tail': tail, 'revision': revision,
+                                            'tail': tail, 'revision': revision, 'limits': (tail_limit, older_limit, reductions),
                                             'state': (native_cursor, batches, seen, signatures, checkpoint, revision_bound)}
                 while len(self.history_scans) > 8:
                     self.history_scans.popitem(last=False)
@@ -2093,13 +2220,17 @@ class DesktopSessions:
             idle = session.get('status') == 'idle' and not session.get('requests') and not session.get('loadingHistory')
             if mode != 'watch':
                 view = cached if cached and timeline is cached['timeline'] else {
-                    'timeline': timeline, 'revision': revision, 'tail': tail,
+                    'timeline': timeline, 'revision': revision, 'tail': tail, 'reductions': reductions,
                     'revision_bound': revision_bound, 'signatures': tuple(signatures), 'lock': threading.RLock()}
                 # Do not republish a concurrent reader's invalidated projection.
                 if current is cached:
                     if not reuse_slice:
+                        live = (current or {}).get('liveHead')
+                        if mode == 'recent':
+                            live = ((session.get('status'), bool(session.get('requests')))
+                                    if session.get('status') == 'active' or session.get('requests') else None)
                         self.history_views[identity] = {**view, 'expires': time.monotonic() + 45,
-                                                        'cwd': session.get('cwd'), 'idle': idle}
+                                                        'cwd': session.get('cwd'), 'idle': idle, 'liveHead': live}
                     self.history_views.move_to_end(identity)
                     while len(self.history_views) > 4:
                         self.history_views.popitem(last=False)
@@ -2122,13 +2253,19 @@ class DesktopSessions:
                 raise BridgeUnavailable('客户端状态已变化，请重试')
             if reuse_slice and self.history_views.get(identity) is not cached:
                 return {'pending': True, 'scanReset': True}
+            if (mode == 'body' and not transfer_attachments and options.get('fileIndex') is None
+                    and result.get('next') and result.get('text')
+                    and (window or not slice_read and has_stored_text(timeline.details.get(options.get('key'))))):
+                current = self.history_views.get(identity)
+                if current and current['timeline'] is timeline:
+                    current['nextBody'] = (result['key'], result['version'], result['next'])
         if mode == 'recent':
             result['sourceVersion'] = watch_version
         if transfer_attachments:
             result['transferAttachments'] = {row['key']: timeline.source_attachments[row['key']]
                                              for row in result.get('rows', ()) if row['key'] in timeline.source_attachments}
             result['transferSourceComplete'] = timeline.meta.get('syncSourceComplete', False)
-        if mode == 'watch' or result.get('notModified') and mode == 'body':
+        if not history_sync.needs_file_references(mode, result):
             return result
         from bridge.features.workspace.files import workspace_references
         session = newest.get('session') or {}
@@ -2306,7 +2443,7 @@ class DesktopSessions:
             result = self.call(provider, 'send', sid, body, _delivery_scope=(scope, observation, intent))
             return {**result, 'id': rid}
 
-    def call(self, provider, action, sid=None, body=None, *, _delivery_scope=None):
+    def call(self, provider, action, sid=None, body=None, *, _delivery_scope=None, _read_suggestion=False):
         if provider not in self.adapters or action not in READS | WRITES:
             raise ValueError('不支持的桌面操作')
         if provider == 'deepseek' and self.deepseek_restore_error:
@@ -2314,6 +2451,9 @@ class DesktopSessions:
         if action not in ('list', 'projects', 'create', 'create-models', 'account') and (not isinstance(sid, str) or not sid or len(sid) > 512):
             raise ValueError('会话标识无效')
         body = body or {}
+        if action in ('side-chat', 'create-side-chat') and (provider != 'antigravity' or
+                (action == 'side-chat' and body) or (action == 'create-side-chat' and set(body) != {'id', 'text'})):
+            raise ValueError('侧边聊天请求无效')
         if action == 'detail' and body.get('historyMode') == 'conversation':
             return self._conversation(provider, sid, body)
         if any(key in body for key in ('directoryProject', 'projectDirectory')):
@@ -2326,6 +2466,8 @@ class DesktopSessions:
         with self.read_lock:
             binding = self.binding_epochs[provider]
         adapter = self.adapters[provider]
+        if action == 'prediction':
+            return desktop_suggestions.predict(self, provider, sid, body, binding)
         if action == 'archive':
             return self._archive(provider, sid, body)
         if action in ('rename', 'organization'):
@@ -2336,16 +2478,33 @@ class DesktopSessions:
             return self.creation_models(provider, body)
         if action == 'catalog' and body.get('section') == 'models':
             return self._catalog_models(provider, sid, body)
+        if action == 'artifact' and (provider != 'antigravity' or set(body) != {'documentId', 'version'}
+                                     or not isinstance(body.get('version'), str)
+                                     or not re.fullmatch(r'[0-9a-f]{64}', body['version'])):
+            raise ValueError('会话文档请求无效')
+        if action in ('revert', 'revert-preview'):
+            allowed = {'stepIndex', 'messageId'}
+            if action == 'revert':
+                allowed.update(('id', 'conversationOnly', 'revision'))
+            if (provider != 'antigravity' or set(body) - allowed or type(body.get('stepIndex')) is not int
+                    or body['stepIndex'] < 0 or type(body.get('conversationOnly', True)) is not bool
+                    or any(not isinstance(body.get(k), str) or not re.fullmatch(r'[0-9a-f]{64}', body[k])
+                           for k in ('messageId', 'revision') if k == 'messageId' or k in body)):
+                raise ValueError('撤回参数无效')
         if action in READS and not (action == 'access' and 'mode' in body):
             result = self._read(provider, action, sid, body)
             surface_scope = result.pop('_surfaceAccountScope', None) if action == 'detail' and isinstance(result, dict) else None
+            candidate = result.pop('_nativeSuggestion', None) if action == 'detail' and isinstance(result, dict) else None
             if action == 'list':
-                result['sessions'] = [self.display_metadata.decorate(self._display_scope(provider, row), row)
-                                      for row in result.get('sessions', [])]
+                rows = result.get('sessions', [])
+                metadata = self.display_metadata.read_all() if rows else {}
+                result['sessions'] = [self.display_metadata.decorate(self._display_scope(provider, row), row, metadata)
+                                      for row in rows]
             if action == 'detail' and result.get('session'):
                 if callable(getattr(type(adapter), 'resume_step', None)) and result.get('capabilities', {}).get('resume'):
                     result['capabilities'] = {**result['capabilities'], 'progressiveResume': True}
                 row = result['session']
+                row.pop('composerPrediction', None)
                 result['session'] = self.display_metadata.decorate(self._display_scope(provider, row), row)
             if action == 'projects':
                 environments = self._project_environments(provider)
@@ -2396,10 +2555,19 @@ class DesktopSessions:
                     return result
                 finally:
                     _DETAIL_SCOPE_LOCAL.antigravity_surface_scope = prev_scope
+                suggestions = {}
                 try:
-                    result['draftAccountIdentity'] = self._draft_account_identity(provider, sid, result)
+                    result['draftAccountIdentity'] = self._draft_account_identity(
+                        provider, sid, result, suggestions=suggestions)
                 except (OSError, ValueError, KeyError, TypeError, AttributeError, BridgeUnavailable):
                     result['draftAccountIdentity'] = ''
+                if not body.get('historyBefore'):
+                    suggestion = desktop_suggestions.hint(self, provider, sid, result, binding,
+                                                          routes=suggestions, candidate=candidate)
+                    if suggestion:
+                        result['session']['composerPrediction'] = suggestion
+                        if _read_suggestion and suggestion['status'] == 'ready':
+                            result['_nativeSuggestion'] = candidate
                 hint = result.pop('draftContinuation', None)
                 session = result['session']
                 if (provider == 'claude' and result['draftAccountIdentity'] and hint and
@@ -2416,12 +2584,6 @@ class DesktopSessions:
             raise ValueError('会话接续请求无效')
         if action == 'compact' and set(body) != {'id'}:
             raise ValueError('上下文压缩请求无效')
-        if action == 'revert' and (provider != 'antigravity' or
-                set(body) - {'id', 'stepIndex', 'messageId', 'conversationOnly'} or
-                type(body.get('stepIndex')) is not int or body['stepIndex'] < 0 or
-                not isinstance(body.get('messageId'), str) or not re.fullmatch(r'[0-9a-f]{64}', body['messageId']) or
-                type(body.get('conversationOnly', True)) is not bool):
-            raise ValueError('撤回参数无效')
         if action == 'stop-task' and (set(body) != {'id', 'taskId'} or
                 not isinstance(body.get('taskId'), str) or not 1 <= len(body['taskId']) <= 512):
             raise ValueError('后台任务标识无效')
@@ -2479,7 +2641,18 @@ class DesktopSessions:
             reference_files = []
             if action == 'send' and 'references' in body:
                 try:
-                    reference_files = self.workspace_bridge(provider, sid).workspace(sid, 'references', {'references': body['references']})
+                    workspace = self.workspace_bridge(provider, sid, for_send=True)
+                    references = body['references']
+                    if provider == 'zcode':
+                        from bridge.clients.zcode.attachments import confirmed_references
+                        references = confirmed_references(references)
+                    reference_files = workspace.workspace(sid, 'references', {'references': references})
+                    if provider == 'zcode':
+                        for requested, item in zip(references, reference_files):
+                            if item.get('kind') != 'file':
+                                raise ValueError('当前接入只能添加单个文件，请打开文件夹后选择文件')
+                            if requested.get('scope') == 'host':
+                                item['asAttachment'] = True
                     if len(reference_files) + len(body.get('resolvedImages', [])) + len(body.get('resolvedFiles', [])) > 10:
                         raise ValueError('每条消息最多添加 10 个不同附件')
                 except (ValueError, FileNotFoundError) as exc:
@@ -2912,6 +3085,17 @@ class DesktopSessions:
         changed, result = {}, dict(discovered)
         for provider, old in previous.items():
             fresh = discovered.get(provider, {})
+            # History or a second surface can keep the provider installed during an upgrade.
+            # Watch only previously verified paths and retire each watch on rediscovery.
+            current = fresh.get('installations', {})
+            missing = {key: paths for key, paths in old.get('missingInstallationPaths', {}).items()
+                       if key not in current}
+            for key, installation in old.get('installations', {}).items():
+                if key not in current:
+                    missing[key] = sorted(inventory_fingerprint({key: installation}, {}))
+            if missing:
+                fresh = {**fresh, 'missingInstallationPaths': missing}
+                result[provider] = fresh
             if not fresh.get('installed') and (old.get('installed') or old.get('installationWatchPaths')):
                 # Preserve known entry points through an updater's remove/install gap.
                 watch = set(inventory_fingerprint({provider: old}, {}))
@@ -3322,6 +3506,68 @@ class DesktopSessions:
             self._deepseek_connection('error', str(exc), **values)
             raise
 
+    def _defer_deepseek_upgrade(self, adapter, row):
+        """Observe a known old installation until the user quits. Never relaunch it."""
+        expected = adapter.pending_upgrade()
+        if not expected or not self.gateway_running or self.config.get('deepseekManualBinding'):
+            return
+        # This startup/reconnect is itself inside _changing. Its final epoch
+        # increment must not invalidate its own scheduled check.
+        epoch = self.binding_epochs['deepseek'] + self.binding_changes['deepseek']
+
+        def current():
+            return (not self.closed.is_set() and self.gateway_running and not self.settings_unavailable
+                    and self.binding_epochs['deepseek'] == epoch and self.adapters.get('deepseek') is adapter
+                    and not self.config.get('deepseekManualBinding') and self.native_enabled('deepseek')
+                    and self._descriptor('deepseek') == row and row.get('dataDirectory') == str(adapter.home))
+
+        def stopped():
+            from bridge.clients.lifecycle import inspect_client
+            state = inspect_client(row)
+            return (state.get('running') is False and state.get('unknown') is False
+                    and not any(state.get(key) for key in ('pids', 'mainPids', 'runtimePids')))
+
+        def check_stopped():
+            if not current() or not stopped():
+                raise ValueError('Harness 状态已变化，已保留现有接入')
+
+        def check():
+            try:
+                with self.client_lock:
+                    if self.deepseek_upgrade_timer is not timer or not current():
+                        return
+                # Process inventory and the signed status probe may be slow.
+                # Do not hold up unrelated clients while waiting for either.
+                busy = not stopped()
+                if not busy:
+                    try:
+                        busy = adapter.call('status').get('connected')
+                    except BridgeUnavailable:
+                        pass
+                with self.client_lock:
+                    if self.deepseek_upgrade_timer is not timer or not current():
+                        return
+                    if busy:
+                        schedule()
+                        return
+                    with self._changing('deepseek', rebind=False):
+                        adapter.update_existing(expected=expected, check_stopped=check_stopped)
+                        message = 'Harness 接入已更新，下次启动时生效'
+                        self._deepseek_connection('idle', message, setupStatus='discovered', reason=message,
+                            clear=('requiredBridgeRevision', 'restartEndpoint', 'restartConnected'))
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                logging.getLogger(__name__).warning('Harness connector upgrade deferred (%s)', type(exc).__name__)
+
+        timer = None
+        def schedule():
+            nonlocal timer
+            if self.deepseek_upgrade_timer:
+                self.deepseek_upgrade_timer.cancel()
+            timer = self.deepseek_upgrade_timer = threading.Timer(15, check)
+            timer.daemon = True
+            timer.start()
+        schedule()
+
     def _prepare_deepseek(self, restart=False, force=False):
         from bridge.clients.lifecycle import inspect_client, launch_deepseek
         if self.deepseek_restore_error:
@@ -3331,6 +3577,8 @@ class DesktopSessions:
         setup = self.config.setdefault('setup', {})
         previous = setup.get('deepseek', {})
         state = inspect_client(row)
+        if not state['running'] and (state.get('unknown') or state.get('pids')):
+            raise ValueError('无法确认 Harness 已退出，已保留现有接入')
         if self.instance is not None and not state['running']:
             from bridge.clients.instances import prepare_deepseek_profile
             prepare_deepseek_profile(self.instance.profile, row)
@@ -3351,6 +3599,8 @@ class DesktopSessions:
         needs_update = bool(installed.get('updateRequired') or previous.get('requiredBridgeRevision') and
                             status.get('bridgeRevision') != BRIDGE_REVISION or status.get('updateRequired'))
         needs_reload = needs_update or previous.get('setupStatus') == 'restart-required' and not status.get('connected')
+        if state['running'] and not restart and installed.get('reused'):
+            self._defer_deepseek_upgrade(adapter, row)
         if state['running'] and needs_reload and not restart:
             self._deepseek_connection('idle', UPDATE_REASON, setupStatus='restart-required',
                                       reason=UPDATE_REASON, requiredBridgeRevision=BRIDGE_REVISION)
@@ -3716,7 +3966,8 @@ class DesktopSessions:
                 if provider == 'deepseek' and (status.get('updateRequired') or setup.get('requiredBridgeRevision') and pending_restart):
                     ready = False
                     setup_status = 'restart-required'
-                    reason = UPDATE_REASON
+                    reason = ('Harness 退出后会自动更新接入，也可在任务结束后选择“重启并接入”'
+                              if self.deepseek_upgrade_timer and self.deepseek_upgrade_timer.is_alive() else UPDATE_REASON)
                 elif pending_restart:
                     reason = setup.get('reason') or '请结束当前任务后重启 Harness 完成接入'
                 elif provider == 'deepseek' and connected:
@@ -3895,6 +4146,9 @@ class DesktopSessions:
                     elif row['canInitializeDesktop'] and not row['connected']:
                         row.update(setupStatus='needs-initialization', reason=preparation.get('reason') or
                                    operation.get('error') or 'Codex 尚未建立原生连接，可初始化连接。')
+                        if row['running'] and preparation.get('launcherMissing') and not runtime_status.get('disabled'):
+                            row.update(desktopInitializationRequired=True,
+                                       reason='本次 Codex 未加载接入组件，请核对桌面任务后初始化连接。')
                     if (operation.get('operation') == 'desktopRuntime' and operation.get('phase') == 'failed'
                             and operation.get('error')):
                         row['reason'] = operation['error']
@@ -4010,12 +4264,13 @@ class DesktopSessions:
         finally:
             with self.client_snapshot_lock:
                 self.client_refreshing = False
-            if self.gateway_running and self.instance is None and not self.closed.is_set():
-                try:
-                    private_json(self.directory.parent/'client-status-event.json', {'revision': secrets.token_hex(12)})
-                except OSError:
-                    # The desktop can still read the result on its next poll.
-                    pass
+            with self.client_status_event_lock:
+                if self.gateway_running and self.instance is None and not self.closed.is_set():
+                    try:
+                        private_json(self.directory.parent/'client-status-event.json', {'revision': secrets.token_hex(12)})
+                    except OSError:
+                        # The desktop can still read the result on its next poll.
+                        pass
 
     def _claude_progress(self, row, native):
         row.update(connectionState='connected' if row['connected'] else 'idle', retryable=False)
@@ -4233,7 +4488,7 @@ class DesktopSessions:
                     raise ValueError('请在电脑端退出 Antigravity；此处仅停用手机访问')
                 adapter = self.adapters['antigravity']
                 if enabled:
-                    adapter.ensure_plugin()
+                    adapter.ensure_plugin(automatic=startup)
                 else:
                     adapter.disable_plugin()
                 self.config.setdefault('enabled', {})[provider] = enabled
@@ -4797,7 +5052,7 @@ class DesktopSessions:
                 self.client_cache = None
             return self._accounts_public(provider, result)
 
-    def workspace_bridge(self, provider, sid, *, host_files=False, path='', terminal=False):
+    def workspace_bridge(self, provider, sid, *, host_files=False, path='', terminal=False, for_send=False):
         # Obtain the root from the desktop, never from a browser-supplied path.
         self.require_enabled(provider)
         if not isinstance(sid, str) or not sid or len(sid) > 512:
@@ -4806,7 +5061,7 @@ class DesktopSessions:
             epoch = self.binding_epochs[provider]
             if self.binding_changes[provider]:
                 raise BridgeUnavailable('客户端状态已变化，请重试')
-            cached = self.workspace_roots.get((provider, sid))
+            cached = None if for_send else self.workspace_roots.get((provider, sid))
             cached = cached if cached and cached[2] == epoch and time.monotonic() - cached[0] < 10 else None
         if cached:
             row = cached[1]
@@ -4837,12 +5092,15 @@ class DesktopSessions:
                          (provider == 'claude' and row.get('backend') == 'cowork')):
             raise ValueError('此接入暂不支持手机终端')
         history_path = None
+        if (host_files or for_send) and provider == 'claude' and row.get('backend') == 'cowork':
+            # The VM cwd is never a host directory. Only the original App
+            # knows which local folders are mounted into this conversation.
+            root = self._cowork_root(row)
+            if for_send and not root:
+                raise ValueError('请先在 Cowork 中为此会话选择文件所在的文件夹')
         if host_files:
             if row.get('host') not in (None, 'local'):
                 raise ValueError('此接入暂不支持宿主机文件浏览')
-            # Cowork's VM cwd is not a directory on the gateway computer.
-            if provider == 'claude' and row.get('backend') == 'cowork':
-                root = None
             if not root and not Path(path).is_absolute():
                 with self.locks[provider]:
                     self.require_enabled(provider)
@@ -4852,8 +5110,10 @@ class DesktopSessions:
                         reader = getattr(self.adapters[provider], 'record_path', None)
                         row['_recordPath'] = reader(sid) if reader else None
                     history_path = row['_recordPath']
-        elif not terminal:
-            Workspace(root)  # Project file operations keep their original root boundary.
+        elif not terminal and not (for_send and not root and self._can_reference_host(provider, row)):
+            # Explicit host references need no cwd. resolve_references still
+            # requires a real project for every relative or legacy reference.
+            Workspace(root)
         return DesktopWorkspace(self, provider, sid, root, history_path=history_path, epoch=epoch)
 
     def antigravity_management(self, value):
@@ -5117,6 +5377,11 @@ class DesktopSessions:
 
     def close(self):
         self.closed.set()
+        if self.deepseek_upgrade_timer:
+            self.deepseek_upgrade_timer.cancel()
+        # Finish a status write that already passed the closed check before releasing the directory.
+        with self.client_status_event_lock:
+            pass
         self.desktop_logins.close()
         self.runtime_preparation_cancel.set()
         if self.instances is not None:

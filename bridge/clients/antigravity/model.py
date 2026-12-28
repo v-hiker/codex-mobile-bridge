@@ -1,11 +1,15 @@
 """Normalize Antigravity transcript.jsonl steps into Bridge timeline messages."""
 from datetime import datetime
-import difflib
 import hashlib
 import json
 from pathlib import Path
 import re
 import uuid
+
+from bridge.features.sessions.file_changes import incomplete_edit, merge_changes, text_change
+from bridge.features.workspace.paths import native_path
+from bridge.features.sessions.stream_json import StoredString, join_text, keep_text, text_length
+from bridge.features.sessions.sleep import end_tool_sleep, project_tool_sleep, start_tool_sleep
 
 _USER_REQUEST_RE = re.compile(r'<USER_REQUEST>\s?(.*?)\s?</USER_REQUEST>', re.DOTALL)
 _SYSTEM_TAGS_RE = re.compile(
@@ -28,8 +32,13 @@ SURFACE_LABELS = {
 
 
 def revert_message_id(step):
-    return hashlib.sha256(json.dumps([step.get('step_index'), step.get('content'), step.get('media')],
+    content = step.get('content')
+    if isinstance(content, StoredString):
+        content = {'sha256': content.digest, 'chars': content.chars}
+    return hashlib.sha256(json.dumps([step.get('step_index'), content, step.get('media')],
                                     sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+SLASH_NAME = r'[\w-][\w.:-]*'
 
 # These reserve shared composer positions, never authorize native operations.
 COMPOSER_PRESENTATION = dict.fromkeys(('models', 'skills', 'permissions', 'attachments', 'plan', 'goal'), True)
@@ -45,10 +54,19 @@ def gateway_id(surface, conversation_id):
     return str(uuid.uuid5(uuid.NAMESPACE_URL, f'antigravity:{surface}:{conversation_id}'))
 
 
+def _display_text(value):
+    if isinstance(value, StoredString):
+        return value
+    return value.strip() if isinstance(value, str) else ''
+
+
 def extract_user_text(raw):
     """Strip Antigravity prompt wrappers while preserving exact user input."""
     if not isinstance(raw, str) or not raw:
         return ''
+    if isinstance(raw, StoredString):
+        # Strip native metadata against the whole envelope, never a preview.
+        return keep_text(extract_user_text(raw.slice(0, raw.chars)))
     match = _USER_REQUEST_RE.search(raw)
     if match:
         return match.group(1).strip()
@@ -76,6 +94,8 @@ def _strip_system_envelope(raw):
     """Strip Antigravity <SYSTEM_MESSAGE> XML preamble and outer wrapper tags."""
     if not isinstance(raw, str):
         return ''
+    if isinstance(raw, StoredString):
+        return _strip_system_envelope(raw.slice(0, raw.chars))
     open_match = _SYSTEM_OPEN_TAG_RE.search(raw)
     if open_match:
         body = raw[open_match.end():]
@@ -104,10 +124,28 @@ def extract_hook_followup_text(step):
     return text or None
 
 
+class IndexedStep(dict):
+    """Turn-boundary evidence and a source location, without the message body."""
+
+    __slots__ = ('starts_turn', 'location')
+
+    def __init__(self, step, location):
+        super().__init__(step_index=step['step_index'], tool_calls=bool(step.get('tool_calls')),
+                         model=recorded_planner_model(step))
+        for name in ('type', 'status', 'created_at'):
+            value = step.get(name)
+            if isinstance(value, (str, int, float)):
+                self[name] = value
+        self.starts_turn = is_user_turn_step(step)
+        self.location = location
+
+
 def is_user_turn_step(step):
     """Return True if a transcript step starts a user turn (native input or CMB hook follow-up)."""
     if not isinstance(step, dict):
         return False
+    if isinstance(step, IndexedStep):
+        return step.starts_turn
     return str(step.get('type') or '') == 'USER_INPUT' or extract_hook_followup_text(step) is not None
 
 
@@ -178,59 +216,18 @@ def _pos_int(value):
     return None
 
 
-def _diff_hunk(target, replacement, *, start_line=None, max_lines=160):
-    """Count changes independently from the size of the display preview."""
-    old = target.splitlines() if isinstance(target, str) else []
-    new = replacement.splitlines() if isinstance(replacement, str) else []
-    if old == new:
-        return 0, 0, ''
-    # Anchor repeated boilerplate before the matcher suppresses frequent lines.
-    # Keep three lines on either side for the unified context.
-    first = tail = 0
-    common = min(len(old), len(new))
-    while first < common and old[first] == new[first]:
-        first += 1
-    while tail < common - first and old[-1 - tail] == new[-1 - tail]:
-        tail += 1
-    skip = max(0, first - 3)
-    trim = max(0, tail - 3)
-    old, new = old[skip:len(old) - trim], new[skip:len(new) - trim]
-    offset = (start_line or 1) - 1 + skip
+_EDIT_SUCCESS = {'DONE', 'SUCCESS', 'SUCCEEDED', 'COMPLETED'}
+_EDIT_PENDING = {'', 'PENDING', 'RUNNING', 'IN_PROGRESS'}
 
-    def span(start, end):
-        # An empty unified range points to the line *before* an insertion.
-        return f'{offset + start + int(end > start)},{end - start}'
 
-    added = removed = 0
-    lines = []
-    limit = 2 * max_lines
-    truncated = False
-    for group in difflib.SequenceMatcher(None, old, new).get_grouped_opcodes(3):
-        if len(lines) < limit:
-            lines.append(f'@@ -{span(group[0][1], group[-1][2])} +{span(group[0][3], group[-1][4])} @@')
-        for tag, a, b, c, d in group:
-            if tag != 'equal':
-                added += d - c
-                removed += b - a
-            ranges = [(' ', old, a, b)] if tag == 'equal' else [('-', old, a, b), ('+', new, c, d)]
-            for prefix, source, start, end in ranges:
-                take = min(end - start, max_lines, limit - len(lines))
-                lines.extend(prefix + source[i] for i in range(start, start + take))
-                truncated |= take < end - start
-    if truncated:
-        lines.append('\\ ...（补丁过长，已省略部分内容）')
-    return added, removed, '\n'.join(lines)
+def _edit_status(item):
+    if incomplete_edit(item) or item.get('error_message'):
+        return 'FAILED'
+    return str(item.get('status') or '').upper().removeprefix('CORTEX_STEP_STATUS_')
 
 
 def _confirmed_edits(steps):
     """A planner call is a proposal. Match only terminal evidence from this page."""
-    success = {'DONE', 'SUCCESS', 'SUCCEEDED', 'COMPLETED'}
-
-    def status(item):
-        if item.get('error') or item.get('error_message') or item.get('is_error') or item.get('success') is False:
-            return 'FAILED'
-        return str(item.get('status') or '').upper().removeprefix('CORTEX_STEP_STATUS_')
-
     confirmed = set()
     pending = []
     for step in steps:
@@ -242,13 +239,13 @@ def _confirmed_edits(steps):
         elif kind == 'PLANNER_RESPONSE':
             pending = []
             calls = step.get('tool_calls')
-            if not isinstance(calls, list) or status(step) in ('FAILED', 'ERROR', 'CANCELLED', 'CANCELED', 'DENIED'):
+            if not isinstance(calls, list) or _edit_status(step) not in _EDIT_SUCCESS | _EDIT_PENDING:
                 continue
             for call in calls:
                 if not isinstance(call, dict):
                     continue
                 pending.append(call)
-                if status(call) in success:
+                if _edit_status(call) in _EDIT_SUCCESS:
                     confirmed.add(id(call))
         elif kind == 'TOOL_RESPONSE' and pending:
             key = step.get('tool_call_id') or step.get('toolCallId')
@@ -257,83 +254,49 @@ def _confirmed_edits(steps):
                 continue
             call = matches[0]
             pending.remove(call)
-            if status(step) in success and status(call) in success | {'', 'PENDING', 'RUNNING'}:
+            if _edit_status(step) in _EDIT_SUCCESS and _edit_status(call) in _EDIT_SUCCESS | _EDIT_PENDING:
                 confirmed.add(id(call))
-            elif status(step):
+            elif _edit_status(step):
                 confirmed.discard(id(call))
     return confirmed
 
 
-def _tool_file_changes(tool_call):
-    """Extract normalized per-file diff records from Antigravity edit/write tool calls."""
-    if not isinstance(tool_call, dict):
-        return []
-    name = str(tool_call.get('name') or '')
-    if name not in ('edit_file', 'replace_file_content', 'multi_replace_file_content', 'write_file', 'write_to_file'):
-        return []
-    args = _clean_args(tool_call.get('args'))
-    path = str(args.get('Path') or args.get('TargetFile') or '').strip()
-    if not path:
-        return []
-    hunks = []
-    total_added = 0
-    total_removed = 0
-    if name in ('edit_file', 'replace_file_content'):
-        edits = _parse_structured_arg(args.get('Edits'))
-        if isinstance(edits, list) and edits:
-            for chunk in edits[:20]:
-                if not isinstance(chunk, dict):
-                    continue
-                added, removed, hunk = _diff_hunk(chunk.get('Target', ''), chunk.get('Replacement', ''))
-                if hunk:
-                    total_added += added
-                    total_removed += removed
-                    hunks.append(hunk)
-        elif args.get('Edits'):
-            return []
-        else:
-            start = _pos_int(args.get('StartLine'))
-            added, removed, hunk = _diff_hunk(
-                args.get('Target') or args.get('TargetContent', ''),
-                args.get('Replacement') or args.get('ReplacementContent', ''),
-                start_line=start,
-            )
-            if hunk:
-                total_added += added
-                total_removed += removed
-                hunks.append(hunk)
-    elif name == 'multi_replace_file_content':
-        chunks = _parse_structured_arg(args.get('ReplacementChunks'))
-        if isinstance(chunks, list):
-            for chunk in chunks[:20]:
-                if not isinstance(chunk, dict):
-                    continue
-                start = _pos_int(chunk.get('StartLine'))
-                added, removed, hunk = _diff_hunk(
-                    chunk.get('TargetContent', ''), chunk.get('ReplacementContent', ''), start_line=start,
-                )
-                if hunk:
-                    total_added += added
-                    total_removed += removed
-                    hunks.append(hunk)
+_EDIT_TOOLS = ('edit_file', 'replace_file_content', 'multi_replace_file_content', 'write_file', 'write_to_file')
 
-    else:
-        content = args.get('Content') if args.get('Content') is not None else args.get('CodeContent')
-        previous = args.get('OldContent')
-        if args.get('IsNewFile') is True:
-            previous = ''
-        if isinstance(previous, str) and isinstance(content, str):
-            added, removed, hunk = _diff_hunk(previous, content, start_line=1)
-            if hunk:
-                total_added += added
-                total_removed += removed
-                hunks.append(hunk)
-    diff = '\n'.join(hunks)
-    if len(diff) > 24000:
-        diff = diff[:24000].rsplit('\n', 1)[0] + '\n ...（补丁过长，已截断）'
-    if not total_added and not total_removed and not diff:
+
+def _tool_file_changes(tool_call):
+    """Unlike the process preview, do not repair partial compact-log arguments."""
+    name = tool_call.get('name')
+    raw = tool_call.get('args')
+    if name not in _EDIT_TOOLS or not isinstance(raw, dict):
         return []
-    return [{'path': path, 'added': total_added, 'removed': total_removed, 'diff': diff}]
+    args = {}
+    for key, value in raw.items():
+        if isinstance(value, str) and value.startswith('"'):
+            if len(value) < 2 or not value.endswith('"'):
+                return []
+            try:
+                value = json.loads(value, strict=False)
+            except ValueError:
+                return []
+        args[key] = value
+    path = args.get('Path') or args.get('TargetFile')
+    if name in ('write_file', 'write_to_file'):
+        old = '' if args.get('IsNewFile') is True else args.get('OldContent')
+        return [text_change(path, old, args.get('Content', args.get('CodeContent')), 1, whole=True)]
+
+    field = 'ReplacementChunks' if name == 'multi_replace_file_content' else 'Edits'
+    chunks = args.get(field, [args] if field == 'Edits' else [])
+    if isinstance(chunks, str):
+        try:
+            chunks = json.loads(chunks)
+        except ValueError:
+            return []
+    if not isinstance(chunks, list):
+        return []
+    return [text_change(path, chunk.get('Target', chunk.get('TargetContent')),
+                        chunk.get('Replacement', chunk.get('ReplacementContent')), _pos_int(chunk.get('StartLine')))
+            for chunk in chunks if isinstance(chunk, dict) and not incomplete_edit(chunk)]
 
 
 def _preview_lines(text, max_lines=40):
@@ -765,6 +728,14 @@ def _step_error_text(step, default_text):
     return text or default_text
 
 
+def recorded_planner_model(step):
+    model = step.get('model')
+    planner = step.get('plannerResponse')
+    if (not isinstance(model, str) or not model.strip()) and isinstance(planner, dict):
+        model = planner.get('model')
+    return model.strip() if isinstance(model, str) else ''
+
+
 def _media_attachments(step_index, media):
     if not isinstance(media, list):
         return []
@@ -776,7 +747,8 @@ def _media_attachments(step_index, media):
         uri = str(item.get('uri') or '')
         if not mime.startswith('image/') or not uri:
             continue
-        name = Path(uri.replace('file://', '')).name or f'image-{idx + 1}.png'
+        path = native_path(uri)
+        name = (path and path.name) or f'image-{idx + 1}.png'
         attachments.append({
             'type': 'image',
             'kind': 'image',
@@ -831,14 +803,16 @@ def compute_turn_fork_points(steps, *, session_active=False):
                 if first_idx is not None and last_step_index >= first_idx:
                     points[first_idx] = last_step_index
         return points
-    for pos_i, pos in enumerate(native_user_positions):
+    # Both lists are sorted. Advance across each display boundary once even
+    # for transcripts with thousands of native prompts and hook follow-ups.
+    display = 0
+    for pos_i in range(len(native_user_positions)):
         next_pos = native_user_positions[pos_i + 1] if pos_i + 1 < len(native_user_positions) else len(steps)
         # Only the final display turn within a native USER_INPUT span ends at a
         # real native turn boundary eligible for ForkConversation.
-        span_starts = [p for p in all_turn_positions if pos <= p < next_pos]
-        if not span_starts:
-            continue
-        anchor_turn_start = steps[span_starts[-1]].get('step_index')
+        while display < len(all_turn_positions) and all_turn_positions[display] < next_pos:
+            display += 1
+        anchor_turn_start = steps[all_turn_positions[display - 1]].get('step_index')
         if not isinstance(anchor_turn_start, int):
             continue
         if pos_i + 1 < len(native_user_positions):
@@ -879,6 +853,10 @@ def advance_turn_completion_known(previous, status, step):
     return previous
 
 
+_BACKGROUND_ID = re.compile(r'(?m)^Tool is running as a background task with task id: ([a-fA-F0-9-]{36}/task-(\d+))\r?$')
+_WAKEUP = re.compile(r'^\[Message\] timestamp=\S+ sender=([a-fA-F0-9-]{36}/task-\d+)\s')
+
+
 def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
                     initial_turn_start=None, initial_turn_status='completed', initial_turn_completion_known=False):
     """Convert ordered transcript steps into (messages, turns, context_usage)."""
@@ -887,6 +865,9 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
     current_turn = None
     last_usage = None
     pending_tool_msgs = []
+    active_waits = {}
+    timers = {}
+    edit_targets = set()
     confirmed = _confirmed_edits(steps)
     prev_ts = None
     fork_points = (
@@ -903,27 +884,9 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
                 status = initial_turn_status
             current_turn = {'turnId': f'turn-{step_idx}', 'status': status, 'messages': [], '_startStep': step_idx,
                             'completionKnown': initial_turn_completion_known if type(initial_turn_start) is int else False,
-                            '_fileChanges': {}, '_liveFocus': '', '_liveSteps': []}
+                            '_liveFocus': '', '_liveSteps': []}
             turns.append(current_turn)
         return current_turn
-
-    def append_turn_file_changes(turn, tc):
-        changes = _tool_file_changes(tc)
-        if not changes:
-            return
-        bucket = turn.setdefault('_fileChanges', {})
-        for item in changes:
-            path = item['path']
-            existing = bucket.get(path)
-            if existing is None:
-                bucket[path] = dict(item)
-            else:
-                existing['added'] += item['added']
-                existing['removed'] += item['removed']
-                joined = f"{existing['diff']}\n{item['diff']}"
-                if len(joined) > 24000:
-                    joined = joined[:24000].rsplit('\n', 1)[0] + '\n ...（补丁过长，已截断）'
-                existing['diff'] = joined
 
     def track_turn_progress(turn, tc):
         if not isinstance(tc, dict):
@@ -967,7 +930,7 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
                 pending_tool_msgs.clear()
                 current_turn = {'turnId': f'turn-{step_index}', 'status': 'completed',
                                 'messages': [], '_startStep': step_index, 'completionKnown': False,
-                                '_fileChanges': {}, '_liveFocus': '', '_liveSteps': []}
+                                '_liveFocus': '', '_liveSteps': []}
                 turns.append(current_turn)
             else:
                 turn = ensure_turn(step_index)
@@ -978,6 +941,7 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
         followup_text = extract_hook_followup_text(step) if step_type == 'SYSTEM_MESSAGE' else None
         if step_type == 'USER_INPUT' or followup_text is not None:
             pending_tool_msgs.clear()
+            edit_targets.clear()
             is_native_user = step_type == 'USER_INPUT'
             text = extract_user_text(step.get('content') or '') if is_native_user else followup_text
             attachments = _media_attachments(step_index, step.get('media')) if is_native_user else []
@@ -988,7 +952,7 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
             if attachments:
                 msg['attachments'] = attachments
             current_turn = {'turnId': f'turn-{step_index}', 'status': 'completed', 'messages': [msg], '_startStep': step_index,
-                            'completionKnown': False, '_fileChanges': {}, '_liveFocus': '', '_liveSteps': []}
+                            'completionKnown': False, '_liveFocus': '', '_liveSteps': []}
             turns.append(current_turn)
             messages.append(msg)
             if step_ts is not None:
@@ -1001,6 +965,8 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
 
         if step_type == 'PLANNER_RESPONSE':
             pending_tool_msgs.clear()
+            active_waits.clear()
+            edit_targets.clear()
             in_tok = step.get('input_tokens')
             cache_tok = step.get('cache_read_tokens') or 0
             cache_write_tok = step.get('cache_write_tokens') or 0
@@ -1019,13 +985,13 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
                     },
                 }
             thinking = step.get('thinking')
-            if isinstance(thinking, str) and thinking.strip():
+            if _display_text(thinking):
                 think_title = '思考'
                 msg = {
                     'id': f'step-{step_index}-thinking',
                     'role': 'reasoning', 'timestamp': step_ts,
                     'title': think_title,
-                    'text': thinking.strip(),
+                    'text': _display_text(thinking),
                 }
                 messages.append(msg)
                 turn['messages'].append(msg)
@@ -1034,7 +1000,13 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
             if isinstance(tool_calls, list):
                 for tc_idx, tc in enumerate(tool_calls):
                     if id(tc) in confirmed:
-                        append_turn_file_changes(turn, tc)
+                        turn.setdefault('_fileChanges', []).extend(_tool_file_changes(tc))
+                    elif (isinstance(tc, dict) and tc.get('name') in _EDIT_TOOLS and not _edit_status(tc)
+                          and _edit_status(step) in _EDIT_SUCCESS | _EDIT_PENDING):
+                        args = _clean_args(tc.get('args'))
+                        path = args.get('Path') or args.get('TargetFile')
+                        if isinstance(path, str) and path and len(path) <= 8192:
+                            edit_targets.add(path)
                     track_turn_progress(turn, tc)
                     msg = {
                         'id': f'step-{step_index}-tool-{tc_idx}',
@@ -1047,19 +1019,26 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
                         msg['status'] = tc['status']
                     if isinstance(tc, dict) and isinstance(tc.get('name'), str) and tc['name']:
                         msg['toolName'] = tc['name'][:160]
+                        if tc['name'] in ('run_command', 'schedule'):
+                            project_tool_sleep(msg, tc['name'], _clean_args(tc.get('args')), tc)
+                            if msg.get('sleep', {}).get('running') and isinstance(tc.get('id'), str) and tc['id']:
+                                active_waits[tc['id']] = msg
                     messages.append(msg)
                     turn['messages'].append(msg)
                     pending_tool_msgs.append(msg)
 
             content = step.get('content')
             attachments = _media_attachments(step_index, step.get('media'))
-            if (isinstance(content, str) and content.strip()) or attachments:
+            if _display_text(content) or attachments:
                 msg = {
                     'id': f'step-{step_index}-assistant',
                     'role': 'assistant', 'timestamp': step_ts,
-                    'text': content.strip() if isinstance(content, str) else '',
+                    'text': _display_text(content),
                     '_hasToolCalls': bool(isinstance(tool_calls, list) and tool_calls),
                 }
+                recorded = recorded_planner_model(step)
+                if recorded:
+                    msg['_recordedModel'] = recorded
                 if attachments:
                     msg['attachments'] = attachments
                 messages.append(msg)
@@ -1075,19 +1054,35 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
                 turn['messages'].append(msg)
 
         elif step_type in ('GENERIC', 'TOOL_RESPONSE'):
+            call_id = step.get('tool_call_id') or step.get('toolCallId')
+            if step_type == 'TOOL_RESPONSE' and step_status not in ('RUNNING', 'PENDING', 'IN_PROGRESS'):
+                if isinstance(call_id, str) and call_id:
+                    end_tool_sleep(active_waits.pop(call_id, None))
+                elif len(pending_tool_msgs) == 1:
+                    end_tool_sleep(pending_tool_msgs[0])
             content = step.get('content')
-            preview = content.strip() if isinstance(content, str) and content.strip() else ''
+            preview = _display_text(content)
+            if step_type == 'GENERIC' and edit_targets and _edit_status(step) in _EDIT_SUCCESS and step_ts:
+                turn.setdefault('_editCandidates', []).append((step_index, int(step_ts / 1000), tuple(sorted(edit_targets))))
             if not preview and step_status in ('ERROR', 'FAILED'):
                 preview = _step_error_text(step, '')
-            if len(preview) > 4000:
-                preview = preview[:4000] + '\n…（已截断）'
             attachments = _media_attachments(step_index, step.get('media'))
             if preview or attachments:
                 if pending_tool_msgs:
                     target_msg = pending_tool_msgs.pop(0)
+                    # A scheduled wake survives intermediate planner messages.
+                    # Tie it to the native task receipt, never to the reminder
+                    # text or the time at which the model requested the tool.
+                    if (step_type == 'GENERIC' and step_status == 'RUNNING' and step.get('source') == 'MODEL'
+                            and target_msg.get('toolName') == 'schedule' and target_msg.get('sleep')
+                            and isinstance(content, str)):
+                        receipt = _BACKGROUND_ID.search(content[:512])
+                        if receipt and receipt[2] == str(step_index):
+                            start_tool_sleep(target_msg, step_ts)
+                            timers[receipt[1]] = target_msg
                     if preview:
-                        target_msg['activityOutputOffset'] = len(target_msg['text']) + len('\n\n--- Output ---\n')
-                        target_msg['text'] = f"{target_msg['text']}\n\n--- Output ---\n{preview}".strip()
+                        target_msg['activityOutputOffset'] = text_length(target_msg['text']) + len('\n\n--- Output ---\n')
+                        target_msg['text'] = join_text([target_msg['text'], preview], '\n\n--- Output ---\n')
                     if attachments:
                         target_msg.setdefault('attachments', []).extend(attachments)
                 else:
@@ -1116,23 +1111,25 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
 
         elif step_type == 'CHECKPOINT':
             content = step.get('content')
-            if isinstance(content, str) and content.strip():
+            if _display_text(content):
                 msg = {
                     'id': f'step-{step_index}-checkpoint',
                     'role': 'activity', 'timestamp': step_ts,
                     'title': '检查点',
                     'activityType': 'checkpoint',
-                    'text': content.strip(),
+                    'text': _display_text(content),
                 }
                 messages.append(msg)
                 turn['messages'].append(msg)
 
         elif step_type == 'SYSTEM_MESSAGE':
             content = _strip_system_envelope(_system_message_content(step))
+            if timers and step.get('source') == 'SYSTEM' and step.get('status') == 'DONE' and isinstance(content, str):
+                wake = _WAKEUP.match(content[:256])
+                if wake:
+                    end_tool_sleep(timers.pop(wake[1], None), step_ts)
             if isinstance(content, str) and content.strip():
-                text = content.strip()
-                if len(text) > 4000:
-                    text = text[:4000] + '\n…（已截断）'
+                text = keep_text(content.strip())
                 msg = {
                     'id': f'step-{step_index}-system',
                     'role': 'activity',
@@ -1165,6 +1162,8 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
         for msg in turn_msgs:
             if not isinstance(msg, dict):
                 continue
+            if not is_active_tail:
+                end_tool_sleep(msg)
             msg['turnId'] = turn_id
             msg['turnStatus'] = turn_status
             msg['turnCompletionKnown'] = turn['completionKnown']
@@ -1180,13 +1179,12 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
         start_step = turn.pop('_startStep', None)
         if isinstance(start_step, int):
             turn['sequence'] = start_step
-        file_map = turn.pop('_fileChanges', None)
+        changes = merge_changes(turn.pop('_fileChanges', ()))
         live_focus = turn.pop('_liveFocus', '')
         live_steps = turn.pop('_liveSteps', [])
         if is_active_tail and (live_focus or live_steps):
             turn['_liveProgress'] = {'focus': live_focus, 'steps': live_steps}
-        if not is_active_tail and isinstance(file_map, dict) and file_map:
-            changes = list(file_map.values())
+        if not is_active_tail and changes:
             turn['fileChanges'] = changes
             turn['fileChangesBasis'] = 'recorded'
             if turn_msgs:

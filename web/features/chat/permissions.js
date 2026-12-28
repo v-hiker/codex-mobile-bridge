@@ -3,8 +3,21 @@
 function permissionIcon(preset){
   const names={ask:'permissions',default:'permissions','auto-review':'permission-review','full-access':'permission-full',
     bypassPermissions:'permission-full',acceptEdits:'edit',plan:'plan',desktop:'permission-desktop',
-    'mobile-ask':'permission-mobile','auto-allow':'permission-full',build:'permissions',guarded:'permission-review',yolo:'permission-full'};
+    'mobile-ask':'permission-mobile','auto-allow':'permission-full',build:'permissions',guarded:'permission-review',yolo:'permission-full',
+    'native-request-review':'permission-lock','native-auto':'permission-shield','native-turbo':'permission-full','native-inherit':'permission-custom'};
   return ComposerIcons.create(Object.hasOwn(names,preset)?names[preset]:'permission-custom');
+}
+
+// A preset name such as Auto is also an ordinary translated UI string.
+function permissionLabel(node,preset,label){
+  if(['native-request-review','native-auto','native-turbo'].includes(preset)){
+    delete node.dataset.i18n;
+    if(node.textContent!==label)node.textContent=label;
+  }else{
+    node.dataset.i18n=label;
+    const translated=BridgeI18n.t(label);
+    if(node.textContent!==translated)node.textContent=translated;
+  }
 }
 
 function permissionOption(button,preset,label,help,selected){
@@ -12,7 +25,8 @@ function permissionOption(button,preset,label,help,selected){
   button.setAttribute('aria-pressed',String(selected));
   const svg=permissionIcon(preset);
   const copy=document.createElement('span'),title=document.createElement('strong'),description=document.createElement('small');
-  title.textContent=BridgeI18n.t(label);description.textContent=BridgeI18n.t(help);copy.append(title,description);
+  permissionLabel(title,preset,label);
+  description.dataset.i18n=help;description.textContent=BridgeI18n.t(help);copy.append(title,description);
   const check=document.createElement('span');check.className='permission-check';if(selected)check.append(ComposerIcons.create('check'));check.setAttribute('aria-hidden','true');
   button.append(svg,copy,check);return button;
 }
@@ -36,12 +50,22 @@ const OfflineComposerReads={
       ?t('最后同步')+' · '+new Date(stamp).toLocaleString(BridgeI18n.locale())
       :t('本机暂无记录');
   },
+  // 原生离线存储往返会重排对象 key 顺序，判重不能用裸 JSON.stringify（键序不同会永远判定为「变了」，
+  // 导致 saveContext → bridge-offline-composer-change → renderContext → saveUsage → saveContext 死循环）。
+  stable(value){
+    if(Array.isArray(value))return value.map(item=>this.stable(item));
+    if(!value||typeof value!=='object')return value;
+    const out={};
+    for(const key of Object.keys(value).sort())if(value[key]!==undefined)out[key]=this.stable(value[key]);
+    return out;
+  },
+  same(a,b){return JSON.stringify(this.stable(a))===JSON.stringify(this.stable(b));},
   save(route,account,key,value,stamp){
     if(!route||!account||this.active())return;
     const previous=window.BridgeOfflineComposer?.peek(route);
     const reading=previous?.account===account?previous.context?.[key]:undefined,syncedAt=this.stamp(stamp);
     if(reading&&(stamp&&reading.syncedAt>syncedAt||
-       JSON.stringify({...reading,syncedAt:undefined})===JSON.stringify(value)&&(!stamp||reading.syncedAt===syncedAt)))return;
+       this.same({...reading,syncedAt:undefined},value)&&(!stamp||reading.syncedAt===syncedAt)))return;
     void window.BridgeOfflineComposer?.saveContext(route,{[key]:{...value,syncedAt}},account)?.catch(()=>{});
   },
   saveUsage(route,account,view){

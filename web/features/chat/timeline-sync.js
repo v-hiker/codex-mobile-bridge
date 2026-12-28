@@ -119,25 +119,38 @@ class ChatTimelineSync {
     // only that ordinary body read, never file patches or cancellable requests.
     const key=mode==='body'&&params.fileIndex===undefined&&!signal&&this.active()
       ?JSON.stringify([revision,source,Object.entries(params).sort(([a],[b])=>a.localeCompare(b))]):null;
-    let page,request=key&&this.bodyReads.get(key);
+    if(key&&this.bodyReads.has(key))return this.bodyReads.get(key);
+    const request=this.readPage(mode,params,source,signal,revision);
+    if(!key)return request;
+    this.bodyReads.set(key,request);
+    try{return await request;}
+    finally{this.bodyReads.delete(key);}
+  }
+  async readPage(mode,params,source,signal,revision){
+    const active=()=>this.active()&&revision===this.clearRevision;
     try{
-      if(!request){
-        request=window.BridgeChatSync.read(this.target,mode,params,source,()=>this.active()&&revision===this.clearRevision,signal||this.abort?.signal);
-        if(key)this.bodyReads.set(key,request);
+      const page=await window.BridgeChatSync.read(this.target,mode,params,source,active,signal||this.abort?.signal);
+      if(revision!==this.clearRevision)return null;
+      if(mode==='body'&&page&&page.version!==params.version&&this.active())
+        throw Object.assign(Error(timelineText('消息内容已变化，请重试')),{code:'sync_cursor_changed'});
+      return page;
+    }catch(error){
+      if(mode==='body'&&error.code==='sync_cursor_changed'&&active()){
+        // An obsolete response cannot restart the newer reply's refresh.
+        const matches=item=>item.key===params.key&&item.version===params.version;
+        if(this.rows.some(matches)||[...this.processes.values()].some(group=>group.rows.some(matches))){
+          this.resume();
+          if(this.loop)error.refreshing=true;
+        }
       }
-      page=await request;
+      throw error;
     }
-    catch(error){if(mode==='body'&&error.code==='sync_cursor_changed'&&this.active())this.resume();throw error;}
-    finally{if(key&&this.bodyReads.get(key)===request)this.bodyReads.delete(key);}
-    if(mode==='body'&&page&&page.version!==params.version&&revision===this.clearRevision&&this.active()){
-      this.resume();throw Error(timelineText('消息内容已变化，请重试'));
-    }
-    return revision===this.clearRevision?page:null;
   }
   async start(source='manual'){
-    if(this.starting||this.abort.signal.aborted)return this.starting;
+    const note=label=>window.BridgeReadDiagnostics?.record(label,{source,mode:'recent'});
+    if(this.starting||this.abort.signal.aborted){note(this.starting?'busy':'cancelled');return this.starting;}
     this.host.readFeedback?.begin(source);
-    const {scope}=this.target,initial=this.initial,revision=this.clearRevision;
+    const {scope}=this.target,initial=this.initial,revision=this.clearRevision,write=this.writeRevision;
     let wire=false;
     if(this.previewActive()&&scope&&(!this.value||(this.value.session||this.value.meta)?.loadingHistory)&&!this.rows.length){
       const preview=initial?.preview||window.BridgeChatSyncCache?.localPreview(scope);
@@ -150,7 +163,16 @@ class ChatTimelineSync {
       }).catch(()=>{});
     }
     this.starting=(async()=>{
-      if(!this.active()){if(this.previewActive())this.host.readFeedback?.fail();return;}
+      if(!this.active()){
+        note(this.target.authorized?.()===false?'unauthorized':'inactive');
+        if(!this.disposed&&!this.pageHidden&&this.host.active()&&this.target.authorized?.()!==false&&!globalThis.document?.hidden){
+          this.host.readFeedback?.fail();
+          // On first open install the listener before asking the native port:
+          // its answer may arrive before start() returns to the renderer.
+          if(source==='manual'&&this.loop&&!this.target.offline)window.BridgeHotOffline?.refreshReadState?.();
+        }
+        return;
+      }
       const receipt=initial?await initial.promise:null,result=initial?.valid()?receipt:null;
       initial?.close();this.initial=null;
       if(initial?.removedTurns&&!this.abort.signal.aborted){
@@ -159,9 +181,16 @@ class ChatTimelineSync {
         // cleanup before reading it again with the current deletion revision.
         this.needsRefill=false;
       }
-      if(result?.error)throw result.error;
+      // The early read can belong to a navigation abandoned before the
+      // renderer subscribed. Only a surviving, authorized page may try again.
+      if(result?.error&&!(window.BridgePageLifecycle?.cancelled(result.error)&&this.active()))throw result.error;
       const page=result?.page||await this.read('recent',{},source);
-      if(!page||!this.active())return;
+      if(write!==this.writeRevision)return;
+      if(!page||!this.active()){
+        note(!this.active()?'inactive':'no-page');
+        if(this.previewActive()&&revision===this.clearRevision)this.host.readFeedback?.fail();
+        return;
+      }
       if(!Array.isArray(page.index))throw Object.assign(Error('Session sync is unavailable'),{status:404});
       wire=page.index.length>0||!(page.meta||page.session)?.loadingHistory;this.enabled=true;
       await this.mergeRecent(page,source);this.degraded=false;
@@ -178,11 +207,12 @@ class ChatTimelineSync {
       if(!current())return;
       try{
         await window.BridgeChatReading.complete({row,current,read:offset=>cache.previewBody(this.target.scope,{key:row.key,version:row.version,offset}),
-          onPart:detail=>{this.previewBodies.set(row.key,detail);this.paint({history:true});}});
+          onPart:(detail,part,repaint)=>{this.previewBodies.set(row.key,detail);if(repaint)this.paint({history:true});}});
       }catch{/* Missing local chunks are completed only after a fresh authorized page. */}
     }
   }
   async mergeRecent(page,source){
+    const write=this.writeRevision;
     const index=page.index||[],recent=this.recent||[];
     const overlaps=(left,right)=>left.some(row=>right.some(other=>other.key===row.key));
     let joined=false,openProcesses,cachedProcessRows;
@@ -195,7 +225,7 @@ class ChatTimelineSync {
     }
     else if(recent.length&&index.length&&!overlaps(recent,index)&&page.before){
       const bridge=await this.read('older',{before:page.before,limit:21},source);
-      if(!this.active())return;
+      if(!this.active()||write!==this.writeRevision)return;
       if(bridge&&overlaps(recent,bridge.index||[])){
         this.accept(bridge,{history:true,range:true});this.keepRange(bridge.range);joined=true;
       }else if(this.host.following||this.host.cached){this.clearWindow();}
@@ -284,7 +314,10 @@ class ChatTimelineSync {
       const previous=this.turns.get(turn.id);
       if(!history||!previous){
         const unknown=turn.completionKnown===false||input.some(row=>row.turnId===turn.id&&row.turnCompletionKnown===false);
-        this.turns.set(turn.id,{...previous,...turn,completionKnown:unknown?false:turn.completionKnown});
+        // Reconcile retained process pages too. A previously open step can
+        // still carry the old turn flag when only the head was refreshed.
+        this.turns.set(turn.id,{...previous,...turn,startedAt:turn.startedAt,completedAt:turn.completedAt,
+          completionKnown:unknown?false:turn.completionKnown??(turn.status==='completed'?true:undefined)});
       }
       for(const descriptor of turn.processes||[]){
         if(!activeKeys.has(descriptor.key))continue;
@@ -315,7 +348,9 @@ class ChatTimelineSync {
       this.before=page.before;this.hasMore=!!page.hasMore;
     }
     this.paint({cached:cached||!!pending&&!!this.host.cached,history});
+    if(!history)window.BridgeReadDiagnostics?.record(cached?'preview':pending?'pending':page.index?.length?'render':'empty');
     this.host.readFeedback?.contentChanged();
+    if(pending)this.host.readFeedback?.pending?.();
     if(!cached&&!history&&!pending)this.host.readFeedback?.finish();
     if(!cached&&!pending){
       this.refreshRunning();
@@ -358,7 +393,7 @@ class ChatTimelineSync {
       const turn=this.turns.get(row.turnId);
       rows.push({...row,id:row.id??row.key,order:rows.length,truncated:row.truncated??row.hasDetail,
         turnStatus:turn?.status??row.turnStatus,turnStartedAt:turn?.startedAt??row.turnStartedAt,
-        turnCompletedAt:turn?.completedAt??row.turnCompletedAt,turnError:turn?.error??row.turnError,
+        turnCompletedAt:turn?.status==='inProgress'?undefined:turn?.completedAt??row.turnCompletedAt,turnError:turn?.error??row.turnError,
         turnCompletionKnown:turn?.completionKnown??row.turnCompletionKnown});
     };
     for(const row of this.rows){
@@ -367,9 +402,23 @@ class ChatTimelineSync {
       if(!group)continue;
       const marker={...row,role:'activity',kind:'syncProcessPage',id:undefined,processKey:row.key};
       const filling=group.open&&!group.error&&(group.loading||group.filling)&&!!(group.previous||group.next);
-      append({...marker,key:'process-earlier:'+row.key,pageDirection:'earlier',pageVisible:!!group.previous&&!filling});
-      for(const step of group.rows)if(!topLevelKeys.has(step.key))append(step);
-      append({...marker,key:'process-later:'+row.key,pageDirection:'later',pageVisible:!!group.next||!!group.error||!!filling,pageError:!!group.error,pageLoading:!!filling});
+      // A running turn is read newest-first. Keep the pager on the edge
+      // being filled so it never displaces the last visible commentary.
+      const earlier=!!group.previous||group.error==='earlier';
+      append({...marker,key:'process-earlier:'+row.key,pageDirection:'earlier',pageVisible:earlier,
+        pageLoading:!!filling&&earlier,pageError:group.error==='earlier'});
+      for(const step of group.rows){
+        if(topLevelKeys.has(step.key))continue;
+        // A newer summary may have ended the wait before the open page
+        // catches up. Keep its readable body without reviving the old clock.
+        if(step.sleep?.running&&group.loadedVersion!==group.version&&
+           (row.sleep?.startedAt!==step.sleep.startedAt||row.sleep.durationMs!==step.sleep.durationMs))
+          append({...step,sleep:{...step.sleep,running:false}});
+        else append(step);
+      }
+      const laterError=!!group.error&&group.error!=='earlier';
+      append({...marker,key:'process-later:'+row.key,pageDirection:'later',pageVisible:!!group.next||laterError,
+        pageLoading:!!filling&&!earlier,pageError:laterError});
     }
     return rows;
   }
@@ -552,9 +601,19 @@ class ChatTimelineSync {
   updates(){
     if(this.loop||!this.target?.updates||this.abort.signal.aborted)return;
     this.unlisten=window.BridgeUpdates?.listen(this.target.updates,()=>this.readChange(),{
-      active:()=>this.watching(),failed:()=>{if(this.watching()){this.degraded=true;this.host.status(timelineText('重新连接中'));}},
+      catchUp:true,active:()=>this.watching(),failed:()=>{if(this.watching()){this.degraded=true;this.host.status(timelineText('重新连接中'));}},
     });
     this.loop=!!this.unlisten;
+    if(this.loop&&!this.target.offline&&window.BridgeHotOffline?.refreshReadState&&
+       this.host.active()&&this.target.authorized?.()!==false&&!this.active())window.BridgeHotOffline.refreshReadState();
+  }
+  afterWrite(){
+    // Preserve the watch, open processes and scroll anchor. A page requested
+    // before the receipt can't restore the old model or an answered approval.
+    this.writeRevision=(this.writeRevision||0)+1;
+    if(this.watching()&&!this.needsRefill)return this.readChange();
+    if(this.needsRefill&&this.watching())return this.latest();
+    this.needsRefresh=true;
   }
   async readChange(){
     this.dirty=true;
@@ -563,27 +622,32 @@ class ChatTimelineSync {
     try{
       while(this.dirty&&this.watching()&&!this.needsRefill){
         this.dirty=false;
+        const write=this.writeRevision;
         try{
           if(this.starting)await this.starting;
           if(!this.watching())return;
+          if(write!==this.writeRevision)continue;
           if(!this.enabled||this.needsRefresh){
             this.needsRefresh=false;await this.start(this.enabled?'live':'manual');
             this.degraded=false;
           }else{
             this.host.readFeedback?.begin('live');
             const page=await this.read('recent',{},'live');
+            if(write!==this.writeRevision)continue;
             // A successful read also refreshes connection metadata and clears
             // transient transport notices when the transcript is unchanged.
             if(page&&this.watching()){
               await this.mergeRecent(page,'live');
               this.degraded=false;
             }
+            else if(!page&&this.watching())this.host.readFeedback?.fail();
           }
           if(this.watching()){
             if(await this.recoverConnection()===false)return false;
             void this.reconcile();
           }
         }catch(error){
+          if(write!==this.writeRevision)continue;
           if(!this.watching())return;
           if(window.BridgePageLifecycle?.cancelled(error))return false;
           if(this.unavailable(error)){this.host.syncUnavailable?.();return;}

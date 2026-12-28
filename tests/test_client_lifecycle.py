@@ -44,6 +44,19 @@ class ClientLifecycleTests(unittest.TestCase):
         self.assertTrue(client['canInitializeDesktop'])
         self.assertTrue(client['confirmTaskState'])
 
+    def test_external_relaunch_is_actionable_only_for_a_disconnected_native_desktop(self):
+        self.running = True
+        self.bridge.desktop_connection_ready = Mock(return_value=False)
+        self.accounts.desktop_runtime_status = Mock(return_value={'supported': True, 'preparation': {
+            'state': 'waiting', 'launcherMissing': True, 'taskStateUnavailable': True}})
+        client = self.manager.clients(refresh=True)['clients'][0]['entries'][0]
+        self.assertTrue(client['desktopInitializationRequired'])
+        self.assertTrue(client['confirmTaskState'])
+        self.assertIn('接入组件', client['reason'])
+        self.bridge.desktop_connection_ready.return_value = True
+        client = self.manager.clients(refresh=True)['clients'][0]['entries'][0]
+        self.assertFalse(client.get('desktopInitializationRequired'))
+
     def test_codex_initialization_failure_is_visible_even_when_transport_is_connected(self):
         self.running=True
         self.bridge.desktop_connection_ready=Mock(return_value=True)
@@ -312,6 +325,33 @@ class ClientLifecycleTests(unittest.TestCase):
         manager.closed.set()
         with self.assertRaises(BridgeUnavailable):
             manager.clients_status()
+
+    def test_close_waits_for_status_event_without_blocking_cached_reads(self):
+        from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
+        manager = self.manager
+        event_path = self.root/'client-status-event.json'
+        entered, release = threading.Event(), threading.Event()
+
+        def notify(path, value):
+            if path == event_path:
+                entered.set()
+                release.wait(5)
+            private_json(path, value)
+
+        with patch('bridge.clients.manager.private_json', side_effect=notify), ThreadPoolExecutor(1) as worker:
+            try:
+                self.assertTrue(manager.clients_status(refresh=True)['pending'])
+                self.assertTrue(entered.wait(3))
+                ready = worker.submit(manager.clients_status).result(timeout=.5)
+                self.assertFalse(ready['pending'])
+                closing = worker.submit(manager.close)
+                self.assertTrue(manager.closed.wait(1))
+                with self.assertRaises(FutureTimeout):
+                    closing.result(timeout=.1)
+            finally:
+                release.set()
+            closing.result(timeout=3)
+        self.assertEqual(set(json.loads(event_path.read_text(encoding='utf-8'))), {'revision'})
 
     def test_client_status_does_not_publish_a_refresh_after_close(self):
         manager = self.manager

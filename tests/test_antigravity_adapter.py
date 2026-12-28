@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 from contextlib import closing, contextmanager
+import io
 import json
 import os
 import re
@@ -145,6 +146,7 @@ class AntigravityStoreTest(unittest.TestCase):
             scratch = Path(tmp) / 'scratch'
             app_root = home / '.gemini' / 'antigravity'
             ide_root = home / '.gemini' / 'antigravity-ide'
+            project = (home / '项目 %20' / 'codex-mobile-bridge').resolve()
             cid_main = '11111111-2222-4333-8444-555555555555'
             cid_sub = '66666666-7777-4888-8999-aaaaaaaaaaaa'
             cid_ide = 'bbbbbbbb-cccc-4ddd-8eee-ffffffffffff'
@@ -158,7 +160,7 @@ class AntigravityStoreTest(unittest.TestCase):
                         'Preview text',
                         3,
                         '2026-11-08T02:00:00.987654321Z',
-                        json.dumps(['file:///home/lks/aios/codex-mobile-bridge']),
+                        json.dumps([project.as_uri()]),
                         'CASCADE_RUN_STATUS_IDLE',
                         'CORTEX_TRAJECTORY_SOURCE_CONVERSATION',
                         '',
@@ -174,7 +176,7 @@ class AntigravityStoreTest(unittest.TestCase):
                         '',
                         2,
                         '2026-11-08T01:20:00Z',
-                        json.dumps(['file:///home/lks/aios/codex-mobile-bridge']),
+                        json.dumps([project.as_uri()]),
                         'CASCADE_RUN_STATUS_RUNNING',
                         'CORTEX_TRAJECTORY_SOURCE_CONVERSATION',
                         '',
@@ -195,7 +197,7 @@ class AntigravityStoreTest(unittest.TestCase):
                         '',
                         1,
                         '2026-11-08T01:30:00Z',
-                        json.dumps(['file:///home/lks/aios']),
+                        json.dumps([project.parent.as_uri()]),
                         'CASCADE_RUN_STATUS_IDLE',
                         'CORTEX_TRAJECTORY_SOURCE_CONVERSATION',
                         '',
@@ -262,7 +264,7 @@ class AntigravityStoreTest(unittest.TestCase):
             sessions = store.list_sessions()
             self.assertEqual([row['nativeId'] for row in sessions], [cid_main, cid_ide])
             self.assertEqual(sessions[0]['backend'], 'app')
-            self.assertEqual(sessions[0]['cwd'], r'\home\lks\aios\codex-mobile-bridge' if os.name == 'nt' else '/home/lks/aios/codex-mobile-bridge')
+            self.assertEqual(sessions[0]['cwd'], str(project))
             self.assertEqual(sessions[1]['backend'], 'ide')
 
             tasks = store.list_tasks(app_root, cid_main)
@@ -324,6 +326,11 @@ class AntigravitySafetyTests(unittest.TestCase):
         return Antigravity(self.directory, home=self.home)
 
     def test_file_uris_preserve_drive_unc_spaces_and_literal_percent(self):
+        from bridge.clients.antigravity.model import _media_attachments
+        local = self.root / 'photo%20one.png'
+        images = _media_attachments(12, [{'mime_type': 'image/png', 'uri': value}
+                                         for value in (local.as_uri(), str(local))])
+        self.assertEqual([image['name'] for image in images], [local.name, local.name])
         for path in (PureWindowsPath('C:/My Project/中文'), PureWindowsPath('//server/share/My Project')):
             self.assertEqual(local_file_path(path.as_uri(), windows=True), str(path))
         self.assertEqual(
@@ -333,6 +340,9 @@ class AntigravitySafetyTests(unittest.TestCase):
         self.assertEqual(local_file_path('file:///E%3a/a%2520b', windows=True), 'E:\\a%20b')
         self.assertEqual(local_file_path('file://localhost/e%3A/foo', windows=True), 'E:\\foo')
         self.assertEqual(local_file_path('file:///e%3A', windows=True), 'E:\\')
+        for uri in ('file:///q%3A/Work%20Dir/a%2520b', 'file://localhost/q%3a/Work%20Dir/a%2520b'):
+            with self.subTest(uri=uri):
+                self.assertEqual(PureWindowsPath(local_file_path(uri, windows=True)), PureWindowsPath('Q:/Work Dir/a%20b'))
         self.assertEqual(local_file_path('file:///tmp/a%2520b', windows=False), '/tmp/a%20b')
         self.assertEqual(local_file_path('file://elsewhere/tmp/data', windows=False), '')
 
@@ -494,7 +504,8 @@ class AntigravitySafetyTests(unittest.TestCase):
             self.assertFalse(row['capabilities']['skills'])
             self.assertFalse(row['capabilities']['plan'])
             self.assertFalse(row['capabilities']['send'])
-            self.assertEqual(row['permissionLabel'], '电脑端处理')
+            self.assertEqual(row['permissionLabel'], '本地权限')
+            self.assertFalse(row['capabilities']['permissions'])
             self.assertTrue(row['readOnly'])
 
     def test_management_keeps_source_model_and_permission_writes_scoped(self):
@@ -575,10 +586,11 @@ class AntigravitySafetyTests(unittest.TestCase):
             method = request.full_url.rsplit('/', 1)[-1]
             requests.append((method, json.loads(request.data)))
             self.assertIn(method, replies)
-            yield mock.Mock(read=mock.Mock(return_value=json.dumps(replies[method]).encode()))
+            yield io.BytesIO(json.dumps(replies[method]).encode())
 
         with mock.patch('bridge.clients.antigravity.cli_session.endpoint', side_effect=find_endpoint), \
                 mock.patch('bridge.clients.antigravity.cli_session.verify_endpoint'), \
+                mock.patch.object(adapter.cli, 'user_status', return_value={}), \
                 mock.patch.object(adapter.cli._opener, 'open', side_effect=respond):
             yield requests
 
@@ -982,6 +994,7 @@ class AntigravitySafetyTests(unittest.TestCase):
         adapter = manager.adapters['antigravity']
         project = Path(self.temp.name)/'project'; project.mkdir()
         with mock.patch.object(adapter.cli, 'available', return_value=True), \
+                mock.patch.object(adapter.cli, 'user_status', return_value={}), \
                 mock.patch.object(adapter.cli, 'start_cascade', side_effect=BridgeUnavailable('binding unknown')) as start:
             request = {'id': str(uuid.uuid4()), 'projectKey': 'app:'+str(project), 'firstMessage': 'first'}
             with mock.patch.object(adapter.store, 'discover_projects', return_value=[{'key': request['projectKey'], 'cwd': str(project), 'surface': 'app'}]):
@@ -1720,6 +1733,14 @@ class AntigravitySafetyTests(unittest.TestCase):
              'info': {'name': 'deploy-flow', 'type': 'SLASH_COMMAND_TYPE_WORKFLOW'}},
         ]
 
+    def test_local_review_actions_never_become_native_prompts(self):
+        for name in ('undo', 'rewind', 'fork', 'artifacts'):
+            for field in ('text', 'firstMessage'):
+                with self.subTest(name=name, field=field), self.assertRaisesRegex(ValueError, '指令'):
+                    Antigravity._prompt({field: f'  /{name} extra  '})
+        self.assertEqual(Antigravity._prompt({'text': '/undo-install'}), '/undo-install')
+        self.assertEqual(Antigravity._prompt({'text': 'explain /fork'}), 'explain /fork')
+
     def test_cli_slash_commands_rpc_payload_and_normalization(self):
         cli = AntigravityCli(self.home)
         project = (self.directory / 'proj').resolve()
@@ -1745,13 +1766,18 @@ class AntigravitySafetyTests(unittest.TestCase):
                      'title': 'duplicate', 'description': 'Ignore dup'},
                     {'info': {'name': 'custom-wf', 'type': 'SLASH_COMMAND_TYPE_WORKFLOW'},
                      'title': 'custom-wf', 'description': 'User workflow'},
+                    {'info': {'name': '文档:核对', 'type': 'SLASH_COMMAND_TYPE_WORKFLOW'}},
+                    {'info': {'name': 'blocked', 'disabled': True}},
+                    {'info': {'name': 'disabled'}, 'enabled': False},
+                    {'info': {'name': 'path/to/file'}},
+                    {'info': {'name': 'ambiguous name'}},
                 ]}
             return {'ok': True}
 
         with mock.patch.object(cli, 'call_ls_rpc', side_effect=fake_rpc):
             cmds = cli.slash_commands(surface='app', conversation_id=CID, model='auto', cwd=str(project))
-            self.assertEqual([c['id'] for c in cmds], ['boost', 'generative_ui', 'custom-wf'])
-            self.assertEqual([c['category'] for c in cmds], ['system', 'skill', 'workflow'])
+            self.assertEqual([c['id'] for c in cmds], ['boost', 'generative_ui', 'custom-wf', '文档:核对'])
+            self.assertEqual([c['category'] for c in cmds], ['system', 'skill', 'workflow', 'workflow'])
             slash_call = [p for m, p, _ in calls if m == 'GetSlashCommands'][-1]
             self.assertEqual(slash_call, {
                 'enablePersonal': True,
@@ -1778,6 +1804,7 @@ class AntigravitySafetyTests(unittest.TestCase):
         project.mkdir(parents=True, exist_ok=True)
         with mock.patch.object(adapter.cli, 'available', return_value=True), \
                 mock.patch.object(adapter.cli, 'waiting_state_by_cid', return_value=({}, set())), \
+                mock.patch.object(adapter.cli, 'user_status', return_value={}), \
                 mock.patch.object(adapter.cli, 'slash_commands', return_value=cmds) as slash_mock, \
                 mock.patch.object(adapter.cli, 'catalog_models', return_value={'models': [{'id': 'm1', 'name': 'M1', 'nativeModel': 'MODEL_M1'}], 'userStatus': {}, 'notice': ''}), \
                 mock.patch.object(adapter.cli, 'send_user_message') as send_mock, \
@@ -1805,6 +1832,16 @@ class AntigravitySafetyTests(unittest.TestCase):
                 self.assertEqual(degraded['skills'], [])
                 self.assertIn('pluginError', degraded)
 
+            with mock.patch.object(adapter.cli, 'slash_commands', return_value=[{
+                'id': '文档:核对', 'name': '文档:核对', 'category': 'workflow',
+                'info': {'name': '文档:核对', 'type': 'SLASH_COMMAND_TYPE_WORKFLOW'},
+            }]):
+                adapter.call('send', sid, {'text': '/文档:核对 > reference\n\n参数',
+                                           'nativeCommand': {'id': '文档:核对', 'category': 'workflow'}})
+                parts = send_mock.call_args.kwargs['items']
+                self.assertEqual(parts[0]['item']['slashCommand']['info']['name'], '文档:核对')
+                self.assertEqual(parts[1], {'text': ' > reference\n\n参数'})
+                send_mock.reset_mock()
             # Leading slash command + create + skills + path pass-through
             adapter.call('send', sid, {'text': '/boost refactor auth'})
             self.assertEqual(send_mock.call_args.kwargs['items'], [
@@ -1843,6 +1880,22 @@ class AntigravitySafetyTests(unittest.TestCase):
             send_mock.reset_mock()
             adapter.call('send', sid, {'text': '/unknown-custom arg'})
             self.assertNotIn('items', send_mock.call_args.kwargs)
+
+            # A selected workflow cannot silently become a plain prompt or a same-name skill.
+            send_mock.reset_mock()
+            expected = {'id': 'deploy-flow', 'category': 'workflow'}
+            for prompt in ('/unknown-custom arg', '/gdrive arg', 'quoted text'):
+                with self.assertRaisesRegex(BridgeUnavailable, '指令'):
+                    adapter.call('send', sid, {'text': prompt, 'nativeCommand': expected})
+            with self.assertRaisesRegex(BridgeUnavailable, '指令'):
+                adapter.call('send', sid, {'text': '/deploy-flow arg', 'nativeCommand': {**expected, 'category': 'skill'}})
+            with mock.patch.object(adapter.cli, 'slash_commands', return_value=[]):
+                with self.assertRaisesRegex(BridgeUnavailable, '指令'):
+                    adapter.call('send', sid, {'text': '/deploy-flow arg', 'nativeCommand': expected})
+            send_mock.assert_not_called()
+            adapter.call('send', sid, {'text': '/deploy-flow arg', 'nativeCommand': expected})
+            self.assertEqual(send_mock.call_args.kwargs['items'][0]['item']['slashCommand']['info'],
+                             {'name': 'deploy-flow', 'type': 'SLASH_COMMAND_TYPE_WORKFLOW'})
 
             send_mock.reset_mock()
             adapter.call('create', None, {'firstMessage': '/teamwork audit repo', 'directoryProject': {'surface': 'app', 'cwd': str(project)}})
@@ -1897,6 +1950,7 @@ class AntigravitySafetyTests(unittest.TestCase):
                 {'text': '/boost now', 'mode': 'queue'},
                 {'text': '/compact', 'mode': 'steer'},
                 {'text': '/deploy-flow prod', 'mode': 'queue'},
+                {'text': '/gone arg', 'mode': 'queue', 'nativeCommand': {'id': 'gone', 'category': 'workflow'}},
                 {'text': 'use skill', 'mode': 'queue', 'plugins': ['gdrive']},
                 {'text': 'plan', 'mode': 'steer', 'workMode': 'plan'},
             ):
@@ -1970,6 +2024,7 @@ class AntigravitySafetyTests(unittest.TestCase):
         with mock.patch.object(adapter.cli, 'available', return_value=True), \
                 mock.patch.object(adapter.cli, 'waiting_state_by_cid', return_value=({}, set())), \
                 mock.patch.object(adapter.cli, 'slash_commands', return_value=cmds), \
+                mock.patch.object(adapter.cli, 'user_status', return_value={}), \
                 mock.patch.object(adapter, 'account_scope', return_value='scope-1'), \
                 mock.patch.object(adapter.cli, 'catalog_models', return_value={'models': [], 'userStatus': {}, 'notice': ''}), \
                 mock.patch.object(adapter.cli, 'send_user_message') as send_mock:
@@ -2031,18 +2086,10 @@ class AntigravitySafetyTests(unittest.TestCase):
             gateway_id('app', unflushed_cid),
         )
 
-        approval_reply = {}
-        def wait_approval():
-            approval_reply['result'] = adapter.hooks.dispatch_hook_event(
-                'pre_tool_use',
-                {'conversationId': CID, 'transcriptPath': str(transcript), 'toolCall': {'name': 'run_command', 'args': {}}},
-            )
-
-        t = threading.Thread(target=wait_approval, daemon=True)
-        t.start()
-        deadline = time.monotonic() + 2.0
-        while not adapter.hooks.pending_approvals_for(sid) and time.monotonic() < deadline:
-            time.sleep(0.01)
+        tool = {'conversationId': CID, 'transcriptPath': str(transcript), 'toolCall': {'name': 'run_command', 'args': {}}}
+        with mock.patch('bridge.clients.antigravity.hook_ipc.APPROVAL_TIMEOUT', 0.01):
+            self.assertEqual(adapter.hooks.dispatch_hook_event('pre_tool_use', tool), {'decision': 'ask'})
+        self.assertFalse(adapter.hooks.pending_approvals_for(sid))
         self.assertTrue(adapter.hooks.has_recent_heartbeat(sid))
 
         with mock.patch.object(adapter.cli, 'available', return_value=True), \
@@ -2050,8 +2097,7 @@ class AntigravitySafetyTests(unittest.TestCase):
                 mock.patch.object(adapter.cli, 'waiting_state_by_cid', return_value=({}, set())):
             res = adapter.call('stop', sid)
             self.assertEqual(res, {'status': 'accepted'})
-            t.join(timeout=2.0)
-            self.assertEqual(approval_reply['result'].get('decision'), 'deny')
+            self.assertEqual(adapter.hooks.dispatch_hook_event('pre_tool_use', tool)['decision'], 'deny')
             self.assertFalse(adapter.hooks.has_recent_heartbeat(sid))
             self.assertEqual(rpc_calls, [
                 ('app', 'CancelCascadeInvocation', {'cascade_id': CID, 'kill_background_tasks': True}),

@@ -16,17 +16,20 @@ from bridge.clients.file_mentions import file_mentions
 from bridge.features.auth.auth import replace_session_file
 from bridge.features.sessions.create import ArchiveNotSent
 from bridge.features.sessions.sync import watch_file
+from bridge.features.sessions.timing import instant_ms, turn_clock
 from bridge.features.workspace.uploads import MAX_FILE, MAX_FILES, MAX_TOTAL, image_type
 from bridge.platforms.antigravity import profile_lease
 from .cli_session import AntigravityCli
-from .hook_ipc import HookIPCServer
-from .model import COMPOSER_PRESENTATION, PERMISSION_OPTIONS, SURFACE_LABELS, gateway_id
+from . import artifacts, permissions, review, side_chats
+from .hook_ipc import HookIPCServer, conversation_id
+from .model import COMPOSER_PRESENTATION, PERMISSION_OPTIONS, SLASH_NAME, SURFACE_LABELS, gateway_id, revert_message_id
 from .quota import account_usage
 from .setup import disable_plugin, ensure_plugin, inspect_plugin, plugin_directory
 from .store import AntigravityStore, read_annotation_pbtxt, sqlite_read_error_code
 
 _UNSET = object()
-_SLASH_PREFIX_RE = re.compile(r'^/([A-Za-z0-9_-]+)(?:$|([ \t\r\n][\s\S]*))')
+_LOCAL_REVIEW_COMMANDS = frozenset({'undo', 'rewind', 'fork', 'artifacts', 'btw', 'side'})
+_SLASH_PREFIX_RE = re.compile(rf'^/({SLASH_NAME})(?:$|([ \t\r\n][\s\S]*))')
 _KNOWN_NATIVE_SYSTEM_COMMANDS = frozenset({
     'goal', 'compact', 'schedule', 'browser', 'plan', 'grill-me', 'teamwork', 'learn', 'boost',
 })
@@ -131,21 +134,7 @@ class Antigravity:
         return candidates
 
     def _hook_session(self, payload):
-        if not isinstance(payload, dict):
-            return None
-        candidates = self._hook_payload_candidates(payload)
-        raw_cid = None
-        for item in candidates:
-            for key in ('conversationId', 'conversation_id', 'cascadeId', 'cascade_id'):
-                val = item.get(key)
-                if isinstance(val, str) and val.strip():
-                    raw_cid = val
-                    break
-            if raw_cid:
-                break
-        if not isinstance(raw_cid, str):
-            return None
-        cid = raw_cid.strip()
+        cid = conversation_id(payload)
         if not cid:
             return None
 
@@ -215,16 +204,18 @@ class Antigravity:
                 return gateway_id(matched[0], cid)
         return None
 
-    def ensure_plugin(self):
+    def ensure_plugin(self, *, automatic=False):
         with self._lock:
+            if self.hooks is not None:
+                return ensure_plugin(self.directory, self.home, automatic=automatic)
             if self._lease is None:
-                self._lease = profile_lease(plugin_directory(self.home)/'gateway.lock')
-            if self.hooks is None:
-                self.hooks = HookIPCServer(self.directory, session_resolver=self._hook_session)
+                self._lease = profile_lease(plugin_directory(self.home, writable=True)/'gateway.lock')
             try:
-                return ensure_plugin(self.directory, self.home)
+                self.hooks = HookIPCServer(self.directory, session_resolver=self._hook_session)
+                return ensure_plugin(self.directory, self.home, automatic=automatic)
             except Exception:
-                self.hooks.close()
+                if self.hooks:
+                    self.hooks.close()
                 self.hooks = None
                 self._lease.close()
                 self._lease = None
@@ -233,7 +224,7 @@ class Antigravity:
     def disable_plugin(self):
         with self._lock:
             if self._lease is None:
-                self._lease = profile_lease(plugin_directory(self.home)/'gateway.lock')
+                self._lease = profile_lease(plugin_directory(self.home, writable=True)/'gateway.lock')
             result = disable_plugin(self.directory, self.home)
             if self.hooks:
                 self.hooks.clear_verified_hooks()
@@ -422,16 +413,84 @@ class Antigravity:
         except (OSError, ValueError, BridgeUnavailable):
             return {}, set()
 
+    def _turn_clock(self, row, page, *, live):
+        turn = page['turns'][-1] if page.get('turns') else {}
+        sequence = row.get('lastUserInputStepIndex')
+        started = instant_ms(row.get('lastUserInputAt'))
+        count = row.get('stepCount')
+        if (type(sequence) is not int or sequence != turn.get('sequence') or not started
+                or type(count) is not int or not 0 <= sequence < count or page.get('_lastStepIndex') != count - 1):
+            return
+        final = next((msg for msg in reversed(turn['messages']) if msg.get('role') == 'assistant'), None)
+        end = None
+        created = instant_ms(final.get('timestamp')) if final else None
+        if (live and turn.get('status') == 'completed' and turn.get('completionKnown') and final
+                and final.get('id') == f'step-{count - 1}-assistant' and created
+                and callable(getattr(self.cli, 'last_completion', None))):
+            try:
+                end = self.cli.last_completion(row['nativeId'], count, created // 1000,
+                                               started, surface=row['surfaceDirKey'])
+            except (BridgeUnavailable, ValueError, OSError):
+                pass
+        clock = turn_clock(started=started, completed=end)
+        if not clock:
+            return
+        turn['startedAt'] = clock['turnStartedAt']
+        if 'turnCompletedAt' in clock:
+            turn['completedAt'] = clock['turnCompletedAt']
+        for group in (page['messages'], turn['messages']):
+            for msg in group:
+                if msg.get('turnId') == turn['turnId']:
+                    msg.update(clock)
+
+    def _reply_models(self, page, surface):
+        # The session selection applies to future sends. Each historical step
+        # has its own model, including after a switch or a transcript rewind.
+        labels = {}
+        resolve = getattr(self.cli, 'resolve_recorded_model', None)
+        for group in (page['messages'], *(turn.get('messages', []) for turn in page['turns'])):
+            for message in group:
+                raw = message.pop('_recordedModel', None)
+                if not raw or not callable(resolve):
+                    continue
+                if raw not in labels:
+                    try:
+                        labels[raw] = resolve(surface, [raw], refresh_if_unknown=False)
+                    except (OSError, ValueError, BridgeUnavailable):
+                        labels[raw] = ('', '', '')
+                model, effort, name = labels[raw]
+                if model:
+                    message['model'] = name or model
+                    if effort:
+                        message['effort'] = effort
+
+    def _activity(self, row, live, waiting_state=None):
+        key, cid = row['id'], row['nativeId']
+        if waiting_state is None:
+            waiting_state = self._waiting_state(row['surfaceDirKey'], live=live)
+        waiting_by_cid, active_cids = waiting_state
+        hook_requests = self.hooks.pending_approvals_for(key) if self.hooks else []
+        requests = hook_requests + list(waiting_by_cid.get(cid) or [])
+        hooked = bool(self.hooks and self.hooks.has_recent_heartbeat(key))
+        active = row.get('status') == 'active' or hooked or cid in active_cids or bool(requests)
+        return active, requests, hooked
+
+    def watch_activity(self, sid):
+        # A one-message detail still aligns to a full turn. Recheck only
+        # the summary, hook and trajectory controls after the disk goes quiet.
+        row = self.store.resolve_session(sid)
+        if not row:
+            raise ValueError('找不到 Antigravity 聊天')
+        active, requests, _ = self._activity(row, self._available(row['surfaceDirKey']))
+        return {'status': 'active' if active else 'idle', 'requests': requests}
+
     def _session(self, row, *, live=None, waiting_state=None, queued_count=None):
         key = row['id']
         cid = row['nativeId']
         surface = row['surfaceDirKey']
         if live is None:
             live = self._available(surface)
-        waiting_by_cid, active_cids = waiting_state if waiting_state is not None else self._waiting_state(surface, live=live)
-        hook_requests = self.hooks.pending_approvals_for(key) if self.hooks else []
-        native_requests = list(waiting_by_cid.get(cid) or [])
-        requests = hook_requests + native_requests
+        active, requests, hooked = self._activity(row, live, waiting_state)
         if queued_count is None:
             queued_count = len(self.hooks.get_queued_items(key)) if self.hooks else 0
         hooked = bool(self.hooks and self.hooks.has_recent_heartbeat(key))
@@ -447,6 +506,7 @@ class Antigravity:
         title = row.get('title')
         archived = bool(row.get('archived'))
         plan_execute = bool(row.get('planExecute'))
+        ann = {}
         if live:
             ann = self.cli.annotations_for(cid, surface=surface)
             if ann.get('title'):
@@ -455,6 +515,12 @@ class Antigravity:
                 archived = ann['archived']
             if isinstance(ann.get('planExecute'), bool):
                 plan_execute = ann['planExecute']
+        if surface == 'app':
+            local = permissions.presentation(ann.get('localPermissionMode'), {})
+            permission, label = local['mode'], local['label']
+        else:
+            permission = self.hooks.permission_mode(key) if self.hooks else 'desktop'
+            label = next(option['label'] for option in PERMISSION_OPTIONS if option['value'] == permission)
         active_task_count = 0
         if live:
             active_reader = getattr(self.cli, 'active_task_count', None)
@@ -468,14 +534,15 @@ class Antigravity:
                 **({'modelDisplayName': display_name} if display_name else {}),
                 'collaborationMode': collaboration_mode,
                 'permissionMode': permission,
-                'permissionLabel': next(option['label'] for option in PERMISSION_OPTIONS if option['value'] == permission),
+                'permissionLabel': label,
                 'composerCapabilities': dict(COMPOSER_PRESENTATION),
                 'connectionState': 'ready' if live else 'detached', 'readOnly': not live,
                 'capabilities': {'send': live, 'stop': live, 'models': live, 'effort': live, 'manualModels': live, 'manualEffort': False,
-                                 'permissions': bool(self.hooks), 'attachments': live, 'uploadFiles': live,
+                                 'permissions': live if surface == 'app' else bool(self.hooks),
+                                 'attachments': live, 'uploadFiles': live,
                                  'queue': follow_up_ready, 'steer': follow_up_ready, 'skills': live, 'multiSkills': live,
                                  'slashCommands': live, 'compactSupported': live, 'compact': live and not active and not queued_count,
-                                 'rename': live, 'fork': live, 'revert': live, 'tasks': True,
+                                 'rename': live, 'fork': live, 'revert': live, 'revertPreview': live, 'tasks': True,
                                  'plan': live, 'goal': live, 'goalPause': False, 'goalResume': False, 'goalEdit': False, 'goalCancel': False,
                                  'archive': live, 'unarchive': live}}
 
@@ -496,20 +563,46 @@ class Antigravity:
                 'permissionOptions': PERMISSION_OPTIONS}
 
     def record_path(self, sid):
+        return self.record_snapshot(sid)[0]
+
+    def watch_cursor(self, sid):
+        """A rewind can leave JSONL untouched. Ignore writes belonging to other chats."""
+        from bridge.features.sessions.sync import watch_file
+        row = self.store.resolve_session(sid)
+        if not row:
+            raise ValueError('找不到 Antigravity 聊天')
+        db = Path(row['surfaceRoot']) / 'conversation_summaries.db'
+        wal = db.with_name(db.name + '-wal')
+        previous = cursor = None
+
+        def probe():
+            nonlocal previous, cursor
+            marker = watch_file(db), watch_file(wal)
+            if previous != marker:
+                cursor = self.store.summary_cursor(db, row['nativeId'])
+                previous = marker
+            return cursor
+
+        return probe
+
+    def record_snapshot(self, sid):
+        """Bind cached history to the native cursor even when JSONL hasn't changed."""
         from bridge.features.workspace.workspace import Workspace
         row = self.store.resolve_session(sid)
         if row is None:
             raise ValueError('找不到 Antigravity 聊天')
+        cursor = (row.get('stepCount'), row.get('updatedAt'), row.get('lastUserInputAt'),
+                  row.get('lastUserInputStepIndex'), row.get('status'))
         workspace = Workspace(row['surfaceRoot'])
         logs = 'brain/' + row['nativeId'] + '/.system_generated/logs/'
         for relative in (logs+'transcript.jsonl', logs+'transcript_full.jsonl', 'conversation_summaries.db'):
             try:
                 info = workspace.info(relative)
                 if info['kind'] == 'file':
-                    return info['absolutePath']
+                    return info['absolutePath'], cursor
             except (OSError, ValueError, PermissionError):
                 continue
-        return None
+        return None, cursor
 
     def _hooks_follow_up_ready(self, key):
         if not self.hooks:
@@ -702,6 +795,8 @@ class Antigravity:
     @staticmethod
     def _prompt(body, *, exclude_scoped_references=False):
         text = str(body.get('text') or body.get('firstMessage') or '').strip()
+        if _parse_slash_prefix(text)[0] in _LOCAL_REVIEW_COMMANDS:
+            raise ValueError('此指令当前不可用，请使用菜单中的可用选项。')
         files = []
         if exclude_scoped_references:
             _, fallback_refs = Antigravity._build_scope_items(body)
@@ -784,8 +879,12 @@ class Antigravity:
             raise ValueError('最多选择 8 个 Skill')
         return unique
 
-    def _build_message_items(self, prompt, *, plugins, default_command=None, scope_items=None, surface, cid=None, model=None, effort=None, cwd=None):
+    def _build_message_items(self, prompt, *, plugins, default_command=None, scope_items=None,
+                             surface, cid=None, model=None, effort=None, cwd=None, expected_command=None):
         cmd_name, remainder = _parse_slash_prefix(prompt)
+        if expected_command is not None and (not cmd_name or not isinstance(expected_command, dict)
+                                              or expected_command.get('id') != cmd_name):
+            raise BridgeUnavailable('原生指令已变化，请重新选择')
         extra_scope = list(scope_items or [])
         if not cmd_name and not plugins and not default_command and not extra_scope:
             return None
@@ -798,6 +897,8 @@ class Antigravity:
                 if skill_id not in offered_skills:
                     raise ValueError('技能已不可用，请刷新后选择')
             leading_cmd = commands_by_name.get(cmd_name) if cmd_name else None
+            if expected_command is not None and (not leading_cmd or leading_cmd.get('category') != expected_command.get('category')):
+                raise BridgeUnavailable('原生指令已变化，请重新选择')
             if cmd_name and leading_cmd is None and cmd_name in _KNOWN_NATIVE_SYSTEM_COMMANDS:
                 raise BridgeUnavailable(f'当前 Antigravity 原生环境暂未提供 /{cmd_name} 指令')
             seen_commands = set()
@@ -857,7 +958,7 @@ class Antigravity:
             plugins = self._validate_plugins_arg(body.get('plugins'))
         except ValueError as exc:
             raise ResumePreflightBlocked(str(exc)) from exc
-        if plugins:
+        if plugins or body.get('nativeCommand') is not None:
             raise ResumePreflightBlocked(_BUSY_STRUCTURED_ERROR)
         if body.get('workMode') in ('plan', 'goal') or work_mode == 'plan':
             raise ResumePreflightBlocked(_BUSY_STRUCTURED_ERROR)
@@ -893,6 +994,79 @@ class Antigravity:
             return self.cli.send_user_message(cid, prompt, model=model, surface=surface, items=items, **selection)
         return self.cli.send_user_message(cid, prompt, model=model, surface=surface, **selection)
 
+    def _create_side_chat(self, row, text):
+        if (not isinstance(text, str) or not 1 <= len(text.strip()) <= 100000
+                or row['surfaceDirKey'] != 'app' or not row.get('runtimeKnown')):
+            raise ResumePreflightBlocked('请在原生主会话中输入侧边问题')
+        try:
+            identity = self.cli.source_identity('app')
+            with self._lock:
+                settings = dict(self._settings.get(row['id']) or {})
+            model = settings.get('model') or self.cli.default_planner_model('app')
+            effort = settings.get('effort') or None
+        except (OSError, ValueError, BridgeUnavailable) as exc:
+            raise ResumePreflightBlocked(str(exc)) from exc
+        child = side_chats.start(self.cli, row, identity)
+        key = gateway_id('app', child)
+        result = {'status': 'accepted', 'sessionId': key, 'id': key, 'host': 'local'}
+        try:
+            self._send_prompt_or_items(child, text.strip(), model=model, effort=effort, surface='app',
+                                       items=[{'text': text.strip()}], expected_identity=identity)
+        except (OSError, ValueError, BridgeUnavailable):
+            # The question may have arrived. Preserve the new ID in the receipt.
+            return {**result, 'status': 'unknown', 'message': '侧边聊天已创建，请核对问题是否送达'}
+        if settings.get('model'):
+            try:
+                self._update_session_settings(key, model=model, effort=effort or _UNSET)
+            except OSError:
+                result['notice'] = '请在侧边聊天中重新确认模型设置'
+        return result
+
+    def _undo(self, action, row, body):
+        key, cid, surface = row['id'], row['nativeId'], row['surfaceDirKey']
+        index, conversation_only = body.get('stepIndex'), body.get('conversationOnly', True)
+        if type(index) is not int or index < 0 or not isinstance(conversation_only, bool):
+            raise ResumePreflightBlocked('撤回参数无效')
+        try:
+            identity = self.cli.source_identity(surface)
+            self._ensure_native_idle(row, key, cid, surface,
+                waiting_msg='原会话等待确认，请先回应后再撤回',
+                busy_msg='原会话正在运行，请先停止后再撤回', expected_identity=identity)
+            if self.hooks and self.hooks.get_queued_items(key):
+                raise ValueError('请先处理待发消息再撤回')
+            live_count = self.cli.step_count_for(cid, surface=surface)
+            count = live_count if type(live_count) is int else row.get('stepCount')
+            steps = self.store.revert_steps(row['surfaceRoot'], cid, index,
+                                            boundary=self.store.input_boundary(row, live_count))
+            if revert_message_id(steps[0]) != body.get('messageId'):
+                raise ValueError('原消息已变化或不属于该会话，请刷新后重新选择')
+            if count and count <= index + 1:
+                raise ValueError('这条消息之后已没有可撤销的内容。')
+            if action == 'revert-preview' or 'revision' in body:
+                version = review.revision(steps, count, row.get('updatedAt'), identity)
+                if action == 'revert-preview':
+                    try:
+                        raw = self.cli.review_steps(cid, index, count, surface=surface, expected_identity=identity)
+                    except (OSError, ValueError, BridgeUnavailable):
+                        raw = []
+                    return review.preview(steps, raw, count, version)
+                if version != body['revision']:
+                    raise ValueError('对话已变化，请重新查看撤销范围。')
+        except (OSError, ValueError, sqlite3.DatabaseError, BridgeUnavailable) as exc:
+            raise ResumePreflightBlocked(str(exc)) from exc
+        result = self.cli.revert_to_step(cid, index, conversation_only=conversation_only,
+                                         surface=surface, expected_identity=identity)
+        meta = result.get('metadata') if isinstance(result, dict) else None
+        uris = meta.get('revertedUris') if isinstance(meta, dict) else None
+        reverted = list(dict.fromkeys(u for u in uris if isinstance(u, str) and u)) if isinstance(uris, list) else []
+        # Only read back after the write. A timeout must never replay the command.
+        try:
+            tail = self.cli.review_steps(cid, index, index + 1, surface=surface, expected_identity=identity)
+            verified = bool(tail and review.preview(steps, tail, index + 1, '')['complete'])
+        except (OSError, ValueError, BridgeUnavailable):
+            verified = False
+        return {'status': 'accepted', 'stepIndex': index, 'revertedUris': reverted, 'verified': verified}
+
     def _stop_task(self, cid, surface, body):
         task_id = str(body.get('taskId') or '').strip()
         bg_match = re.fullmatch(r'bg:(\d+)', task_id)
@@ -922,6 +1096,9 @@ class Antigravity:
 
     def call(self, action, sid=None, body=None):
         with self._request_scope() as scope:
+            if action == 'detail' and isinstance(self.cli, AntigravityCli):
+                with self.cli.detail_scope():
+                    return self._call_in_scope(action, sid=sid, body=body, scope=scope)
             return self._call_in_scope(action, sid=sid, body=body, scope=scope)
 
     def _call_in_scope(self, action, *, sid=None, body=None, scope):
@@ -978,14 +1155,16 @@ class Antigravity:
                 cleaned_title = self._validate_title(raw_title) if isinstance(raw_title, str) and raw_title.strip() else (
                     self._validate_title(raw_title) if raw_title not in (None, '') else '')
                 plugins = self._validate_plugins_arg(body.get('plugins'))
+                # Resolve once for command discovery, creation and the first turn.
+                send_model = model if model or effort else self.cli.default_planner_model(surface)
                 items = self._build_message_items(
                     prompt, plugins=plugins, default_command=None,
-                    surface=surface, cid=None, model=model, effort=effort, cwd=cwd,
+                    surface=surface, cid=None, model=send_model, effort=effort, cwd=cwd,
                 )
             except (ValueError, BridgeUnavailable) as exc:
                 raise ResumePreflightBlocked(str(exc)) from exc
             native_project_id = self.store.resolve_native_project_id(surface, cwd)
-            start_kwargs = {'surface': surface, 'model': model, 'effort': effort, 'cwd': cwd}
+            start_kwargs = {'surface': surface, 'model': send_model, 'effort': effort, 'cwd': cwd}
             if native_project_id:
                 start_kwargs['project_id'] = native_project_id
             cid, expected_identity = self.cli.start_cascade(**start_kwargs)
@@ -996,7 +1175,7 @@ class Antigravity:
                                                 expected_identity=expected_identity)
                 except (OSError, ValueError, BridgeUnavailable):
                     title_unconfirmed = True
-            self._send_prompt_or_items(cid, prompt, model=model, effort=effort, surface=surface, items=items,
+            self._send_prompt_or_items(cid, prompt, model=send_model, effort=effort, surface=surface, items=items,
                                        expected_identity=expected_identity)
             key = gateway_id(surface, cid)
             if model:
@@ -1015,6 +1194,12 @@ class Antigravity:
         if row is None:
             raise ValueError('找不到此 Antigravity 会话')
         key, cid, surface = row['id'], row['nativeId'], row['surfaceDirKey']
+        if action in ('side-chat', 'create-side-chat'):
+            if surface != 'app' or not self._available(surface):
+                raise ResumePreflightBlocked('请先在电脑打开原会话所属的 Antigravity 应用')
+            if action == 'side-chat':
+                return side_chats.listing(self.cli, row)
+            return self._create_side_chat(row, body.get('text'))
         # Stop does not need the model/catalog or activity reads held by a send.
         if action == 'stop':
             if self.hooks:
@@ -1024,6 +1209,8 @@ class Antigravity:
             return {'status': 'accepted'}
         if action == 'stop-task':
             return self._stop_task(cid, surface, body)
+        if action == 'artifact':
+            return artifacts.read_document(row, body.get('documentId'), body.get('version'))
         if action == 'rename':
             try:
                 title = self._validate_title(body.get('title'))
@@ -1126,6 +1313,24 @@ class Antigravity:
         if action == 'detail':
             background = body.get('background') is True
             history_before = history_page
+            notice = '原生服务未连接，可继续阅读历史和编辑草稿；发送及模型设置暂不可用。' if session['readOnly'] else ''
+            if surface == 'app' and not session['readOnly'] and isinstance(self.cli, AntigravityCli):
+                if row.get('runtimeKnown') is False:
+                    child = side_chats.binding(self.cli, self.store, row)
+                    if child:
+                        row = child
+                        session.update({k: child[k] for k in ('cwd', 'projectId', 'projectName', 'title',
+                                                              'stepCount', 'sideChatParent')})
+                        session['capabilities'].update(sideChat=False, fork=False, revert=False, revertPreview=False,
+                                                       archive=False, rename=False, goal=False, compact=False,
+                                                       compactSupported=False, queue=False, steer=False)
+                    else:
+                        # A transcript directory alone cannot prove who owns this conversation.
+                        session.update(readOnly=True, connectionState='detached',
+                                       capabilities={k: False for k in session['capabilities']})
+                        notice = side_chats.UNVERIFIED
+                elif not background and not history_before:
+                    session['capabilities']['sideChat'] = side_chats.can_create(self.cli, row)
             # UI detail retains its write-preflight identity; notification and
             # history pagination scans never authorize a write.
             draft_account_identity = '' if (background or history_before) else self.account_scope()
@@ -1141,11 +1346,12 @@ class Antigravity:
                         session['modelDisplayName'] = display_name
                 except (OSError, ValueError, BridgeUnavailable):
                     pass
+            raw_ls_steps = self.cli.step_count_for(cid, surface=surface) if not session['readOnly'] else None
+            boundary = self.store.input_boundary(row, raw_ls_steps) if session['status'] == 'idle' else None
             page = self.store.read_transcript_page(row['surfaceRoot'], cid, limit=body.get('historyLimit') or 40,
                                                    before=body.get('historyBefore'), session_active=session['status'] == 'active',
-                                                   reuse_compact=True)
+                                                   reuse_compact=True, boundary=boundary)
             if not session['readOnly'] and not body.get('historyBefore'):
-                raw_ls_steps = self.cli.step_count_for(cid, surface=surface)
                 expected_steps = max(
                     row.get('stepCount') if isinstance(row.get('stepCount'), int) else 0,
                     raw_ls_steps if isinstance(raw_ls_steps, int) else 0,
@@ -1179,8 +1385,25 @@ class Antigravity:
                             before=body.get('historyBefore'),
                             session_active=session['status'] == 'active',
                             extra_tail_steps=tail_errors,
-                            reuse_compact=True,
+                            reuse_compact=True, boundary=boundary,
                         )
+            changes = {}
+            # A clicked patch may outlive the projection that supplied its row.
+            # Only this explicit read can revalidate receipts on a background slice.
+            if (not session['readOnly'] and session['status'] == 'idle'
+                    and (body.get('fileReview') is True or not (history_before or background))):
+                candidates = [item for turn in page['turns'] for item in turn.get('_editCandidates', ())]
+                if candidates:
+                    try:
+                        changes = self.cli.recorded_edits(cid, candidates, expected_steps, surface=surface)
+                    except (OSError, ValueError, BridgeUnavailable):
+                        pass
+            review.apply_changes(page, changes)
+            if not background and not history_before:
+                docs = artifacts.documents(row, page['messages'])
+                if docs:
+                    session['artifacts'] = docs
+                    session['capabilities']['artifacts'] = True
             if not background and not history_before and not session.get('model'):
                 recorded_models = page.get('_recordedModels') or []
                 resolver = getattr(self.cli, 'resolve_recorded_model', None)
@@ -1215,6 +1438,11 @@ class Antigravity:
                     )
                 except (OSError, ValueError, BridgeUnavailable):
                     ctx_meta = None
+                if surface == 'app':
+                    annotation = self.cli.annotations_for(cid, surface=surface)
+                    local = permissions.presentation(annotation.get('localPermissionMode', 'native-inherit'),
+                                                     (ctx_meta or {}).get('localPermissions', {}))
+                    session.update(permissionMode=local['mode'], permissionLabel=local['label'])
                 if isinstance(ctx_meta, dict) and ctx_meta.get('contextWindow'):
                     if isinstance(session.get('contextUsage'), dict):
                         session['contextUsage']['contextWindow'] = ctx_meta['contextWindow']
@@ -1225,12 +1453,15 @@ class Antigravity:
                             'measurement': 'session',
                         }
                 session.update(self.cli.current_model_quota(surface, session.get('model'), session.get('modelDisplayName')))
+            if not history_before:
+                self._turn_clock(row, page, live=not background and not session['readOnly'])
+            self._reply_models(page, surface)
             queued = [] if history_before else (self.hooks.get_queued_items(key) if self.hooks else [])
             session['queuedCount'] = len(queued)
             surface_scope = '' if (background or history_before) else (scope.get('surface_scopes') or {}).get(surface, '')
             return {'connected': True, 'session': session, **{k: page[k] for k in ('messages', 'turns', 'history')},
                     'readOnly': session['readOnly'],
-                    'notice': '原生服务未连接，可继续阅读历史和编辑草稿；发送及模型设置暂不可用。' if session['readOnly'] else '',
+                    'notice': notice,
                     'requests': session['requests'], 'queued': queued, 'capabilities': session['capabilities'],
                     'submissions': queued, 'draftAccountIdentity': draft_account_identity,
                     **({'_surfaceAccountScope': surface_scope} if surface_scope else {})}
@@ -1356,6 +1587,10 @@ class Antigravity:
                 raise BridgeUnavailable('请先在电脑打开原会话所属的 Antigravity 应用')
             return {'status': 'ready'}
         if action == 'access':
+            if surface == 'app':
+                if session['readOnly']:
+                    raise ResumePreflightBlocked('请先在电脑打开原会话所属的 Antigravity 应用')
+                return permissions.access(self.cli, cid, body)
             if 'mode' in body and not self.hooks:
                 raise ValueError('请在电脑网关启用 Antigravity 接入')
             mode = self.hooks.set_permission_mode(key, body['mode']) if 'mode' in body else session['permissionMode']
@@ -1418,8 +1653,9 @@ class Antigravity:
                 busy_msg='请等待 Antigravity 原生会话空闲后再设定目标',
             )
             try:
+                send_model = session['model'] or self.cli.default_planner_model(surface)
                 commands = self._commands_by_name(
-                    surface=surface, cid=cid, model=session['model'] or None, effort=session['effort'] or None, cwd=row.get('cwd'),
+                    surface=surface, cid=cid, model=send_model, effort=session['effort'] or None, cwd=row.get('cwd'),
                 )
                 goal_cmd = commands.get('goal')
                 if not goal_cmd:
@@ -1427,7 +1663,7 @@ class Antigravity:
             except (OSError, ValueError, BridgeUnavailable) as exc:
                 raise ResumePreflightBlocked(str(exc)) from exc
             self._send_prompt_or_items(
-                cid, f'/goal {objective}', model=session['model'] or None, effort=session['effort'] or None, surface=surface,
+                cid, f'/goal {objective}', model=send_model, effort=session['effort'] or None, surface=surface,
                 turn_generation=turn_generation, before_send=begin_turn,
                 items=[{'item': {'slashCommand': {'info': dict(goal_cmd['info'])}}}, {'text': ' ' + objective}],
             )
@@ -1439,8 +1675,9 @@ class Antigravity:
                 busy_msg='请等待 Antigravity 原生会话空闲后再压缩上下文',
             )
             try:
+                send_model = session['model'] or self.cli.default_planner_model(surface)
                 commands = self._commands_by_name(
-                    surface=surface, cid=cid, model=session['model'] or None, effort=session['effort'] or None, cwd=row.get('cwd'),
+                    surface=surface, cid=cid, model=send_model, effort=session['effort'] or None, cwd=row.get('cwd'),
                 )
                 compact_cmd = commands.get('compact')
                 if not compact_cmd:
@@ -1448,7 +1685,7 @@ class Antigravity:
             except (OSError, ValueError, BridgeUnavailable) as exc:
                 raise ResumePreflightBlocked(str(exc)) from exc
             self._send_prompt_or_items(
-                cid, '/compact', model=session['model'] or None, effort=session['effort'] or None, surface=surface,
+                cid, '/compact', model=send_model, effort=session['effort'] or None, surface=surface,
                 turn_generation=turn_generation, before_send=begin_turn,
                 items=[{'item': {'slashCommand': {'info': dict(compact_cmd['info'])}}}],
             )
@@ -1468,7 +1705,7 @@ class Antigravity:
             if not re.fullmatch(r'\d+', anchor):
                 raise ResumePreflightBlocked('请选择原会话中可分支的消息')
             step_index = int(anchor)
-            valid_steps = self.store.valid_fork_steps(row['surfaceRoot'], cid)
+            valid_steps = self.store.valid_fork_steps(row['surfaceRoot'], cid, boundary=self.store.input_boundary(row))
             if step_index not in valid_steps:
                 raise ResumePreflightBlocked('请选择原会话中可分支的消息')
             new_cid = self.cli.fork_conversation(cid, step_index, cwd=row.get('cwd'), surface=surface,
@@ -1504,7 +1741,9 @@ class Antigravity:
                 raise ResumePreflightBlocked('排队消息已发送或移除')
             return {'status': 'accepted', **({'text': item['text']} if operation == 'edit' else {})}
         if action == 'send':
-            native_busy = self._is_native_busy(row['surfaceRoot'], cid)
+            side = surface == 'app' and row.get('runtimeKnown') is False
+            identity = None
+            native_busy = False if side else self._is_native_busy(row['surfaceRoot'], cid)
             try:
                 media, _ = self._build_media(body)
                 scope_items, _ = self._build_scope_items(body)
@@ -1513,7 +1752,16 @@ class Antigravity:
                 plugins = self._validate_plugins_arg(body.get('plugins'))
                 if (not prompt and not media and not scope_items) or mode not in ('send', 'queue', 'steer'):
                     raise ResumePreflightBlocked('Antigravity 消息或发送方式无效')
-                waiting_by_cid, active_cids = self._waiting_state(surface, live=True, fresh=True)
+                if side:
+                    identity = self.cli.source_identity(surface)
+                    waiting_by_cid, active_cids, evidence = self.cli.waiting_state_by_cid(
+                        surface=surface, expected_identity=identity, with_side_chats=True)
+                    bound = side_chats.binding(self.cli, self.store, row, evidence=evidence)
+                    if not bound or bound['status'] != 'idle' or mode != 'send':
+                        raise ResumePreflightBlocked('请在 Antigravity 核对侧边聊天的归属和运行状态')
+                    row = bound
+                else:
+                    waiting_by_cid, active_cids = self._waiting_state(surface, live=True, fresh=True)
             except (OSError, ValueError, BridgeUnavailable) as exc:
                 raise ResumePreflightBlocked(str(exc)) from exc
             has_waiting = bool(waiting_by_cid.get(cid) or (self.hooks and self.hooks.has_pending_approvals(key)))
@@ -1537,37 +1785,22 @@ class Antigravity:
                 return {'status': 'queued', 'id': item['id'], 'delivery': 'hook-' + mode}
             default_command = 'plan' if session.get('collaborationMode') == 'plan' else None
             try:
+                send_model = session['model'] or self.cli.default_planner_model(surface)
                 items = self._build_message_items(
                     prompt, plugins=plugins, default_command=default_command, scope_items=scope_items,
-                    surface=surface, cid=cid, model=session['model'] or None, effort=session['effort'] or None, cwd=row.get('cwd'),
+                    expected_command=body.get('nativeCommand'),
+                    surface=surface, cid=cid, model=send_model, effort=session['effort'] or None, cwd=row.get('cwd'),
                 )
             except (OSError, ValueError, BridgeUnavailable) as exc:
                 raise ResumePreflightBlocked(str(exc)) from exc
             before_send = begin_turn if self.hooks and not waiting_by_cid.get(cid) and not self.hooks.has_pending_approvals(key) else None
-            self._send_prompt_or_items(cid, prompt, model=session['model'] or None, effort=session['effort'] or None,
+            self._send_prompt_or_items(cid, prompt, model=send_model, effort=session['effort'] or None,
                                        surface=surface, items=items, media=media,
-                                       turn_generation=turn_generation, before_send=before_send)
+                                       turn_generation=turn_generation, before_send=before_send,
+                                       expected_identity=identity)
             return {'status': 'accepted', 'delivery': 'native'}
-        if action == 'revert':
-            step_index = body.get('stepIndex')
-            conversation_only = body.get('conversationOnly', True)
-            if isinstance(step_index, bool) or not isinstance(step_index, int) or step_index < 0 or not isinstance(conversation_only, bool):
-                raise ResumePreflightBlocked('撤回参数无效')
-            try:
-                expected_identity = self.cli.source_identity(surface)
-                self._ensure_native_idle(row, key, cid, surface,
-                    waiting_msg='原会话等待确认，请先回应后再撤回',
-                    busy_msg='原会话正在运行，请先停止后再撤回', expected_identity=expected_identity)
-                if self.hooks and self.hooks.get_queued_items(key):
-                    raise ValueError('请先处理待发消息再撤回')
-                if self.store.revert_anchor(row['surfaceRoot'], cid, step_index) != body.get('messageId'):
-                    raise ValueError('原消息已变化或不属于该会话，请刷新后重新选择')
-            except (OSError, ValueError, sqlite3.DatabaseError, BridgeUnavailable) as exc:
-                raise ResumePreflightBlocked(str(exc)) from exc
-            result = self.cli.revert_to_step(cid, step_index, conversation_only=conversation_only,
-                                             surface=surface, expected_identity=expected_identity)
-            reverted = (result or {}).get('metadata', {}).get('revertedUris') if isinstance(result, dict) else None
-            return {'status': 'accepted', 'stepIndex': step_index, 'revertedUris': reverted or []}
+        if action in ('revert-preview', 'revert'):
+            return self._undo(action, row, body)
         raise ValueError('此 Antigravity 操作尚不支持')
 
     def close(self):

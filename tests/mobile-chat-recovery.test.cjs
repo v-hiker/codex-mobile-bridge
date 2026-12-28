@@ -16,7 +16,7 @@ function offlineFixture(){
     csrf:'old-csrf',authLost(){assert.fail('same identity should stay signed in');},
     api:async path=>{calls.push(path);return {authenticated:true,csrf:'fresh-csrf',sessionSync:{version:1,...owner}};},
     setTimeout(fn,ms){timers.set(++serial,{fn,ms});return serial;},clearTimeout:id=>timers.delete(id)};
-  window.BridgeUpdates={bind:token=>calls.push('bind:'+token)};
+  window.BridgeUpdates={bind:token=>calls.push('bind:'+token),sync(){}};
   runInNewContext(readFileSync('web/features/chat/offline-reader/hot-offline.js','utf8'),context);
   return {window,document,reader,context,calls,timers,async offline(){await window.BridgeHotOffline.fallback('/api/list',undefined,undefined,Error('network down'));}};
 }
@@ -35,6 +35,105 @@ test('a foreground network report retries even when the network flag did not cha
   f.window.dispatchEvent(new CustomEvent('codexbridge-native-offline-state',{detail:{networkAvailable:true,foreground:true}}));
   await f.offline();f.window.dispatchEvent(new CustomEvent('codexbridge-native-offline-state',{detail:{networkAvailable:true,foreground:true}}));
   await tick();assert.equal(f.reader.enabled,false);assert.equal(f.calls.filter(x=>x==='/api/auth').length,1);
+});
+
+test('a stale WebView flag cannot cancel a native foreground read or its subscription',async()=>{
+  const f=offlineFixture(),w=f.window;
+  w.CodexBridgeNativeOffline={};f.context.navigator.onLine=false;
+  const report=networkAvailable=>w.dispatchEvent(new CustomEvent('codexbridge-native-offline-state',{detail:{networkAvailable}}));
+  const resume=()=>w.dispatchEvent(new Event('bridge-chat-foreground'));
+  w.BridgeUpdates.sync=()=>f.calls.push('sync');
+  assert.equal(w.BridgeHotOffline.canReadOnline(),false);
+  report(true);resume();report(true);await tick();
+  assert.equal(w.BridgeHotOffline.canReadOnline(),true);
+  assert.equal(f.reader.enabled,false);
+  assert.deepEqual(f.calls,['sync'],'the same state must not keep restarting reads');
+  report(false);await tick();
+  assert.equal(f.reader.enabled,true);assert.equal(f.timers.size,0);
+  w.BridgeChatForeground=false;report(true);await tick();
+  assert.equal(f.reader.enabled,true);assert.deepEqual(f.calls,['sync']);
+  w.BridgeChatForeground=true;resume();await tick();
+  assert.equal(f.reader.enabled,false);assert.deepEqual(f.calls,['sync','/api/auth','bind:fresh-csrf']);
+});
+
+test('native state received before the page loads survives a late browser offline event',async()=>{
+  const f=offlineFixture(),w=f.window;
+  w.CodexBridgeNativeOffline={};f.context.navigator.onLine=false;
+  w.BridgeChatSyncCache.nativeState={networkAvailable:true};
+  assert.equal(w.BridgeHotOffline.canReadOnline(),true);
+  w.dispatchEvent(new Event('offline'));await tick();
+  assert.equal(f.reader.enabled,false);assert.deepEqual(f.calls,['/api/auth']);
+  f.context.api=async()=>{throw Error('gateway unavailable');};
+  w.dispatchEvent(new Event('offline'));await tick();
+  assert.equal(f.reader.enabled,true);
+});
+
+test('an obsolete failed browser probe cannot take a restored native route offline',async()=>{
+  for(const restore of ['native','page']){
+    const f=offlineFixture(),w=f.window;let reject;
+    w.CodexBridgeNativeOffline={};f.context.navigator.onLine=false;
+    const online=()=>w.dispatchEvent(new CustomEvent('codexbridge-native-offline-state',{detail:{networkAvailable:true}}));
+    online();f.context.api=()=>new Promise((_,fail)=>{reject=fail;});
+    w.dispatchEvent(new Event('offline'));await tick();
+    if(restore==='native')online();
+    else{w.dispatchEvent(new Event('pagehide'));w.dispatchEvent(new Event('pageshow'));}
+    reject(Error('stale'));await tick();
+    assert.equal(f.reader.enabled,false,restore);
+  }
+});
+
+test('a browser online event alone cannot override explicit native loss of connectivity',async()=>{
+  const f=offlineFixture(),w=f.window;
+  w.CodexBridgeNativeOffline={};
+  const report=networkAvailable=>w.dispatchEvent(new CustomEvent('codexbridge-native-offline-state',{detail:{networkAvailable}}));
+  report(false);await tick();w.dispatchEvent(new Event('online'));await tick();
+  assert.equal(w.BridgeHotOffline.canReadOnline(),false);
+  assert.equal(f.reader.enabled,true);assert.deepEqual(f.calls,[]);
+  report(true);await tick();assert.equal(f.reader.enabled,false);assert.equal(f.calls[0],'/api/auth');
+});
+
+test('a visible reader can recover a missed foreground event only from the current native owner',async()=>{
+  for(const stale of ['none','hidden','owner','background','late-network','pagehide','unavailable']){
+    const f=offlineFixture(),w=f.window;let finish,reads=0;
+    w.BridgeChatForeground=false;
+    w.CodexBridgeNativeOffline={request:event=>{
+      assert.equal(event.type,'state');assert.equal(event.gatewayId,'gateway');assert.equal(event.identity,'user');
+      reads++;return new Promise(resolve=>finish=resolve);
+    }};
+    const check=()=>w.BridgeHotOffline.refreshReadState();
+    if(stale==='hidden')f.document.hidden=true;
+    check();check();
+    if(stale==='hidden'){assert.equal(reads,0);continue;}
+    assert.equal(reads,1);
+    if(stale==='owner')w.BridgeChatSyncCache.owner=null;
+    if(stale==='background')w.dispatchEvent(new Event('bridge-chat-foreground'));
+    if(stale==='pagehide')w.dispatchEvent(new Event('pagehide'));
+    if(stale==='late-network')w.dispatchEvent(new CustomEvent('codexbridge-native-offline-state',{detail:{networkAvailable:false}}));
+    finish({foreground:stale!=='unavailable',networkAvailable:true});await tick();
+    assert.equal(w.BridgeChatForeground,stale==='none',stale);
+  }
+});
+
+test('after online proof, a failed first page restores the current subscription and retry only',async()=>{
+  for(const change of ['failed','discarded','new-chat','new-owner','offline']){
+    const f=offlineFixture(),events=[],selected={id:'test',provider:'codex',host:'local'};
+    const view=f.context.chatTimeline={syncTarget:{},abort:new AbortController(),cancelWatch(){events.push('pause');},
+      syncUpdates(){events.push('watch');},readFeedback:{fail:()=>events.push('retry')},wakeSync(){events.push('wake');},
+      async syncRead(){
+        events.push('read');
+        if(change==='new-chat')f.context.chatTimeline=null;
+        if(change==='new-owner')f.window.BridgeChatSyncCache.owner=null;
+        if(change==='offline')await f.offline();
+        if(change==='discarded')return null;
+        throw Error('body interrupted');
+      }};
+    f.context.browserNavigation.read=()=>selected;
+    f.context.sessionUrl=()=>'/sync';
+    const api=f.context.api;f.context.api=path=>path.startsWith('/sync')?{index:[]}:api(path);
+    await f.offline();assert.equal(f.reader.enabled,true);assert.equal(f.context.chatTimeline,view);
+    await f.window.BridgeHotOffline.reconnect();
+    assert.deepEqual(events,['pause','read',...(['failed','discarded'].includes(change)?['retry','watch']:change==='offline'?['pause']:[])],change);
+  }
 });
 
 test('a suspended proof cannot block or overwrite the new foreground connection',async()=>{

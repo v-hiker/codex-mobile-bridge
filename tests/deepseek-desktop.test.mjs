@@ -28,7 +28,7 @@ try{
   assert.equal(session.permissionMode,'full-access');assert.equal(session.permissionLabel,'Full access');
   assert.deepEqual(session.contextUsage,{usedTokens:120,contextWindow:1000,pressureTokens:100,estimated:true});
   delete row.projections.values.contextPressure;delete row.projections.values.permissions;
-  const initialStatus=await(await request('status')).json();assert.equal(initialStatus.configured,false);assert.equal(initialStatus.bridgeRevision,11);
+  const initialStatus=await(await request('status')).json();assert.equal(initialStatus.configured,false);assert.equal(initialStatus.bridgeRevision,12);
   const services={settings:{describe:options=>{assert.deepEqual(options,{redactSecrets:true});return [{ns:'provider',value:{apiKeyEnv:'FIXTURE_KEY',private:'DO-NOT-EXPOSE'}}];}},credentials:{describe:async ref=>{assert.equal(ref,'FIXTURE_KEY');return {configured:true};},resolve:()=>{throw Error('Must not resolve credentials');}},llm:{listConfigurableProviders:()=>[{provider:'deepseek',settingsNs:'provider',settingsPath:[]}]}};
   ctx.get=name=>services[name];
   assert.equal((await(await request('status')).json()).configured,true);
@@ -67,7 +67,20 @@ try{
   const before=pluginReads;await request('catalog',{section:'models'});assert.equal(pluginReads,before);
   const modelBefore=modelReads;const plugins=await(await request('catalog',{section:'plugins'})).json();assert.equal(modelReads,modelBefore);assert.equal(plugins.models,undefined);
   assert.equal((await request('send',{id:'invalid',text:'no',plugins:['installed:@deepseek-ai/dsh-skill-office']})).status,400);assert.equal(calls.length,0);
-  assert.equal((await(await request('send',{id:'r',text:'follow-up',plugins:['review']})).json()).status,'queued');assert.equal(calls[0].mode,'queue');assert.ok(calls[0].content[0].text.includes('review'));
+  ctx.sessionSkillCatalog.list=async()=>({skills:[{name:'review'},{name:'test-api'},{name:'disabled',enabled:false},
+    {name:'hidden',invocation:{userInvocable:false}},{name:'invalid/path'}]});
+  const priorPlugins=pluginReads;
+  const skills=await(await request('catalog',{section:'skills'})).json();
+  assert.equal(skills.nativeSkillCommands,true);
+  assert.equal(models.nativeSkillCommands,true);
+  assert.deepEqual(skills.skills.filter(s=>s.selectable).map(s=>s.id),['review','test-api']);
+  for(const plugins of [['invalid/path'],['disabled'],['hidden'],['unknown'],['review',null],'review']){
+    assert.equal((await request('send',{id:'invalid',text:'no',plugins})).status,400);
+  }
+  assert.equal(calls.length,0);
+  assert.equal((await(await request('send',{id:'r',text:'follow-up',plugins:['review','test-api','review']})).json()).status,'queued');
+  assert.equal(calls[0].mode,'queue');assert.equal(calls[0].content[0].text,'/review /test-api\n\nfollow-up');
+  assert.equal(modelReads,modelBefore);assert.equal(pluginReads,priorPlugins);
   const selected=await(await request('settings',{model:'deepseek/chat',effort:''})).json();assert.equal(selected.effort,'high');assert.equal(calls.at(-1).provider,'deepseek');assert.equal(calls.at(-1).model,'chat');assert.equal(calls.at(-1).reasoningEffort,undefined);
   assert.equal((await request('settings',{model:'deepseek/chat',effort:'unsupported'})).status,400);
   assert.equal(models.capabilities.manualModels,true);assert.equal(models.capabilities.manualEffort,true);
@@ -136,6 +149,24 @@ try{
   const beforeResume=calls.length;assert.equal((await request('resume')).status,200);assert.deepEqual(calls.at(-1),{resumeSession:'session-one'});assert.equal(calls.length,beforeResume+1);ctx.agents.get=liveGet;
   delete services.commands;delete services.goals;ctx.agents.list=()=>[];
   assert.equal((await(await request('detail')).json()).capabilities.plan,false);
+  const sampled=[], countBeforeSample=calls.length;
+  services.llm.stream=async function*(input){
+    sampled.push(input);
+    yield {type:'reasoning-delta',text:'private'};
+    yield {type:'text-delta',text:JSON.stringify({suggestion:'go'})};
+    yield {type:'finish',reason:{kind:'stop'}};
+  };
+  const snap=await(await request('detail')).json();
+  assert.equal(snap.capabilities.standaloneSuggestions,true);
+  assert.equal(snap.session.suggestionSeq,3);
+  const draft={seq:3,parent:'deepseek/chat',model:'deepseek/chat',prompt:'fixture',input:'[{}]',effort:'high'};
+  assert.deepEqual(await(await request('prediction',draft)).json(),{text:JSON.stringify({suggestion:'go'})});
+  assert.equal(sampled[0].system,'fixture');assert.equal(sampled[0].reasoningEffort,'high');
+  assert.equal(sampled[0].tools,undefined);assert.equal(sampled[0].sessionId,undefined);
+  for(const changes of [{seq:2},{model:'deepseek-account/chat'},{effort:'extreme'}])
+    assert.equal((await request('prediction',{...draft,...changes})).status,400);
+  row.running=true;assert.equal((await request('prediction',draft)).status,400);row.running=false;
+  assert.equal(sampled.length,1);assert.equal(calls.length,countBeforeSample);
   const origin=await fetch(`http://127.0.0.1:${port}/mobile`,{method:'POST',headers:{Authorization:'Bearer fixture-secret',Origin:'https://evil.invalid'},body:'{}'});
   assert.equal(origin.status,403);
   assert.equal((await request('unsupported')).status,400);

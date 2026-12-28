@@ -1,5 +1,6 @@
 """Tests for Antigravity platform process filtering, endpoint caching, and LS RPC lock separation."""
 import http.client
+import io
 import json
 import os
 from pathlib import Path
@@ -182,6 +183,42 @@ class AntigravityPerfPlatformTests(unittest.TestCase):
             self.assertEqual(native.endpoint('app', self.home)['address'], 'http://127.0.0.1:23456')
             self.assertEqual(cand2.call_count, 1)
 
+    def test_detail_lookup_is_request_local_and_all_network_calls_still_verify_both_edges(self):
+        cli = AntigravityCli(self.home)
+        def lookup(surface, home):
+            return {'address': 'http://127.0.0.1:12345', 'token': 'fixture', 'surface': surface,
+                    'identity': {'pid': 1 if surface == 'app' else 2}}
+        with mock.patch('bridge.clients.antigravity.cli_session.endpoint', side_effect=lookup) as discover, \
+                mock.patch('bridge.clients.antigravity.cli_session.verify_endpoint') as verify, \
+                mock.patch.object(cli._opener, 'open', side_effect=lambda *a, **kw: io.BytesIO(b'{}')) as opened:
+            with cli.detail_scope():
+                self.assertTrue(cli.available())
+                for _ in range(3):
+                    self.assertEqual(cli.source_identity(), {'pid': 1})
+                self.assertEqual(discover.call_count, 1)
+                start = verify.call_count
+                cli.call_ls_rpc('GetUserStatus')
+                cli.call_ls_rpc('GetAllCascadeTrajectories')
+                self.assertEqual(verify.call_count - start, 4)
+                self.assertEqual(discover.call_count, 1)
+                self.assertEqual(cli.source_identity('ide'), {'pid': 2})
+                self.assertEqual(discover.call_count, 2)
+                worker = threading.Thread(target=cli.available)
+                worker.start()
+                worker.join(2)
+                self.assertEqual(discover.call_count, 3)
+                cli.call_ls_rpc('SendUserCascadeMessage')
+                self.assertEqual(discover.call_count, 4)
+                verify.side_effect = ValueError('listener replaced')
+                with self.assertRaises(BridgeUnavailable):
+                    cli.call_ls_rpc('GetUserStatus')
+                verify.side_effect = None
+                self.assertEqual(opened.call_count, 3)
+                self.assertTrue(cli.available())
+                self.assertEqual(discover.call_count, 5)
+            self.assertTrue(cli.available())
+            self.assertEqual(discover.call_count, 6)
+
     def test_readonly_rpcs_are_not_blocked_by_inflight_write_lock_and_writes_stay_serialized(self):
         cli = AntigravityCli(self.home)
         target = {'address': 'http://127.0.0.1:12345', 'token': 'tok', 'identity': {'pid': 1}, 'surface': 'app'}
@@ -216,9 +253,7 @@ class AntigravityPerfPlatformTests(unittest.TestCase):
                 body = json.dumps({'tasks': []}).encode()
             else:
                 body = b'{}'
-            resp = mock.MagicMock()
-            resp.__enter__.return_value.read.return_value = body
-            return resp
+            return io.BytesIO(body)
 
         with mock.patch('bridge.clients.antigravity.cli_session.endpoint', return_value=target), \
                 mock.patch('bridge.clients.antigravity.cli_session.verify_endpoint'), \
@@ -331,7 +366,8 @@ class AntigravityPerfPlatformTests(unittest.TestCase):
                 native.endpoint('ide', self.home)
             self.assertEqual(candidates2.call_count, 1)
 
-    @unittest.skipUnless(os.name == 'posix' and sys.platform == 'linux', 'Linux /proc AppImage trust cache')
+    @unittest.skipUnless(os.name == 'posix', 'AppImage fixture requires POSIX symlinks')
+    @mock.patch.object(sys, 'platform', 'linux')
     def test_appimage_runtime_trust_cache_avoids_repeat_env_and_type2_while_detecting_changes(self):
         from bridge.platforms.linux import appimage as linux_appimage
 
@@ -517,7 +553,8 @@ class AntigravityPerfPlatformTests(unittest.TestCase):
         os.utime(prod_file, ns=(prod_file.stat().st_atime_ns, prod_file.stat().st_mtime_ns + 1_000_000))
         self.assertIsNone(native._unpacked_installation(exe))
 
-    @unittest.skipUnless(os.name == 'posix' and sys.platform == 'linux', 'Linux /proc listener FD hint')
+    @unittest.skipUnless(os.name == 'posix', 'Synthetic /proc requires POSIX symlinks')
+    @mock.patch.object(sys, 'platform', 'linux')
     def test_linux_listener_fd_hint_cache_fallback_and_socket_removal(self):
         proc = Path(self.temp.name) / 'listener-proc'
         (proc / 'net').mkdir(parents=True)
@@ -575,7 +612,8 @@ class AntigravityPerfPlatformTests(unittest.TestCase):
                 self.assertIn(type(exc).__name__, logs.output[0])
                 self.assertNotIn('private-', logs.output[0])
 
-    @unittest.skipUnless(os.name == 'posix' and sys.platform == 'linux', 'Linux /proc race hardening')
+    @unittest.skipUnless(os.name == 'posix', 'Synthetic /proc requires POSIX symlinks')
+    @mock.patch.object(sys, 'platform', 'linux')
     def test_linux_candidates_skips_vanishing_process_and_listener_handles_missing_tcp6(self):
         from bridge.platforms.linux import desktop as linux_desktop
 
@@ -590,6 +628,12 @@ class AntigravityPerfPlatformTests(unittest.TestCase):
         ls_exe = str(self.home / 'antigravity/resources/bin/language_server')
         Path(ls_exe).parent.mkdir(parents=True, exist_ok=True)
         Path(ls_exe).write_bytes(b'ls')
+        main = self.home/'antigravity/antigravity'
+        main.write_bytes(b'\x7fELFfixture')
+        main.chmod(0o755)
+        product = main.parent/'resources/app/product.json'
+        product.parent.mkdir()
+        product.write_text(json.dumps({'applicationName': 'antigravity'}))
 
         (proc / '801').mkdir(parents=True)  # No cmdline -> vanishes mid-scan
         (proc / '800/cmdline').write_bytes(b'--app_data_dir\x00antigravity\x00')

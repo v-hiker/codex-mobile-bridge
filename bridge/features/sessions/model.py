@@ -3,13 +3,32 @@ import copy
 import json
 import re
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
-from urllib.request import url2pathname
 import ntpath
-from bridge.clients.codex.ipc_json import StoredString, join_text, json_body
+from bridge.features.accounts.models import supports_effort
+from bridge.features.sessions.stream_json import StoredString, join_text, json_body, keep_text
+from bridge.features.sessions.sleep import native_sleep, project_tool_sleep
 from bridge.features.sessions.tool_images import extract_tool_images, generated_image_content
 from bridge.features.sessions.store import items_array, native_file_changes, native_turn_file_changes, native_patch_counts
+from bridge.features.workspace.paths import file_uri_path
 
+
+def model_settings(catalog, model, effort, fast_mode=None):
+    """Resolve next-turn settings against this provider's exact model row."""
+    known = next((row for row in catalog.get('models', []) if row['id'] == model), None)
+    settings = {'model': model}
+    if effort is not None:
+        # Missing metadata still permits an explicit manual value, subject to native confirmation.
+        if not supports_effort(known, effort, manual=True):
+            raise ValueError("这个模型不支持所选推理强度")
+        settings['effort'] = effort
+    if fast_mode is not None:
+        # A failed refresh can carry the previous directory for display only.
+        if (catalog.get('modelError') or (catalog.get('cache') or {}).get('state') in ('stale', 'unavailable')
+                or (catalog.get('fastMode') or {}).get('allowed') is not True or not known or not known.get('fastTier')):
+            raise ValueError('当前账号、模型或工作区不支持 Fast 模式，请刷新模型设置')
+        # null can inherit a default. Explicitly opt out when disabling Fast.
+        settings['serviceTier'] = known['fastTier'] if fast_mode else 'default'
+    return settings
 
 
 def apply_patches(state, patches):
@@ -65,6 +84,21 @@ def ordered_turns(state):
                 seen.add(key)
                 turns.append(entities[key])
     return turns
+
+
+def prediction_turn(state):
+    """Only a completed, idle turn can offer a draft. Never use saved history."""
+    status = state.get('threadRuntimeStatus') or {}
+    goal = state.get('threadGoal') or state.get('goal')
+    if (not isinstance(status, dict) or status.get('type') != 'idle' or status.get('activeFlags')
+            or state.get('requests') or isinstance(goal, dict) and goal.get('status') == 'active'):
+        return None
+    turns = ordered_turns(state)
+    if turns and turns[-1].get('status') == 'completed':
+        turn_id = turns[-1].get('turnId')
+        if isinstance(turn_id, str) and 0 < len(turn_id) <= 128:
+            return turn_id
+    return None
 
 
 def text_content(content):
@@ -153,6 +187,8 @@ def user_display_text(text):
     if bounds is None:
         return text
     _, _, boundary, _ = bounds
+    if isinstance(text, StoredString):
+        return keep_text(text.slice(boundary, text.chars).strip("\r\n"))
     return text[boundary:].strip("\r\n")
 
 
@@ -201,12 +237,15 @@ def reasoning_parts(item):
     return [part for part in content if isinstance(part, str) and part.strip()] if isinstance(content, list) else []
 
 
-def normalize_item(item, *, image_cache=None, include_body=True, retain_transfer_attachments=False):
+def normalize_item(item, *, image_cache=None, include_body=True, retain_transfer_attachments=False,
+                   turn=None, last=False):
     kind = item.get("type", "unknown")
     row = {"id": item.get("id"), "kind": kind, "status": item.get("status")}
     activity_type = native_activity_type(item)
     if activity_type:
         row['activityType'] = activity_type
+    if sleep := native_sleep(item, turn, last=last):
+        row.update(sleep=sleep, activityType='wait')
     if kind == 'commandExecution' and isinstance(item.get('commandActions'), list):
         # The native parser is best-effort. Preserve all positions, including
         # unknown actions, without copying the command body into metadata.
@@ -289,17 +328,9 @@ def normalize_item(item, *, image_cache=None, include_body=True, retain_transfer
                    **{field: item[field] for field in ('model', 'effort') if field in item})
     elif kind in ("ImageView", "imageView"):
         raw = item.get("path", "")
-        path = raw
-        try:
-            parsed = urlsplit(raw)
-            if parsed.scheme == "file" and parsed.netloc in ("", "localhost"):
-                file_path = unquote(parsed.path)
-                # file:///D:/... has a leading slash on Windows too.
-                if re.fullmatch(r"/[A-Za-z]:[\\/].+", file_path):
-                    file_path = file_path[1:]
-                path = url2pathname(file_path)
-        except ValueError:
-            path = raw
+        path = raw if isinstance(raw, str) else ''
+        if path[:5].lower() == 'file:':
+            path = str(file_uri_path(path) or '')
         row.update(role="activity", title="图片预览", text="", phase="commentary")
         if path:
             row["attachments"] = [{"type": "localImage", "path": path, "name": Path(path).name}]
@@ -526,19 +557,21 @@ def normalize_state(state, connected=True, *, image_cache=None, item_limit=None,
     # Native reasoning placeholders can receive text later. Keep them in the
     # patch base, but never let them consume the phone's bounded history window.
     def visible_items(turn):
-        return [item for item in items_array(turn.get('items'))
-                if item.get('type') != 'reasoning' or reasoning_parts(item)]
+        items = items_array(turn.get('items'))
+        # A hidden reasoning placeholder still advances the native tail.
+        return ([item for item in items if item.get('type') != 'reasoning' or reasoning_parts(item)],
+                items[-1] if items else None)
     # Select bodies before normalization (tool results can contain megabytes).
     # The original state remains intact for revisions, approvals and commands.
     windows = [visible_items(turn) for turn in turns] if item_limit is not None else []
-    counts = [len(items) for items in windows]
+    counts = [len(items) for items, _ in windows]
     skip = max(0, sum(counts) - item_limit) if item_limit is not None else 0
     window_more = skip > 0
     result = []
     for ordinal, turn in enumerate(turns):
         started_at = turn.get('turnStartedAtMs') or turn.get('startedAt')
         completed_at = turn.get('turnCompletedAtMs') or turn.get('completedAt')
-        items = windows[ordinal] if windows else visible_items(turn)
+        items, tail = windows[ordinal] if windows else visible_items(turn)
         if skip >= len(items) and skip:
             skip -= len(items)
             continue
@@ -594,6 +627,8 @@ def normalize_state(state, connected=True, *, image_cache=None, item_limit=None,
                     message['_detailSource'] = [item]
                 if isinstance(item.get('name'), str) and item['name']:
                     message['toolName'] = item['name'][:160]
+                    if item.get('namespace') in (None, 'clock'):
+                        project_tool_sleep(message, item['name'], arguments)
                 calls[message['id']] = message
             elif kind in ('function_call_output', 'custom_tool_call_output') and item.get('call_id') in calls:
                 if not process_bodies:
@@ -609,7 +644,8 @@ def normalize_state(state, connected=True, *, image_cache=None, item_limit=None,
                 continue
             else:
                 message = normalize_item(item, image_cache=image_cache, include_body=process_bodies,
-                                         retain_transfer_attachments=retain_transfer_attachments)
+                                         retain_transfer_attachments=retain_transfer_attachments,
+                                         turn=turn, last=item is tail and ordinal == len(turns) - 1)
             if (kind in ('agentMessage', 'assistantMessage') and message.get('role') == 'assistant'
                     and not str(message.get('text') or '').strip() and not message.get('attachments')):
                 # Codex can persist whitespace-only assistant items around a

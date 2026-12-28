@@ -1,4 +1,5 @@
 import hashlib
+import json
 import sqlite3
 import tempfile
 import unittest
@@ -6,7 +7,7 @@ from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
-from bridge.features.sessions.store import SessionStore
+from bridge.features.sessions.store import SessionStore, reverse_jsonl_lines
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -304,6 +305,23 @@ class StoreTests(unittest.TestCase):
 
 
 class RecentHistoryTests(unittest.TestCase):
+    def test_reverse_jsonl_follows_whole_lines_with_offsets_and_a_bounded_prefix(self):
+        from io import BytesIO
+        for length in (65535, 65536, 65537, 3 * 65536):
+            for ending in (b'', b'\n', b'\r\n'):
+                with self.subTest(length=length, ending=ending):
+                    lines = [b'first\n', b'\n', b'x' * length + b'\r\n', '尾部'.encode() + ending]
+                    raw = b''.join(lines)
+                    expected = [(sum(map(len, lines[:i])), line) for i, line in reversed(list(enumerate(lines)))]
+                    stream = BytesIO(raw + b'ignored append\n')
+                    self.assertEqual(list(reverse_jsonl_lines(stream, len(raw))), expected)
+                    cap = len(lines[-1]) + 2
+                    self.assertEqual(list(reverse_jsonl_lines(stream, len(raw), cap)), expected[:1])
+                    self.assertEqual(list(reverse_jsonl_lines(stream, len(raw), 1)), [])
+                    self.assertEqual(list(reverse_jsonl_lines(stream, 0)), [])
+        with self.assertRaisesRegex(ValueError, '变化'):
+            list(reverse_jsonl_lines(BytesIO(b'short'), 100))
+
     def test_backward_reader_preserves_multiblock_image_and_exact_boundary(self):
         start = b'{"type":"event_msg","payload":{"type":"task_started"}}\n'
         for length in (3 * 65536 - 1, 3 * 65536, 3 * 65536 + 1):
@@ -392,6 +410,17 @@ class RecentHistoryTests(unittest.TestCase):
         state['turns'][0]['items'][1]['text']=f'![preview]({image})'
         files=artifact_paths(state,self.home)
         self.assertIn(str(image),{item['reference'] for item in files.values()})
+
+    def test_large_local_rollout_preserves_the_final_character_without_joining_raw_lines(self):
+        from bridge.features.sessions.stream_json import StoredString
+        body = '甲乙🙂' * 500000 + '结尾'
+        records = [*self.records[:2], {'type': 'response_item', 'payload': {'type': 'message', 'role': 'assistant',
+                   'content': [{'text': body}, {'text': '第二段'}]}}, self.records[3]]
+        self.path.write_text('\n'.join(json.dumps(row, ensure_ascii=False) for row in records), encoding='utf-8')
+        result = self.store.history('fixture', 1)
+        text = result['turns'][0]['items'][-1]['text']
+        self.assertIsInstance(text, StoredString)
+        self.assertEqual(text.slice(0, text.chars), body + '\n第二段')
 
     def test_cache_does_not_share_mutations_and_invalidates_after_append(self):
         import json

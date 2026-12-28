@@ -19,6 +19,31 @@ async function fixture(){
 }
 const message=(key,text,order,extra={})=>({key,version:'v1',role:extra.role||'assistant',text,order,row:{role:'assistant',order,...extra}});
 
+test('viewed diffs are separate by file and offset and disappear with the owning version or turn',async()=>{
+ const f=await fixture();
+ try{
+  const main=message('summary','',1,{role:'fileChanges',fileSummary:{files:[{path:'a'},{path:'b'}]}});
+  const save=(version,syncedAt)=>f.merge({syncedAt,turns:[{id:'one',questionTime:25,messages:[{...main,version}]}]});
+  const patch={turnId:'one',key:'summary',version:'v1',fileIndex:1,offset:0,text:'+图',next:2,available:true};
+  const read=fields=>f.archive.page(f.account,f.session,{mode:'body',key:patch.key,version:'v1',fileIndex:1,offset:0,...fields});
+  await f.merge({patch});assert.equal((await f.archive.list(f.account)).sessions.length,0);
+  await save('v1',100);
+  await f.merge({patch});await f.merge({patch:{...patch,fileIndex:0,text:'+a'}});
+  await f.merge({patch:{...patch,offset:2,text:'🙂',next:null}});
+  await save('v1',101);
+  assert.equal((await read()).text,'+图');assert.equal((await read({fileIndex:0})).text,'+a');
+  assert.equal((await read({offset:2})).text,'🙂');assert.equal(await read({fileIndex:2}),null);
+  assert.equal(await f.archive.page(f.account,f.session,{mode:'body',key:patch.key,version:'v1',offset:0}),null);
+  await save('v2',102);await f.merge({patch});
+  assert.equal(await read({version:'v2'}),null);
+  const count=()=>f.sql.prepare('SELECT count(*) AS n FROM patches').get().n;
+  assert.equal(count(),0);
+  await f.merge({patch:{...patch,version:'v2'}});assert.equal(count(),1);
+  await f.archive.clear(f.account,10,30);assert.equal(count(),0);
+  await assert.rejects(f.merge({patch}));
+ }finally{f.close();}
+});
+
 test('listed titles survive without a body and never restore cleared turns',async()=>{
  const f=await fixture();
  try{
@@ -83,6 +108,20 @@ test('Harmony archive pages native records and preserves Unicode body chunks wit
   do{const part=await f.archive.page(f.account,f.session,{mode:'body',key:'answer',version:'v1',offset});assert.equal(part.offset,offset);result+=part.text;offset=part.next;}while(offset!==null);
   assert.equal(result,text);assert(f.queries.some(sql=>sql.includes('LIMIT 41')));
   assert.equal((await f.archive.list(f.account)).sessions.length,1);
+ }finally{f.close();}
+});
+test('Harmony retains a running wait in a folded descriptor and drops it on native completion',async()=>{
+ const f=await fixture();
+ try{
+  const sleep={durationMs:60000,startedAt:1798000000000,running:true};
+  const save=async(active)=>{
+   const marker=message('group','',1,{role:'activity',kind:'processPage',turnStatus:active?'inProgress':'completed',...(active?{sleep}:{})});
+   marker.version=active?'v1':'v2';
+   await f.merge({turns:[{id:'turn',questionTime:123,messages:[message('q','Question',0,{role:'user'}),marker]}]});
+   return (await f.archive.page(f.account,f.session,{})).turns[0].processes[0];
+  };
+  assert.deepEqual({... (await save(true)).sleep},sleep);
+  assert.equal((await save(false)).sleep,undefined);
  }finally{f.close();}
 });
 test('Harmony process paging keeps source positions and complete expanded process rows',async()=>{
@@ -281,4 +320,33 @@ test('a retained record has one last verified channel across migration, switchin
   const [saved]=await f.archive.available();
   assert.equal((await f.archive.page(saved,f.session,{})).rows.length,1);
  }finally{f.close();}
+});
+
+test('only complete same-turn archive prefixes survive a verified version advance',async()=>{
+ for(const scenario of ['verified','missing','different-turn','wrong-version','late']){
+  const f=await fixture();
+  try{
+   const key='running',first='一'.repeat(16000),second='🪐'.repeat(16000);
+   const old={...message(key,'一',1,{truncated:true,bodyChars:32001}),bodyParts:{
+    0:{offset:0,text:first,next:16000},16000:{offset:16000,text:second,next:32000},32000:{offset:32000,text:'x',next:null}
+   }};
+   if(scenario==='missing')delete old.bodyParts[16000];
+   await f.merge({turns:[{id:'turn',questionTime:1,messages:[old]}]});
+   const fresh={...message(key,'一',1,{truncated:true,bodyChars:32002}),version:'v2',
+    reuseBody:{version:scenario==='wrong-version'?'other':'v1',before:32000}};
+   const next={id:scenario==='different-turn'?'other':'turn',questionTime:1,messages:[fresh]};
+   const retained=await f.merge({turns:[next],syncedAt:scenario==='late'?50:101});
+   const read=offset=>f.archive.page(f.account,f.session,{mode:'body',key,offset,version:'v2'});
+   if(scenario!=='verified'){
+    assert.equal(retained?.[key],undefined);
+    assert.equal(await read(0),null);continue;
+   }
+   assert.equal(retained[key],32000);
+   assert.equal((await read(0)).text,first);assert.equal((await read(16000)).text,second);
+   assert.equal(await read(32000),null);
+   await f.merge({turns:[{...next,messages:[{...fresh,bodyPart:{offset:32000,text:'x!',next:null}}]}],syncedAt:102});
+   assert.equal((await read(32000)).text,'x!');
+   assert.equal(await f.archive.hasGaps(f.account,f.session),false);
+  }finally{f.close();}
+ }
 });

@@ -214,6 +214,10 @@ final class UNUserNotificationCenter {
     }
 }
 struct Downloads { func pause() {} }
+final class FixtureReplyReader {
+    private(set) var stops = 0
+    func stop() { stops += 1 }
+}
 struct ConnectionDiscovery { func cancel() {}; static func descriptor(_ auth: [String: Any], secret: String) -> [String: Any] { auth } }
 final class FixtureWeb: NSObject { var url: URL?; func evaluateJavaScript(_ source: String, completionHandler: ((Any?, Error?) -> Void)?) {} }
 enum DisplayStorage { static func gateway(_ auth: [String: Any]) -> String? { nil } }
@@ -261,7 +265,11 @@ var routeAttempted = false
     func renderCloud(_ data: [String: Any]) {}
     var pendingEntry: (address: String, url: URL, interrupted: Bool)?
     var web: FixtureWeb?
-    var documentAddress: String { cloudConnection?.archiveOrigin ?? origin }
+    var directBase: String?
+    var directPushDocument: Int?
+    var offlineDocument = 0
+    var documentAddress: String { directBase ?? cloudConnection?.archiveOrigin ?? origin }
+    var testedPushAddress: String? { pushAddress }
     var pageReady = false
     var connectionError: String?
     var recentAuthenticated = false
@@ -294,6 +302,7 @@ var routeAttempted = false
     var inboxStreams: [String: Task<Void, Never>] = [:]
 
     let downloads = Downloads()
+    let replyReader = FixtureReplyReader()
     var offlineWiFi = false
     func resumeOfflineReader() {}
     func pushOfflineState(foreground: Bool? = nil) {}
@@ -302,10 +311,12 @@ if 'private var pollGeneration' in source:
     fields += '    var pollGeneration = 0\n    var pollTasks: [String: URLSessionDataTask] = [:]\n'
 fields += section('    private var cloudNotificationConnections:', '    private var cloudArchives:').replace('private func knownConnection(', 'func knownConnection(')
 fields += section('    private func channelRecord(', '    private var lastChannelProbe')
+channels = (ROOT / 'mobile/ios/BridgePreview/ConnectionDiscovery.swift').read_text()
+platform += '\n' + channels[channels.index('enum GatewayChannels {'):channels.index('    static func vault(')] + '}\n'
 fields += section('    private func preferenceKey(', '    private func addresses(')
 fields += section('    private let redirect = NoRedirect()', '    override func viewDidLoad()')
 fields += section('    private func cookieName(', '    private let page = UIStackView()').replace('private func', 'func')
-fields += section('    private func binding(', '    private func loadWithRecovery(')
+fields += section('    private func binding(', '    private func openDirect(')
 methods = '''
     func checkComputers() {}
     func stopComputerChecks() {}
@@ -320,7 +331,12 @@ methods = '''
     func clearCloud(_ data: [String: Any], address: String, done: @escaping () -> Void) { clearInbox(data, address: address, done: done) }
     func info(_ message: String) { preconditionFailure(message) }
     func foreground() { UIApplication.shared.applicationState = .active; active() }
-    func background() { UIApplication.shared.applicationState = .background; inactive() }
+    func background() {
+        let previousStops = replyReader.stops
+        UIApplication.shared.applicationState = .background
+        inactive()
+        precondition(replyReader.stops == previousStops + 1, "Leaving the foreground must stop reply playback")
+    }
     func full(_ done: @escaping (Result<[String: Any], Error>) -> Void) { fetch(done) }
     func remember() { rememberConnection() }
     func rejected(_ address: String) -> Bool { inboxRejected.contains(address) }
@@ -348,7 +364,7 @@ if os.environ.get('BRIDGE_IOS_CLOUD_ONLY') == '1':
 """ + methods + '\n@MainActor func runFixtures() {\n' + runner + '\n}\nMainActor.assumeIsolated { runFixtures() }\n')
 try:
     subprocess.run(['xcrun', 'swiftc', '-module-cache-path', str(WORK / 'cache'),
-                    str(ROOT / 'mobile/ios/BridgePreview/GatewayURL.swift'), str(ROOT / 'mobile/ios/BridgePreview/TaskActivity.swift'),
+                    str(ROOT / 'mobile/tests/DirectGatewayFixture.swift'), str(ROOT / 'mobile/ios/BridgePreview/GatewayURL.swift'), str(ROOT / 'mobile/ios/BridgePreview/TaskActivity.swift'),
                     str(WORK / 'main.swift'), '-o', str(WORK / 'events-tests')], check=True)
     subprocess.run([str(WORK / 'events-tests'), *[f'http://127.0.0.1:{s.server_port}' for s in servers]], check=True, timeout=60)
     for server in servers:

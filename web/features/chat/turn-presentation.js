@@ -260,6 +260,7 @@ function renderChatMessageActions(node,row,{readText,onQuote,actions=[]}){
   const bar=document.createElement('div');bar.className='message-actions';
   const copy=setChatMessageAction(bar,{className:'message-copy',label:'复制',onClick:()=>window.BridgeMessageUI?.copy(readText,copy)});
   if(['user','assistant'].includes(row.role))setChatMessageAction(bar,{className:'message-quote',label:'引用',onClick:onQuote||(()=>node.dispatchEvent(new CustomEvent('bridge-compose-quote',{bubbles:true,detail:{getText:readText,source:row.key}})))});
+  if(window.BridgeReadAloud?.reply(row))setChatMessageAction(bar,{className:'message-speak',label:'朗读',onClick:()=>window.BridgeReadAloud.read(node,row,readText)});
   for(const action of actions)setChatMessageAction(bar,action);
   renderChatMessageTime(bar,row.timestamp);node.append(bar);window.BridgeMessageUI?.label(node);return bar;
 }
@@ -369,6 +370,7 @@ function groupChatProcessNodes(container,nodes,{compact}){
           if(typeof nextTop==='number')scroller.scrollTop=Math.max(0,scroller.scrollTop+nextTop-targetTop);
         }
         if(scroller&&typeof refreshChatStickyLocator==='function')refreshChatStickyLocator(scroller);
+        owner?.__chatPaintClock?.();
       };
     }
     group.dataset.key=key;group.__prose=prose;
@@ -384,7 +386,7 @@ function groupChatProcessNodes(container,nodes,{compact}){
         if(group.__body?.querySelectorAll)for(const s of group.__body.querySelectorAll('summary.is-stuck'))s.classList.remove('is-stuck');
       }
       group.__toggle.setAttribute('aria-expanded',String(open));group.__region.inert=!open;
-      const text=BridgeI18n.t('思考与执行')+' '+group.__count;
+      const text=group.__label=BridgeI18n.t('思考与执行')+' '+group.__count;
       const hintText=!open&&group.__latestHint?' · '+group.__latestHint:'';
       const stamp=text+'\n'+hintText;
       if(group.__toggle.dataset.labelStamp!==stamp){

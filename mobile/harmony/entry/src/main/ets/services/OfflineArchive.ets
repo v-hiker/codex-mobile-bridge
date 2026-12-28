@@ -48,6 +48,7 @@ export class OfflineArchive {
       'CREATE INDEX IF NOT EXISTS records_recent ON records(account,session,visible,asked DESC,turn DESC,position DESC,key DESC)',
       'CREATE INDEX IF NOT EXISTS records_process ON records(account,session,turn,position,key)',
       'CREATE TABLE IF NOT EXISTS parts(account INTEGER NOT NULL,session TEXT NOT NULL,key TEXT NOT NULL,offset INTEGER NOT NULL,version TEXT NOT NULL,content TEXT NOT NULL,PRIMARY KEY(account,session,key,offset),FOREIGN KEY(account,session,key) REFERENCES records(account,session,key) ON DELETE CASCADE)',
+      'CREATE TABLE IF NOT EXISTS patches(account INTEGER NOT NULL,session TEXT NOT NULL,key TEXT NOT NULL,file_index INTEGER NOT NULL,offset INTEGER NOT NULL,version TEXT NOT NULL,content TEXT NOT NULL,PRIMARY KEY(account,session,key,file_index,offset),FOREIGN KEY(account,session,key) REFERENCES records(account,session,key) ON DELETE CASCADE)',
       'CREATE TABLE IF NOT EXISTS finished_records(account INTEGER NOT NULL,session TEXT NOT NULL,key TEXT NOT NULL,version TEXT NOT NULL,length INTEGER NOT NULL,PRIMARY KEY(account,session,key),FOREIGN KEY(account,session,key) REFERENCES records(account,session,key) ON DELETE CASCADE)',
       'CREATE TABLE IF NOT EXISTS deleted(account INTEGER NOT NULL,session TEXT NOT NULL,key TEXT NOT NULL,synced INTEGER NOT NULL,PRIMARY KEY(account,session,key),FOREIGN KEY(account,session) REFERENCES sessions(account,id) ON DELETE CASCADE)',
       'CREATE TABLE IF NOT EXISTS clears(account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,revision INTEGER NOT NULL,start INTEGER NOT NULL,end INTEGER NOT NULL,PRIMARY KEY(account,revision))',
@@ -178,7 +179,7 @@ export class OfflineArchive {
       const id = row[0] as string; if (!tombstones[id]) { tombstones[id] = []; } tombstones[id].push(row[1] as string);
     }
     const cached = session ? await this.db.rows('SELECT 1 FROM records WHERE account=? AND session=? LIMIT 1', [current.id, session]) : [];
-    return { 'recordPages': 1, 'sessionCatalog': 1, 'clearRevision': current.revision, 'tombstones': tombstones, 'hasCachedSession': cached.length > 0 };
+    return { 'recordPages': 1, 'sessionCatalog': 1, 'filePatches': 1, 'clearRevision': current.revision, 'tombstones': tombstones, 'hasCachedSession': cached.length > 0 };
   }
   async catalog(previous: ArchiveAccount, event: ArchiveObject): Promise<void> {
     const account = await this.current(previous), sessions = event['sessions'] as ArchiveObject[];
@@ -198,10 +199,19 @@ export class OfflineArchive {
       }
     });
   }
-  async merge(previous: ArchiveAccount, event: ArchiveObject): Promise<void> {
+  async merge(previous: ArchiveAccount, event: ArchiveObject): Promise<ArchiveObject> {
+    const retained: ArchiveObject = {};
     const account = await this.current(previous), session = event['sessionId'] as string;
     if (event['clearRevision'] !== account.revision || !session || session.length > 4096 || !Array.isArray(event['turns']) || !Number.isSafeInteger(event['syncedAt'])) {
       throw new Error('无效离线同步');
+    }
+    if (event['patch'] !== undefined) {
+      const part = event['patch'] as ArchiveObject, index = part['fileIndex'] as number, offset = part['offset'] as number;
+      if (!Number.isSafeInteger(index) || index < 0 || !Number.isSafeInteger(offset) || offset < 0 ||
+        part['available'] !== true || typeof part['text'] !== 'string' || !part['text']) { throw new Error('无效文件补丁'); }
+      await this.db.run('INSERT OR REPLACE INTO patches(account,session,key,file_index,offset,version,content) SELECT account,session,key,?,?,version,? FROM records WHERE account=? AND session=? AND key=? AND turn=? AND version=? AND visible=1',
+        [index, offset, JSON.stringify(part), account.id, session, part['key'] as string, part['turnId'] as string, part['version'] as string]);
+      return retained;
     }
     const synced = event['syncedAt'] as number, manual = event['source'] === 'manual';
     await this.transaction(async () => {
@@ -217,22 +227,27 @@ export class OfflineArchive {
         await this.db.run('UPDATE turns SET asked=CASE WHEN asked=0 THEN ? ELSE asked END,suppressed=0 WHERE account=? AND session=? AND id=?', [asked, account.id, session, id]);
         const clock = await this.db.rows('SELECT asked FROM turns WHERE account=? AND session=? AND id=?', [account.id, session, id]);
         await this.db.run('UPDATE records SET asked=? WHERE account=? AND session=? AND turn=? AND asked=0', [clock[0][0], account.id, session, id]);
-        for (const message of turn['messages'] as ArchiveObject[] || []) { await this.storeRecord(account, session, id, clock[0][0] as number, message, synced); }
+        for (const message of turn['messages'] as ArchiveObject[] || []) {
+          const kept = await this.storeRecord(account, session, id, clock[0][0] as number, message, synced);
+          if (kept > 0) { retained[message['key'] as string] = kept; }
+        }
       }
       for (const key of event['deletedKeys'] as string[] || []) {
         await this.db.run('DELETE FROM records WHERE account=? AND session=? AND key=?', [account.id, session, key]);
         await this.db.run('INSERT INTO deleted VALUES(?,?,?,?) ON CONFLICT(account,session,key) DO UPDATE SET synced=MAX(synced,excluded.synced)', [account.id, session, key, synced]);
       }
     });
+    return retained;
   }
-  private async storeRecord(account: ArchiveAccount, session: string, turn: string, asked: number, message: ArchiveObject, synced: number): Promise<void> {
+  private async storeRecord(account: ArchiveAccount, session: string, turn: string, asked: number, message: ArchiveObject, synced: number): Promise<number> {
+    let kept = 0;
     const key = message['key'] as string, version = message['version'] as string;
     if (!key || !version) { throw new Error('无效离线记录'); }
     const deleted = await this.db.rows('SELECT synced FROM deleted WHERE account=? AND session=? AND key=?', [account.id, session, key]);
-    if (deleted.length && synced <= (deleted[0][0] as number)) { return; }
-    const prior = await this.db.rows('SELECT version,synced FROM records WHERE account=? AND session=? AND key=?', [account.id, session, key]);
+    if (deleted.length && synced <= (deleted[0][0] as number)) { return 0; }
+    const prior = await this.db.rows('SELECT version,synced,turn FROM records WHERE account=? AND session=? AND key=?', [account.id, session, key]);
     const same = !prior.length || synced >= (prior[0][1] as number);
-    if (!same && prior[0][0] !== version) { return; }
+    if (!same && prior[0][0] !== version) { return 0; }
     const row = JSON.parse(JSON.stringify(message['row'] || {})) as ArchiveObject;
     row['key'] = key; row['version'] = version; row['turnId'] = turn; row['role'] = message['role'] || row['role'] || 'assistant';
     const position = Number(message['order'] || row['order'] || 0);
@@ -252,7 +267,20 @@ export class OfflineArchive {
     }
     row['text'] = text;
     if (same) {
-      if (prior.length && prior[0][0] !== version) { await this.db.run('DELETE FROM parts WHERE account=? AND session=? AND key=?', [account.id, session, key]); }
+      if (prior.length && prior[0][0] !== version) {
+        const base = message['reuseBody'] as ArchiveObject;
+        const before = base?.['before'] as number;
+        if (base && prior[0][0] === base['version'] && prior[0][2] === turn && Number.isSafeInteger(before) &&
+          before > 0 && before % 16000 === 0 && before < (row['bodyChars'] as number)) {
+          const found = await this.db.rows('SELECT COUNT(*) FROM parts WHERE account=? AND session=? AND key=? AND version=? AND offset>=0 AND offset<? AND offset%16000=0',
+            [account.id, session, key, prior[0][0], before]);
+          if (found[0][0] === before / 16000) { kept = before; }
+        }
+        await this.db.run('DELETE FROM parts WHERE account=? AND session=? AND key=? AND (offset>=? OR offset<0 OR offset%16000<>0 OR version<>?)',
+          [account.id, session, key, kept, prior[0][0]]);
+        if (kept) { await this.db.run('UPDATE parts SET version=? WHERE account=? AND session=? AND key=?', [version, account.id, session, key]); }
+        await this.db.run('DELETE FROM patches WHERE account=? AND session=? AND key=?', [account.id, session, key]);
+      }
       const process = row['kind'] === 'processPage' || row['phase'] === 'commentary' || row['interaction'] === 'response' ||
         !['assistant', 'user', 'error', 'fileChanges'].includes(row['role'] as string);
       if (process && row['kind'] !== 'processPage') {
@@ -275,9 +303,10 @@ export class OfflineArchive {
       if (String(part['offset']) !== offset || typeof part['text'] !== 'string' || (part['text'] as string).length > 65536 ||
         part['next'] !== null && (!Number.isSafeInteger(part['next']) || (part['next'] as number) <= Number(offset))) { throw new Error('无效离线正文块'); }
       await this.db.run('INSERT OR REPLACE INTO parts(account,session,key,offset,version,content,characters,next_offset) VALUES(?,?,?,?,?,?,?,?)',
-        [account.id, session, key, Number(offset), version, JSON.stringify(part), (part['text'] as string).length, part['next'] as number | null]);
+        [account.id, session, key, Number(offset), version, JSON.stringify(part), Array.from(part['text'] as string).length, part['next'] as number | null]);
     }
     if (Object.keys(parts).length) { await this.finishParts(account, session, key, version); }
+    return kept;
   }
   async list(account: ArchiveAccount): Promise<ArchiveObject> {
     await this.current(account, false);
@@ -306,7 +335,8 @@ export class OfflineArchive {
       const storage = await this.db.rows('SELECT ' +
         '(SELECT COALESCE(SUM(length(CAST(content AS BLOB))),0) FROM records WHERE account=?)+' +
         '(SELECT COALESCE(SUM(length(CAST(content AS BLOB))),0) FROM parts WHERE account=?)+' +
-        '(SELECT COALESCE(SUM(length(data)),0) FROM chunks WHERE account=?)', [account.id, account.id, account.id]);
+        '(SELECT COALESCE(SUM(length(CAST(content AS BLOB))),0) FROM patches WHERE account=?)+' +
+        '(SELECT COALESCE(SUM(length(data)),0) FROM chunks WHERE account=?)', [account.id, account.id, account.id, account.id]);
       account.bytes = storage[0][0] as number;
       accounts.push(account);
     }
@@ -346,7 +376,9 @@ export class OfflineArchive {
         if (row[pair[0]] !== undefined) { turn[pair[1]] = row[pair[0]]; }
       }
       if (row['kind'] === 'processPage' && mode !== 'process') {
-        (turn['processes'] as ArchiveObject[]).push({ 'key': row['key'], 'version': row['version'], 'order': row['order'], 'processCursor': row['key'] });
+        const group: ArchiveObject = { 'key': row['key'], 'version': row['version'], 'order': row['order'], 'processCursor': row['key'] };
+        if (row['sleep']) { group['sleep'] = row['sleep']; }
+        (turn['processes'] as ArchiveObject[]).push(group);
       } else { rows.push(row); }
       turns[id] = turn;
     }
@@ -356,6 +388,11 @@ export class OfflineArchive {
       'rows': rows, 'index': rows, 'turns': Object.values(turns), 'before': mode === 'process' ? null : next, 'next': mode === 'process' ? next : null, 'hasMore': next !== null, 'readRecords': selected.length };
   }
   async body(account: ArchiveAccount, session: string, event: ArchiveObject): Promise<ArchiveObject | null> {
+    if (event['fileIndex'] !== undefined) {
+      const patches = await this.db.rows('SELECT p.content FROM patches p JOIN records r ON r.account=p.account AND r.session=p.session AND r.key=p.key AND r.version=p.version WHERE p.account=? AND p.session=? AND p.key=? AND p.version=? AND p.file_index=? AND p.offset=?',
+        [account.id, session, event['key'] as string, event['version'] as string, event['fileIndex'] as number, event['offset'] as number]);
+      return patches.length ? JSON.parse(patches[0][0] as string) as ArchiveObject : null;
+    }
     const rows = await this.db.rows('SELECT p.content FROM parts p JOIN records r ON r.account=p.account AND r.session=p.session AND r.key=p.key AND r.version=p.version WHERE p.account=? AND p.session=? AND p.key=? AND p.version=? AND p.offset=?',
       [account.id, session, event['key'] as string, event['version'] as string, Number(event['offset'] || 0)]);
     if (!rows.length) { return null; }

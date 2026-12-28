@@ -38,6 +38,36 @@ async function switchClient(page, name) {
   await page.locator('.client-picker-options button').filter({hasText: name}).first().click();
 }
 
+test('chat file icons respect resolved files and keep download and image actions',async({page},info)=>{
+  await ready(page);
+  await page.evaluate(async()=>{
+    await BridgeFeatures.load('chat');
+    const host=document.createElement('section');host.className='chat';host.id='file-links';document.body.replaceChildren(host);
+    const root=document.createElement('div');host.append(root);
+    const files=['test.APK','details.png','report.md'].map((name,index)=>({id:String(index+1).repeat(64),name,reference:'/fixture/'+name,image:index===1}));
+    window.fileLookups=[];
+    BridgeFileActions.register(host,{current:{},size:String,request:async url=>{
+      fileLookups.push(url);
+      return {kind:'file',name:files[0].name,path:files[0].reference,size:42,clickDownloadMiB:10};
+    }});
+    renderMarkdown(root,'[下载安卓 Test](/fixture/test.APK)\n\n[查看新版设备详情](/fixture/details.png)\n\n[报告](/fixture/report.md)\n\n[网站](https://example.com/test.apk) [其他](/unknown/test.png)',files,file=>'/api/sessions/11111111-1111-4111-8111-111111111111/files/'+file.id);
+  });
+  const links=page.locator('#file-links a');
+  await expect(links).toHaveCount(4);
+  expect(await links.evaluateAll(nodes=>nodes.map(node=>node.firstElementChild?.dataset.icon||''))).toEqual(['download','image','document','']);
+  const icon=links.first().locator('svg');
+  await expect(icon).toHaveAttribute('aria-hidden','true');
+  await expect(icon).toHaveCSS('pointer-events','none');
+  await expect(links.first()).toHaveAccessibleName('下载安卓 Test');
+  await expect(links.nth(1)).toHaveAttribute('data-image-preview',await links.nth(1).getAttribute('href'));
+  expect(await page.evaluate(()=>fileLookups)).toEqual([]);
+  await page.locator('#file-links .markdown-body').screenshot({path:info.outputPath('chat-links.png')});
+  const box=await icon.boundingBox();
+  await page.mouse.click(box.x+box.width/2,box.y+box.height/2);
+  await expect(page.locator('dialog[open] a[download]')).toHaveAttribute('download','test.APK');
+  expect(await page.evaluate(()=>fileLookups.length)).toBe(1);
+});
+
 test('session filters survive a cold list without gateway sync across browser and mobile shells',async({browser,baseURL})=>{
   for(const host of ['browser','iOS','Android','HarmonyOS']){
     const context=await browser.newContext({viewport:{width:390,height:844},hasTouch:true,
@@ -881,6 +911,146 @@ test('SSH retry lives in accounts and preserves other controls',async({page},tes
   await expect(dialog.getByRole('button',{name:'刷新',exact:true})).toBeEnabled();
 });
 
+test('Gemini announcements stay separate from personal usage and Codex settings',async({page},testInfo)=>{
+  let enabled=false,reminder=false,checks=0,polls=0,checking=false,stale=false;
+  const writes=[],now=Date.now()/1000;
+  const posted=await page.evaluate(()=>{const date=new Date();date.setDate(date.getDate()-1);return date.setHours(6,51,0,0)/1000;});
+  const text='Gemini quota on Antigravity is resetting.\n\nYour weekly refresh time is unchanged.\n\n<img src="test"> '+'x'.repeat(160);
+  await page.route('**/api/accounts',route=>route.fulfill({json:{accounts:[],resetDynamicEnabled:true,geminiResetEnabled:enabled}}));
+  await page.route('**/api/desktop-sessions/antigravity/accounts*',route=>route.fulfill({json:{
+    accounts:[{id:'one',name:'Account A'},{id:'two',name:'Account B'}],capabilities:{quota:false},activeId:'one'
+  }}));
+  await page.route('**/api/accounts/gemini-reset*',route=>{
+    const req=route.request(),body=req.postDataJSON(),check=new URL(req.url()).searchParams.get('check');
+    if(body){writes.push(body);if('enabled'in body)enabled=body.enabled;if('reminder'in body)reminder=body.reminder;}
+    if(enabled&&check){checks++;checking=check==='refresh';}
+    else if(enabled&&!body&&!check){polls++;checking=false;}
+    return route.fulfill({json:enabled?{enabled,reminder,state:stale?'error':'ready',stale,updatedAt:now,
+      announcement:{at:posted,scope:'paid',provisional:true,text,url:stale?'javascript:bad':'https://x.com/example/status/12345'},
+      refresh:{id:checks,checking,changed:false,instanceId:'gateway'}}:{enabled}});
+  });
+  await ready(page);
+  const open=()=>page.evaluate(()=>{clientNavigation.provider='antigravity';openCurrentAccounts();});
+  const dialog=page.locator('dialog[open]').filter({has:page.locator('.provider-account')});
+  const card=dialog.locator('.accounts-global-reset');
+  await open();await expect(dialog).toContainText('Account A');await expect(card).toBeHidden();
+  expect(checks).toBe(0);
+  await page.evaluate(async()=>{
+    document.querySelector('dialog[open] .provider-account').closest('dialog').close();
+    await loadResetDynamicSetting();
+    document.querySelector('#appearance-gemini-reset').click();
+  });
+  await expect(page.locator('#appearance-gemini-reset')).toBeEnabled();
+  await expect(page.locator('#appearance-reset-dynamic')).toBeChecked();
+  await open();await expect(dialog).toContainText('Account B');
+  await expect(card).toHaveCount(1);await expect(card).toContainText('待人工复核');
+  await expect(card).toContainText('付费方案');await expect(card).not.toContainText('概率');
+  const post=card.locator('.accounts-global-announcement'),footer=card.locator('.accounts-global-source');
+  await expect(post).toContainText('公告原文');
+  await expect(post).toContainText('发布于 昨天 06:51');
+  await expect(post.locator('.accounts-global-announcement-text')).toHaveText(text);
+  await expect(post.locator('img,.accounts-global-language')).toHaveCount(0);
+  await expect(post.locator('a')).toHaveAttribute('href','https://x.com/example/status/12345');
+  await expect(footer.locator('a')).toHaveAttribute('href','https://gemini-resets.com/zh-CN?ref=gh-codex-mobile-bridge');
+  await expect(footer).toContainText('来源 Gemini Resets');
+  await expect(footer).toContainText('更新于');
+  await post.getByRole('button',{name:'展开全文'}).click();
+  await expect(post.locator('.accounts-global-expand')).toHaveAttribute('aria-expanded','true');
+  await expect(post.locator('.accounts-global-announcement-text')).toHaveCSS('white-space','pre-wrap');
+  expect(await card.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
+  expect(checks).toBe(1);expect(polls).toBe(0);
+  await card.getByRole('button',{name:'开启重置动态提醒'}).click();
+  await expect(card.getByRole('button',{name:'关闭重置动态提醒'})).toHaveAttribute('aria-pressed','true');
+  await post.getByRole('button',{name:'收起全文'}).click();
+  await expect(post.locator('.accounts-global-announcement-text')).toHaveCSS('white-space','normal');
+  expect(writes).toEqual([{enabled:true},{reminder:true}]);
+  await card.getByRole('button',{name:'刷新重置动态'}).click();
+  await expect(card).toContainText('已检查，暂无新动态');
+  expect(polls).toBe(1);expect(checks).toBe(2);
+  expect(await card.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
+  await page.screenshot({path:testInfo.outputPath('gemini-reset.png')});
+  stale=true;
+  await card.getByRole('button',{name:'刷新重置动态'}).click();
+  await expect(card).toContainText('数据延迟');
+  await expect(card.locator('a')).toHaveCount(1);
+  await dialog.evaluate(el=>el.close());
+  await page.waitForTimeout(1400);expect(polls).toBe(1);
+});
+
+test('Gemini announcements prefer the interface language and switch locally',async({page})=>{
+  await ready(page);
+  let reads=0;
+  const text='Weekly refresh times are unchanged.',translated='每周的刷新时间保持不变。\n\n<img src="example"> '+'说明。'.repeat(45);
+  await page.route('**/api/desktop-sessions/antigravity/accounts*',route=>route.fulfill({json:{
+    accounts:[{id:'one',name:'Account A'}],capabilities:{quota:false},activeId:'one'
+  }}));
+  await page.route('**/api/accounts/gemini-reset*',route=>{
+    reads++;
+    return route.fulfill({json:{enabled:true,state:'ready',announcement:{at:Date.now()/1000,scope:'all',
+      text,translation:{locale:'zh',text:translated},url:'https://x.com/demo/status/12345'}}});
+  });
+  await page.evaluate(()=>{clientNavigation.provider='antigravity';openCurrentAccounts();});
+  const post=page.locator('dialog[open] .accounts-global-announcement'),body=post.locator('.accounts-global-announcement-text');
+  await expect(post).toContainText('机器翻译');
+  await expect(body).toHaveText(translated);
+  await expect(post.locator('img')).toHaveCount(0);
+  await post.getByRole('button',{name:'展开全文'}).click();
+  await post.getByRole('button',{name:'查看原文'}).click();
+  await expect(body).toHaveText(text);
+  await expect(post.locator('.accounts-global-expand')).toBeHidden();
+  await post.getByRole('button',{name:'查看译文'}).click();
+  await expect(body).toHaveText(translated);
+  await expect(body).toHaveAttribute('data-expanded','false');
+  await page.evaluate(()=>BridgeI18n.setLanguage('en'));
+  await expect(body).toHaveText(text);
+  await post.getByRole('button',{name:'View translation'}).click();
+  await expect(body).toHaveText(translated);
+  expect(await post.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
+  expect(reads).toBe(1);
+});
+
+test('Gemini announcements restore paragraphs after widening without resize errors',async({page})=>{
+  const errors=[];
+  page.on('pageerror',error=>errors.push(error.message));
+  await page.setViewportSize({width:320,height:844});
+  await ready(page);
+  await page.evaluate(()=>{
+    const root=document.createElement('div');root.id='test-reset';document.body.prepend(root);
+    const panel=new DesktopClientAccountsPanel({root,provider:'antigravity',resetUpdates:async()=>({enabled:true,state:'ready',
+      announcement:{at:Date.now()/1000,scope:'all',text:'First sentence here.\n\nSecond sentence here.'}})});
+    return panel.resetCard.load();
+  });
+  const body=page.locator('#test-reset .accounts-global-announcement-text');
+  await body.evaluate(el=>{el.style.width='125px';});
+  await expect(body).toHaveCSS('white-space','normal');
+  await body.evaluate(el=>{el.style.width='240px';});
+  await expect(body).toHaveCSS('white-space','pre-wrap');
+  await expect(page.locator('#test-reset .accounts-global-expand')).toBeHidden();
+  expect(errors).toEqual([]);
+});
+
+test('Gemini announcements fit narrow cards without text or a translation',async({page})=>{
+  await page.setViewportSize({width:320,height:844});
+  await ready(page);
+  const card=page.locator('#test-reset .accounts-global-reset');
+  await page.evaluate(()=>{
+    const root=document.createElement('div');root.id='test-reset';root.style.width='240px';document.body.prepend(root);
+    const panel=new DesktopClientAccountsPanel({root,provider:'antigravity',resetUpdates:async()=>({enabled:true,state:'ready',
+      updatedAt:Date.now()/1000,announcement:{at:Date.now()/1000,scope:'other',url:'https://x.com/demo/status/123'}})});
+    return panel.resetCard.load();
+  });
+  await expect(card).toContainText('范围见原帖');
+  await expect(card).toContainText('发布于 今天');
+  await expect(card.locator('.accounts-global-announcement a')).toHaveText('查看原帖 ↗');
+  await expect(card.locator('.accounts-global-announcement-text,.accounts-global-expand,.accounts-global-language')).toHaveCount(0);
+  await page.evaluate(()=>BridgeI18n.setLanguage('en'));
+  await expect(card).toContainText('See original post for scope');
+  const source=card.locator('.accounts-global-source a');
+  await expect(source).toContainText('Gemini Resets');
+  expect(await source.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
+  expect(await card.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
+});
+
 test('reset outlook is opt-in and fits both themes',async({page},testInfo)=>{
   await ready(page);
   await page.evaluate(()=>{
@@ -920,8 +1090,17 @@ test('reset outlook is opt-in and fits both themes',async({page},testInfo)=>{
   });
   expect(alignment.length).toBeGreaterThan(0);
   for(const row of alignment){expect(row.normal).toBeLessThanOrEqual(1);expect(row.wrapped).toBeLessThanOrEqual(1);}
+  await page.evaluate(()=>accountsPanel.accept({...accountsPanel.value,globalReset:{...accountsPanel.value.globalReset,
+    officialSignal:{at:Date.now()/1000,text:'Original announcement',translation:{locale:'zh',text:'预告译文'},url:'https://x.com/thsottiaux/status/123'}}}));
+  const post=card.locator('.accounts-global-announcement');
+  await expect(post).toContainText('机器翻译');await expect(post).toContainText('预告译文');
+  await post.getByRole('button',{name:'查看原文'}).click();
+  await expect(post).toContainText('Original announcement');
+  await post.getByRole('button',{name:'查看译文'}).click();
+  await expect(post).toContainText('预告译文');
   await page.evaluate(()=>accountsPanel.accept({...accountsPanel.value,globalReset:{...accountsPanel.value.globalReset,state:'error',stale:true}}));
   await expect(card).toContainText('数据延迟');
+  await expect(post).toHaveCount(0);
   await expect(card.locator('.accounts-global-odds')).toHaveCount(0);
   await page.evaluate(()=>accountsPanel.accept({...accountsPanel.value,resetDynamicEnabled:false,globalReset:null}));
   await expect(card).toBeHidden();
@@ -2175,16 +2354,18 @@ test('light session lists match the conversation and app management keeps contro
     }))).toBe(true);
     await page.screenshot({path:info.outputPath('apps-'+theme+'.png')});
   }
-  await page.evaluate(()=>{
+  const clients=await page.evaluate(()=>{
     document.documentElement.dataset.theme='light';
-    const nav=clientNavigation;
-    nav.clients=nav.clients.map(client=>{
+    return clientNavigation.clients.map(client=>{
       if(client.id==='codex')return {...client,canInitializeDesktop:true,installed:true,connected:false,pipeReady:false,setupState:'needs-initialization'};
       if(client.id==='claude')return {...client,connected:false,canReconnect:true,reconnectSupported:true,setupState:'needs-retry'};
       return client;
     });
-    nav.renderManager();
   });
+  // The manager refreshes on open. Serve the recovery state for every subsequent refresh.
+  await page.route('**/api/clients',route=>route.fulfill({json:{clients}}));
+  await page.waitForFunction(()=>!clientNavigation.loading);
+  await page.evaluate(()=>clientNavigation.refresh());
   await expect(manager.getByRole('button',{name:/初始化连接/}).first()).toBeVisible();
   await expect(manager.getByRole('button',{name:'重新连接',exact:true})).toBeVisible();
   await page.screenshot({path:info.outputPath('apps-recovery.png')});

@@ -20,6 +20,8 @@ from bridge.clients.claude.session_registry import assert_session_closed
 from bridge.clients.claude.creation import creation_launch_options
 from bridge.clients.errors import BridgeUnavailable, ResumePreflightBlocked
 from bridge.clients.uploads import DesktopUploads
+from bridge.features.accounts.models import supports_effort, valid_effort
+from bridge.features.sessions.stream_json import json_records
 from bridge.features.sessions.display_metadata import confirm_native_title
 
 
@@ -127,18 +129,39 @@ def _rename_cli(owned, row, title, readback):
     return {'status': 'confirmed', 'scope': 'native', 'result': {'id': row['id'], 'title': title}}
 
 
+# Desktop may append UI-only commands without the SDK's builtin marker.
+_LOCAL_COMMANDS = frozenset({
+    'color', 'cost', 'stats', 'usage', 'remote-control', 'rc', 'clear', 'compact',
+    'exit', 'quit', 'logout', 'login', 'reset', 'plugin', 'plugins', 'config',
+})
+
+
 def _skill_catalog(catalog):
-    """Use commands loaded by the native CLI with this profile and project."""
+    """Only commands the current session lets users invoke as skills."""
     rows = {}
     for item in catalog.get('commands') or []:
-        if not isinstance(item, dict) or item.get('builtin'):
+        if (not isinstance(item, dict) or item.get('builtin') or item.get('hidden')
+                or item.get('disabled') or item.get('enabled') is False or item.get('selectable') is False
+                or item.get('userInvocable') is False or item.get('user_invocable') is False):
             continue
         name = item.get('name')
-        if not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_:/-]{0,127}', name):
+        if (not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}', name)
+                or name.lower() in _LOCAL_COMMANDS):
             continue
-        rows[name] = {'id': name, 'name': name, 'description': item.get('description') or '',
+        description = item.get('description')
+        rows[name] = {'id': name, 'name': name, 'description': description if isinstance(description, str) else '',
                       'kind': 'skill', 'selectable': True}
     return sorted(rows.values(), key=lambda row: row['id'])
+
+
+def _skill_message(catalog, selected, text):
+    if not selected:
+        return text
+    if not isinstance(selected, list) or len(selected) != 1:
+        raise ResumePreflightBlocked('Claude 每条消息只能调用一个 Skill')
+    if not isinstance(selected[0], str) or selected[0] not in {row['id'] for row in _skill_catalog(catalog)}:
+        raise ResumePreflightBlocked('技能已不可用，请刷新后选择')
+    return '/' + selected[0] + (' ' + text if text.strip() else '')
 
 
 def _model_catalog(catalog):
@@ -158,10 +181,10 @@ def _model_catalog(catalog):
         if resolved and resolved not in name:
             name += ' · ' + resolved
         levels = item.get('supportedEffortLevels')
-        efforts = ([level for level in levels if level in ('low', 'medium', 'high', 'xhigh', 'max')]
+        efforts = ([level for level in levels if valid_effort(level)]
                    if isinstance(levels, list) and item.get('supportsEffort') is True else [])
         rows[identifier] = {'id': identifier, 'name': name,
-                            'efforts': ['auto', *dict.fromkeys(efforts)] if efforts else [],
+                            'efforts': list(dict.fromkeys(['auto', *efforts])) if efforts else [],
                             **({'supportsEffort': item['supportsEffort']} if type(item.get('supportsEffort')) is bool else {}),
                             **({'defaultEffort': 'auto'} if efforts else {})}
     return list(rows.values())
@@ -186,7 +209,9 @@ def _cli_selection(owned, public):
     return {'currentModel': applied['model'], 'currentEffort': applied.get('effort') or ''}
 
 
-def _cli_catalog(owned, public, refresh=False):
+def _cli_catalog(owned, public, refresh=False, *, section=None):
+    if section == 'skills':
+        return {'skills': _skill_catalog(owned.catalog), 'capabilities': {'skills': True}}
     if refresh:
         if getattr(owned, 'model_list_unsupported', False):
             raise BridgeUnavailable('当前 Claude Code 版本不支持刷新模型目录')
@@ -223,9 +248,9 @@ def _set_cli_settings(owned, body):
             raise ValueError('请输入有效的模型名称')
         selected = {'id': identifier, 'efforts': []}
     effort = body.get('effort')
-    if body.get('manualEffort') is True and (not isinstance(effort, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', effort)):
+    if body.get('manualEffort') is True and not valid_effort(effort):
         raise ValueError('请输入有效的思考强度')
-    if effort is not None and body.get('manualEffort') is not True and effort not in selected['efforts']:
+    if effort is not None and not supports_effort(selected, effort, manual=body.get('manualEffort') is True):
         raise ValueError('该模型不支持此思考强度')
     _applied_settings(owned)
     target = next((item for item in owned.catalog.get('models') or []
@@ -312,21 +337,6 @@ def _auth_ready(profile):
         return False
 
 
-def _events(path):
-    if path.stat().st_size > 20_000_000:
-        raise ValueError('Claude 会话记录过大，无法读取')
-    result = []
-    with path.open(encoding='utf-8', errors='replace') as source:
-        for line in source:
-            try:
-                event = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(event, dict):
-                result.append(event)
-    return result
-
-
 def _text(content):
     if isinstance(content, str):
         return content
@@ -377,14 +387,8 @@ def _saved(path, origin):
     command_title = None
     last_user_input = None
     try:
-        with path.open(encoding='utf-8', errors='replace') as source:
-            for line in source:
-                try:
-                    event = json.loads(line)
-                except ValueError:
-                    continue
-                if not isinstance(event, dict):
-                    continue
+        with path.open('rb') as source:
+            for _, event in json_records(source):
                 kind = event.get('type')
                 command = local_command_text(event, command_chain)
                 if command_title is None and command_chain.get('phase') == 'command':
@@ -409,6 +413,8 @@ def _saved(path, origin):
                         recent.append({'type': 'user', 'uuid': event['uuid']})
                 if kind in ('user', 'assistant') and isinstance(event.get('cwd'), str) and event['cwd']:
                     cwd = event['cwd']
+                if kind == 'assistant' and model.is_api_error(event):
+                    continue
                 if kind == 'assistant' and isinstance(event.get('message'), dict):
                     candidate = event['message'].get('model')
                     if isinstance(candidate, str) and candidate != '<synthetic>':
@@ -476,6 +482,7 @@ class _Owned:
         self.responses = {}
         self.pending = {}
         self.events = []
+        self.suggestion = None
         self.active = False
         self.model = None
         self.permission = None
@@ -551,7 +558,13 @@ class _Owned:
                             self.permission = event['permissionMode']
                     elif kind == 'system' and event.get('subtype') == 'compact_boundary':
                         self.events.append(event)
+                    elif kind == 'prompt_suggestion':
+                        if (not self.active and not self.pending and self.events and
+                                self.events[-1].get('type') == 'result' and not self.events[-1].get('is_error')
+                                and event.get('session_id') == self.native):
+                            self.suggestion = event.get('suggestion')
                     elif kind == 'result':
+                        self.suggestion = None
                         self.active = False
                         self.pending.clear()
                         self.events.append(event)
@@ -571,6 +584,8 @@ class _Owned:
                     or self.local_control and self.local_control.intent()):
                 raise BridgeUnavailable(self.error or 'Claude Code 会话已关闭，请重新继续')
             try:
+                if frame.get('type') == 'user':
+                    self.suggestion = None
                 self.process.stdin.write(json.dumps(frame, ensure_ascii=False) + '\n')
                 self.process.stdin.flush()
             except (BrokenPipeError, OSError):
@@ -941,6 +956,8 @@ class ClaudeCli:
             if owned and (owned.origin != row['origin'] or owned.process.poll() is not None):
                 owned = None
             public = self._public(row)
+            if action == 'watch-activity':
+                return {'status': public['status'], 'requests': bool(public.get('requests'))}
             live = owned is not None
             if action in ('archive-state', 'archive'):
                 profile = self.profile_resolver()
@@ -984,6 +1001,7 @@ class ClaudeCli:
                 if live:
                     with owned.condition:
                         live_events = list(owned.events)
+                        candidate = getattr(owned, 'suggestion', None) if not owned.active and not owned.pending else None
                 else:
                     live_events = []
                 events = merge_live_page(history_events, live_events) if before is None else history_events
@@ -993,6 +1011,7 @@ class ClaudeCli:
                 can_resume = (not row['archived'] and not live and row['permissionKnown'] and self._ready(self.profile_resolver())
                               and Path(row['cwd']).is_dir())
                 return {'connected': True, 'session': public, 'messages': list(unique.values()),
+                        **({'_nativeSuggestion': candidate} if live and not before and candidate else {}),
                         # Completion UUIDs are notification anchors, not message-window state.
                         'turns': model.turns(history_events + (live_events if before is None else [])),
                         'history': {'before': cursor, 'hasMore': has_more},
@@ -1007,7 +1026,7 @@ class ClaudeCli:
             if action == 'catalog':
                 if not live:
                     return {'models': [], 'capabilities': {'models': False}, 'notice': '请先继续这条 Claude Code 会话'}
-                return _cli_catalog(owned, public, body.get('refresh') is True)
+                return _cli_catalog(owned, public, body.get('refresh') is True, section=body.get('section'))
             if action == 'access' and 'mode' not in body:
                 options = [{'value': mode, 'label': label, 'description': description}
                            for mode, label, description in PERMISSION_OPTIONS]
@@ -1071,17 +1090,7 @@ class ClaudeCli:
             if action == 'send':
                 if body.get('mode') in ('queue', 'steer'):
                     raise ValueError('Claude Code CLI 暂不支持此发送选项')
-                selected = body.get('plugins') or []
-                if not isinstance(selected, list) or len(selected) > 1:
-                    raise ValueError('Claude Code CLI 每条消息只能调用一个 Skill')
-                if selected:
-                    offered = {skill['id'] for skill in _skill_catalog(owned.catalog)
-                               if skill['selectable']}
-                    if selected[0] not in offered:
-                        raise ValueError('技能已不可用，请刷新后选择')
-                    message = '/' + selected[0] + (' ' + body['text'] if body['text'].strip() else '')
-                else:
-                    message = body['text']
+                message = _skill_message(owned.catalog, body.get('plugins'), body['text'])
                 content = _message_content({**body, 'text': message})
                 with owned.condition:
                     if owned.active or owned.pending:

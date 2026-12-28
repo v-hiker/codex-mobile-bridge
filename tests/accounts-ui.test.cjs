@@ -107,6 +107,10 @@ for(const desktop of [false,true])test(`${desktop?'desktop':'web'} releases take
  assert.equal(ui.panel.releaseRuntime.hidden,true);assert.equal(ui.panel.initializeRuntime.textContent,'重新启用原生连接');
  assert.match(ui.panel.runtimeStatus.textContent,/不会自动重新准备/);
  assert.equal(ui.panel.runtimeRegistration.hidden,true);assert.equal(ui.panel.runtimeRegistration.textContent,'');
+ ui.panel.accept({...ui.value(),desktopRuntime:{supported:true,configured:true,disabled:true,liveRestore:true}});
+ ui.confirm(false);await ui.panel.initializeRuntime.onclick();
+ assert.match(ui.prompts.at(-1),/优先恢复当前连接.*空闲/);
+ assert.equal(ui.requests.length,1);
 });
 for(const desktop of [false,true])test(`${desktop?'desktop':'web'} switches only the selected SSH host and restores a rejected change`,async()=>{
  const ui=fixture(desktop),host={label:'Server',host:'one',identity:'same',state:'offline',enabled:true};
@@ -140,6 +144,9 @@ test('automatic native preparation stays passive and offers unknown-task recover
  assert.match(ui.panel.runtimeStatus.textContent,/自动检查/);assert.equal(ui.requests.length,0);
  ui.panel.accept({...ui.value(),desktopRuntime:{supported:true,preparation:{state:'waiting',taskStateUnavailable:true}}});
  assert.match(ui.panel.runtimeStatus.textContent,/空闲后自动准备/);assert.equal(ui.panel.forceInitializeRuntime.hidden,false);
+ ui.panel.accept({...ui.value(),desktopRuntime:{supported:true,configured:true,preparation:{state:'waiting',taskStateUnavailable:true,launcherMissing:true,reason:'检查任务'}}});
+ assert.match(ui.panel.runtimeStatus.textContent,/未加载接入组件.*检查任务/);
+ assert.doesNotMatch(ui.panel.runtimeStatus.textContent,/现有聊天可继续使用/);assert.equal(ui.panel.forceInitializeRuntime.hidden,false);
  ui.panel.accept({...ui.value(),desktopRuntime:{supported:true,configured:true,preparation:{state:'ready'}}});
  assert.match(ui.panel.runtimeStatus.textContent,/准备好/);assert.equal(ui.panel.forceInitializeRuntime.hidden,true);
  assert.equal(ui.panel.initializeRuntime.hidden,true);assert.equal(ui.panel.initializeRuntime.disabled,true);
@@ -241,6 +248,53 @@ test('a read started before an account mutation cannot resurrect a deleted row',
  ui.setRead(()=>new Promise(r=>finish=r));const stale=ui.panel.refresh();
  ui.setRequest(async()=>({...ui.value(),accounts:[]}));await ui.panel.perform({action:'delete',id:'a'});
  finish(ui.value());await stale;assert.equal(ui.panel.value.accounts.length,0);
+});
+for(const kind of ['api','chatgpt'])test('save current '+kind+' is desktop only and bound to the displayed revision',async()=>{
+ const ui=fixture(true),panel=ui.panel,current={status:'ready',kind,name:'Other',id:null};
+ const value={...ui.value(),current,managementRevision:'shown',externalChange:false};
+ const row={id:'candidate',kind,name:'Other',baseUrl:'https://test.invalid',model:'m',canImport:true};
+ ui.setValue(value);await panel.refresh();
+ assert.equal(panel.saveCurrent.hidden,false);assert.equal(ui.requests.length,0);
+ const phone=fixture();phone.panel.accept(value);assert.equal(phone.panel.saveCurrent,undefined);
+ for(const hidden of [{readOnly:true},{management:{external:true}},{current:{...current,id:'known'}},{current:{status:'checking'}}]){
+   panel.accept({...value,...hidden});assert.equal(panel.saveCurrent.hidden,true);
+ }
+ panel.accept(value);
+ ui.setRequest(async req=>req.action==='scanCurrent'?{...value,discovery:{candidates:[row]}}:
+   {...value,current:{...current,id:'saved'},activeId:'saved'});
+ await panel.saveCurrent.onclick();
+ assert.deepEqual({...ui.requests[0]},{action:'scanCurrent',kind,revision:'shown'});
+ if(kind==='api'){
+   assert.equal(ui.requests.length,1);assert.equal(panel.key.input.value,'');assert.equal(panel.key.input.disabled,true);
+   assert.equal(panel.model.input.value,'m');await panel.form.onsubmit({preventDefault(){}});
+ }
+ assert.equal(ui.requests[1].action,'import');assert.equal(ui.requests[1].candidateId,'candidate');
+ assert.equal(panel.saveCurrent.hidden,true);
+});
+test('a separate official login can be saved without switching away from a saved API',async()=>{
+ const ui=fixture(true),panel=ui.panel;
+ const loginAccount={id:'current-login',kind:'chatgpt',transient:true,accountKey:'login',name:'Official'};
+ const value={...ui.value(),current:{status:'ready',name:'Test API',kind:'api',id:'a'},activeId:'a',loginAccount,managementRevision:'shown'};
+ ui.setValue(value);await panel.refresh();
+ assert.equal(panel.saveCurrent.hidden,true);
+ const save=ui.all(panel.rows).find(n=>n.textContent==='保存当前账号');
+ assert.ok(save&&!save.hidden);
+ assert.deepEqual(ui.requests.map(r=>r.action),['details']);
+ const before=ui.requests.length;
+ ui.setRequest(async request=>request.action==='scanCurrent'?
+   {...value,discovery:{candidates:[{id:'official',kind:'chatgpt',canImport:true}]}}:
+   {...value,loginAccount:{...loginAccount,id:'imported',transient:false}});
+ await save.onclick();
+ assert.deepEqual(ui.requests.slice(before).map(v=>({...v})),[{action:'scanCurrent',kind:'chatgpt',revision:'shown',accountKey:'login'},
+   {action:'import',candidateId:'official'}]);
+ assert.equal(panel.value.activeId,'a');assert.equal(panel.saveLogin.hidden,true);
+});
+test('leaving a profile before the current login preview returns prevents import',async()=>{
+ const ui=fixture(true),current={status:'ready',kind:'chatgpt',name:'Personal'};
+ ui.setValue({...ui.value(),current,managementRevision:'same'});await ui.panel.refresh();
+ ui.setRequest(async()=>{ui.configHidden(true);return {...ui.value(),discovery:{candidates:[{...current,id:'c',canImport:true}]}};});
+ await ui.panel.saveCurrent.onclick();
+ assert.deepEqual(ui.requests.map(r=>r.action),['scanCurrent']);
 });
 test('desktop scanner imports official logins without displaying credentials',async()=>{
  const ui=fixture(true);ui.setValue({...ui.value(),discovery:{source:'/fixture/home',candidates:[{id:'official',kind:'chatgpt',name:'Local login',canImport:true}]}});await ui.panel.refresh();

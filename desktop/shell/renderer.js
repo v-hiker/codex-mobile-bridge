@@ -679,7 +679,9 @@ $('start').onclick=startGateway;
 $('stop').onclick=stopGateway;
 $('overview-workbench').onclick=()=>{
   if(!snapshot?.runtime.running)return;
-  const url=snapshot.urls?.find(url=>url.startsWith('https:'))||snapshot.urls?.[0];
+  const urls=snapshot.urls?.filter(url=>!snapshot.lanUrls?.includes(url));
+  const url=urls?.find(url=>url.startsWith('https:'))||urls?.[0];
+  if(!url&&snapshot.lanUrls?.length)return openNetworkPairing(snapshot.lanUrls[0]);
   if(url)api.open(url).catch(error=>feedback(error.message,true));
 };
 for(const [id,channel] of [['test-notification','ntfy'],['test-bark','bark'],['test-pushplus','pushplus'],['test-address','address']]){
@@ -737,7 +739,14 @@ $('generate-topic').onclick=()=>{input('ntfy-topic','codex-'+crypto.randomUUID()
 $('migrate-all-credentials').onclick=migrateAllCredentials;
 for(const button of document.querySelectorAll('[data-pick]'))button.onclick=async()=>{try{const selected=await api.choose(button.dataset.kind);if(selected){input(button.dataset.pick,selected);updateDirty();}}catch(e){feedback(e.message,true);}};
 function quickTunnelMessage(){
-  if(snapshot?.quickTunnel?.message&&snapshot.runtime.running)return t(snapshot.quickTunnel.message);
+  if(snapshot?.quickTunnel?.message&&snapshot.runtime.running){
+    const {state,message,retryAt}=snapshot.quickTunnel;
+    if(state==='retrying'&&Number.isFinite(retryAt)&&retryAt*1000>Date.now()){
+      const time=new Date(retryAt*1000).toLocaleTimeString(BridgeI18n.locale(),{hour12:false});
+      return t('Cloudflare 暂时限制新建网址，将于 {time} 自动重试。').replace('{time}',time);
+    }
+    return t(message);
+  }
   return snapshot?.cloudflared?.available?t('程序已找到；保存配置并启动网关后建立临时 HTTPS。'):t('未找到 cloudflared，请先完成安装与配置。');
 }
 function renderQuickTunnelStatus(){

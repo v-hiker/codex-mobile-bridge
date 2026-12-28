@@ -30,7 +30,7 @@ enum MobileClientIdentity {
     }()
 }
 
-private enum DeviceBinding {
+enum DeviceBinding {
     struct Credential: Codable { let name: String; let token: String; var cookie: String { name + "=" + token } }
     static func valid(_ name: String) -> Bool { name == "codex_mobile_session" || name.range(of: #"^codex_mobile_session_[a-f0-9]{24}$"#, options: .regularExpression) != nil }
     static func query(_ address: String) -> [String: Any] { [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "codex-bridge-device-binding-v1", kSecAttrAccount as String: address] }
@@ -54,7 +54,7 @@ private enum DeviceBinding {
     /// nil is a transport error; false is a server-confirmed rejected binding.
     static func verify(_ address: String, _ credential: Credential) async -> Bool? {
         guard let url = URL(string: address + "/api/auth") else { return false }
-        let config = URLSessionConfiguration.ephemeral; config.httpShouldSetCookies = false; config.httpCookieStorage = nil; config.urlCredentialStorage = nil
+        let config = DirectGatewayProtocol.configuration; config.httpShouldSetCookies = false; config.httpCookieStorage = nil; config.urlCredentialStorage = nil
         config.timeoutIntervalForRequest = 4; config.timeoutIntervalForResource = 5
         let session = URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
@@ -65,6 +65,7 @@ private enum DeviceBinding {
             guard let http = response as? HTTPURLResponse, http.statusCode == 200, http.url.map({ GatewayURL.same($0, address) }) == true, response.expectedContentLength <= 65536 else { return nil }
             var body = Data(); for try await byte in bytes { guard body.count < 65536 else { return nil }; body.append(byte) }
             guard let auth = try JSONSerialization.jsonObject(with: body) as? [String: Any] else { return nil }
+            if auth["deviceConfirmation"] != nil { return nil }
             guard auth["authenticated"] as? Bool == true else { return false }
             if let name = auth["cookieName"] as? String { return name == credential.name }
             return credential.name == "codex_mobile_session"
@@ -126,7 +127,7 @@ final class BridgeNavigationController: UINavigationController {
         finishIfIdle()
     }
     func start(_ address: String, receipt: String) {
-        guard (try? GatewayURL.origin(address)) == address, let url = URL(string: address + "/api/mobile/inbox-receipt"),
+        guard (try? GatewayURL.origin(address)) == address, let url = URL(string: DirectGatewayProtocol.secure(address) + "/api/mobile/inbox-receipt"),
               receipt.range(of: #"\A[a-f0-9]{64}\z"#, options: .regularExpression) != nil else { return }
         var request = URLRequest(url: url, timeoutInterval: 320)
         request.httpShouldHandleCookies = false
@@ -143,10 +144,39 @@ final class BridgeNavigationController: UINavigationController {
         for task in tasks.values { task.cancel() }
         tasks.removeAll()
     }
+    // System-owned background downloads outlive the process-local transport.
+    // Receipts are one-use and carry no cookies. Pin only this saved gateway.
+    func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        guard let address = task.taskDescription, DirectGatewayProtocol.lan(address),
+              challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust else {
+            completionHandler(.performDefaultHandling,nil)
+            return
+        }
+        let origin = DirectGatewayProtocol.secure(address)
+        guard let url = task.originalRequest?.url, url.absoluteString == origin + "/api/mobile/inbox-receipt",
+              challenge.protectionSpace.host == url.host, challenge.protectionSpace.port == (url.port ?? 443),
+              let trust = challenge.protectionSpace.serverTrust,
+              let record = UserDefaults.standard.dictionary(forKey:"channels:" + address),
+              GatewayChannels.endpoints(record).contains(origin),
+              let encoded = record["lanCertificate"] as? String, let data = Data(base64Encoded:encoded),
+              let anchor = SecCertificateCreateWithData(nil,data as CFData),
+              SecTrustSetAnchorCertificates(trust,[anchor] as CFArray) == errSecSuccess,
+              SecTrustSetAnchorCertificatesOnly(trust,true) == errSecSuccess,
+              SecTrustEvaluateWithError(trust,nil) else {
+            completionHandler(.cancelAuthenticationChallenge,nil)
+            return
+        }
+        completionHandler(.useCredential,URLCredential(trust:trust))
+    }
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
     func urlSession(_ session: URLSession, downloadTask task: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
         guard let address = task.taskDescription, let response = task.response as? HTTPURLResponse,
               response.statusCode == 200, response.mimeType == "application/json",
-              response.url == URL(string: address + "/api/mobile/inbox-receipt"),
+              response.url == URL(string: DirectGatewayProtocol.secure(address) + "/api/mobile/inbox-receipt"),
               task.countOfBytesReceived <= 128, let data = try? Data(contentsOf: location),
               let receipt = try? JSONDecoder().decode([String: Bool].self, from: data), receipt == ["ok": true],
               let received else { return }
@@ -306,7 +336,7 @@ final class GatewayReachability: NSObject, URLSessionDataDelegate {
         let origin = address
         guard let url = URL(string: origin + "/api/auth") else { completion?(false); completion = nil; return }
         data.removeAll(keepingCapacity: true)
-        let config = URLSessionConfiguration.ephemeral
+        let config = DirectGatewayProtocol.configuration
         config.timeoutIntervalForRequest = budget; config.timeoutIntervalForResource = budget
         config.httpShouldSetCookies = false; config.httpCookieStorage = nil; config.urlCredentialStorage = nil; config.urlCache = nil
         let session = URLSession(configuration: config, delegate: self, delegateQueue: nil); self.session = session
@@ -448,7 +478,10 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     }
     private func knownConnection(_ address: String) -> Bool { saved.contains(address) || notificationCloud(address) != nil }
     private var cloudArchives: [String: [String: String]] { defaults.dictionary(forKey: "cloud-archives-v1") as? [String: [String: String]] ?? [:] }
-    private func cloudArchive(_ address: String) -> String { cloudConnection?.origin == address ? cloudConnection!.archiveOrigin : address }
+    private func cloudArchive(_ address: String) -> String {
+        if directBase == address { return origin }
+        return cloudConnection?.origin == address ? cloudConnection!.archiveOrigin : address
+    }
     private func networkAddress(_ address: String) -> String { cloudConnection?.archiveOrigin == address ? cloudConnection!.origin : address }
     private func offlineGateway(_ gateway: String, address: String) -> String {
         cloudArchives[address] == nil ? gateway : "cloud:" + ConnectionDiscovery.hash(address + "\0" + gateway)
@@ -962,11 +995,12 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                         DispatchQueue.main.async { respond(["saved": true]) }
                         return
                     }
+                    let retained: [String:Int64]
                     if type == "merge" {
                         let source = event["source"] as? String
                         guard source == "manual" || source == "live" || (source == "prefetch" && prefetch) else { DispatchQueue.main.async { respond(nil) }; return }
-                        try archive.merge(entry, event: event, manual: source == "manual", legacyScope: authorizedLegacyScope)
-                    }
+                        retained = try archive.merge(entry, event: event, manual: source == "manual", legacyScope: authorizedLegacyScope)
+                    } else { retained = [:] }
                     if type == "list" || type == "session" {
                         let payload = try self.offlinePayload(archive, account: entry, action: type, input: event)
                         DispatchQueue.main.async { respond(payload) }
@@ -991,10 +1025,11 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                     let tombstones = try archive.tombstones(entry, session: session)
                     let hasCache = session.isEmpty ? nil : try archive.hasCachedSession(entry, session: session)
                     DispatchQueue.main.async {
-                        var state: [String: Any] = ["recordPages": 1, "sessionCatalog": 1, "foreground": self.offlineForeground, "allowPrefetch": self.offlinePrefetch,
+                        var state: [String: Any] = ["recordPages": 1, "sessionCatalog": 1, "filePatches": 1, "foreground": self.offlineForeground, "allowPrefetch": self.offlinePrefetch,
                                                     "allowTransfer": self.allowHistoryTransfer, "networkEpoch": self.networkEpoch,
                                                     "clearRevision": entry.clearRevision, "tombstones": tombstones]
                         if let hasCache { state["hasCachedSession"] = hasCache }
+                        if !retained.isEmpty { state["retained"] = retained }
                         if let network = self.webNetworkHint { state["networkAvailable"] = network }
                         respond(state)
                     }
@@ -1165,7 +1200,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         }
         requestTask = Task {
             defer { self.historyTransferActive = false; finishBackground() }
-            let config = URLSessionConfiguration.ephemeral
+            let config = DirectGatewayProtocol.configuration
             config.httpShouldSetCookies = false
             config.httpCookieStorage = nil
             config.urlCredentialStorage = nil
@@ -1306,17 +1341,17 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     private func enrollChannels(_ auth: [String: Any], address: String, cookie: HTTPCookie, ticket: Int) {
         guard auth["authenticated"] as? Bool == true,auth["trustedDevice"] as? Bool == true,var d=auth["mobileRoutes"] as? [String:Any],
               let id=d["deviceId"] as? String,id.range(of:"^[a-f0-9]{32}$",options:.regularExpression) != nil,
-              GatewayChannels.endpoints(d).contains(address) else{return}
+              GatewayChannels.endpoints(d).contains(DirectGatewayProtocol.secure(address)) else{return}
         let vault=GatewayChannels.vault(id),previous=DeviceBinding.load(vault),revision=bindingRevision
         var anchor=defaults.string(forKey:"channel-anchor:"+id) ?? address
         Task { @MainActor in
             var root=previous
             if root == nil || root?.name != cookie.name || GatewayChannels.token(root!.token,anchor:anchor,target:address) != cookie.value {
                 // Reauthentication may rotate an existing route, never let a new origin claim an old identity.
-                if previous != nil && address != anchor {
+                if previous != nil && DirectGatewayProtocol.secure(address) != DirectGatewayProtocol.secure(anchor) {
                     let known=defaults.dictionaryRepresentation().contains{key,value in
                         guard key.hasPrefix("channels:"),let prior=value as? [String:Any],prior["deviceId"] as? String==id else{return false}
-                        return GatewayChannels.endpoints(prior).contains(address)
+                        return GatewayChannels.recognizes(address, in: prior)
                     }
                     guard known else{return}
                 }
@@ -1353,17 +1388,20 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     private var arrivingVia:String?
     private var deferredRoute:(()->Void)?
     private func preferenceKey(_ key:String,_ address:String)->String {key+":"+((channelRecord(address)?["deviceId"] as? String) ?? address)}
-    private func selectionId(_ url:String)->String {url.hasPrefix("https://") && url.hasSuffix(".trycloudflare.com") ? "quick-tunnel":url}
-    private func channelEnabled(_ address:String)->Bool {!(defaults.stringArray(forKey:preferenceKey("disabled-channels",address)) ?? []).contains(selectionId(address))}
+    private func disabledChannels(_ address: String) -> Set<String> {
+        let saved = defaults.stringArray(forKey: preferenceKey("disabled-channels",address)) ?? []
+        return Set(saved.map(GatewayChannels.selectionId))
+    }
+    private func channelEnabled(_ address:String)->Bool {!disabledChannels(address).contains(GatewayChannels.selectionId(address))}
     private func addresses(_ address:String)->[String] {
-        let disabled=Set(defaults.stringArray(forKey:preferenceKey("disabled-channels",address)) ?? [])
-        return catalog(address).filter{!disabled.contains(selectionId($0))}
+        let disabled=disabledChannels(address)
+        return catalog(address).filter{!disabled.contains(GatewayChannels.selectionId($0))}
     }
     private func manageComputer(_ address:String){
         let key=preferenceKey("disabled-channels",address), (sheet,content)=sheet(MobileStrings.text("管理这台电脑"))
-        var disabled=Set(defaults.stringArray(forKey:key) ?? [])
+        var disabled=disabledChannels(address)
         for url in catalog(address){
-            let id=selectionId(url)
+            let id=GatewayChannels.selectionId(url)
             content.addArrangedSubview(sourceSwitch(label(url),name:url,on:!disabled.contains(id)){enabled in
                 if enabled {disabled.remove(id)}else{disabled.insert(id)}
             })
@@ -1508,7 +1546,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         if forced != nil || inspect {return raceChannels(failure:failure,forced:forced,inspect:inspect)}
         if pageReady {web.evaluateJavaScript("window.BridgeChannelLink?.check('\(reason)')",completionHandler:nil)}
         else if failure,defaults.string(forKey:preferenceKey("channel-mode",origin)) != "manual" {
-            let urls=addresses(origin).filter{$0 != origin && (origin.hasPrefix("http://") || (channelWiFi && $0.hasPrefix("http://")))}
+            let urls=addresses(origin).filter{$0 != origin && (DirectGatewayProtocol.lan(origin) || (channelWiFi && DirectGatewayProtocol.lan($0)))}
             if !urls.isEmpty{_ = raceChannels(failure:true,allowed:urls)}
         }
         return true
@@ -1639,7 +1677,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         return Task { @MainActor in
             let token=GatewayChannels.token(root.token,anchor:anchor,target:next),store=WKWebsiteDataStore.default().httpCookieStore
             var properties:[HTTPCookiePropertyKey:Any]=[.name:root.name,.value:token,.domain:host,.path:"/",.expires:Date().addingTimeInterval(34560000),HTTPCookiePropertyKey("HttpOnly"):"TRUE",HTTPCookiePropertyKey("SameSite"):"Strict"]
-            if next.hasPrefix("https://"){properties[.secure]="TRUE"}
+            if DirectGatewayProtocol.secure(next).hasPrefix("https://"){properties[.secure]="TRUE"}
             guard let cookie=HTTPCookie(properties:properties) else{return}
             func slot(_ value:HTTPCookie)->Bool {
                 value.name==cookie.name && value.path==cookie.path &&
@@ -1667,6 +1705,15 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                 if view==nil,addresses(address).contains(address) {connect(requested,address:address)}
                 routeNotice(MobileStrings.text("此地址的登录绑定已变化，请重新验证"));return
             }
+            // Keep the previous login and lifetime on rollback, including when
+            // the source was saved before LAN connections used HTTPS.
+            let rollbackCookie:HTTPCookie?
+            if let previous=before.first,cookie.isSecure,!previous.isSecure {
+                guard var values=previous.properties else{return}
+                values[.secure]="TRUE"
+                guard let protected=HTTPCookie(properties:values),protected.isSecure else{return}
+                rollbackCookie=protected
+            } else {rollbackCookie=before.first}
             let shared=URL(string:address)?.host==host && GatewayURL.cookiePath(address)==cookie.path
             let expectedSource=shared ? (cookieMatches(cookie,address:address) ? cookie:nil):source
             @MainActor func written(_ values:[HTTPCookie])->Bool {
@@ -1681,7 +1728,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                         release();continuation.resume();return
                     }
                     // Enqueue synchronously on MainActor before releasing ownership; a newer write follows it.
-                    if let previous=before.first {store.setCookie(previous){continuation.resume()}}
+                    if let rollbackCookie {store.setCookie(rollbackCookie){continuation.resume()}}
                     else{store.delete(cookie){continuation.resume()}}
                     release()
                 }
@@ -1718,6 +1765,16 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             if view==nil || !pageReady {_ = await commit({true});return}
             let peer=RoutePeer(next,id,commit:commit,rollback:rollback)
             rollbackPeer();pendingPeer=peer
+            if let base = directBase {
+                do {
+                    _ = try await DirectGatewayProtocol.command(["op":"directStage","base":base,"origin":next,
+                                                                  "cookie":root.name+"="+token,"nonce":peer.nonce])
+                } catch { if pendingPeer === peer { rollbackPeer() }; return }
+                guard valid(), pendingPeer === peer, directBase == base, view === web else {
+                    if pendingPeer === peer { rollbackPeer() }
+                    return
+                }
+            }
             view?.evaluateJavaScript("window.BridgeChannelLink?.prepare("+peer.arguments([next,peer.nonce,id])+")",completionHandler:nil)
         }
     }
@@ -1746,6 +1803,8 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     private var entryProgress:UIView?
     private var pendingEntry:(address:String,url:URL,interrupted:Bool)?
     private func hideEntryProgress(){entryProgress?.removeFromSuperview();entryProgress=nil}
+    private var directBase: String?
+    private var directPushDocument: Int?
     private var documentAddress="",pageReady=false
     private var pendingPeer:RoutePeer?
     private var peerViews=[WKWebView:RoutePeer]()
@@ -1769,6 +1828,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     private lazy var uu = UURemote(defaults)
     private var uuAvailability = "checking"
     private var clipboardToken = ""
+    private let replyReader = SystemReader()
     private var downloadState = DownloadManager.Snapshot()
     private let downloadPanel = DownloadPanel()
     private var exportPicker: UIDocumentPickerViewController?
@@ -1823,7 +1883,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     private func cookieMatches(_ cookie: HTTPCookie, address: String, discover: Bool = false) -> Bool {
         guard let target = URL(string: address), cookie.path == GatewayURL.cookiePath(address),
               cookie.domain.trimmingCharacters(in: CharacterSet(charactersIn: ".")) == target.host,
-              (!cookie.isSecure || target.scheme == "https"),
+              (!cookie.isSecure || target.scheme == "https" || DirectGatewayProtocol.lan(address)),
               cookie.expiresDate == nil || cookie.expiresDate! > Date() else { return false }
         return cookie.name == cookieName(address) || (discover && cookie.name.range(of: #"^codex_mobile_session_[a-f0-9]{24}$"#, options: .regularExpression) != nil)
     }
@@ -1844,8 +1904,8 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     private var computerTimer: Timer?
     private var computerRevision = 0
     private let redirect = NoRedirect()
-    private lazy var session: URLSession = { let c = URLSessionConfiguration.ephemeral; c.timeoutIntervalForRequest = 12; c.httpShouldSetCookies = false; return URLSession(configuration: c, delegate: redirect, delegateQueue: nil) }()
-    private lazy var inboxSession: URLSession = { let c = URLSessionConfiguration.ephemeral; c.timeoutIntervalForRequest = 45; c.httpShouldSetCookies = false; c.httpCookieStorage = nil; return URLSession(configuration: c, delegate: redirect, delegateQueue: nil) }()
+    private lazy var session: URLSession = { let c = DirectGatewayProtocol.configuration; c.timeoutIntervalForRequest = 12; c.httpShouldSetCookies = false; return URLSession(configuration: c, delegate: redirect, delegateQueue: nil) }()
+    private lazy var inboxSession: URLSession = { let c = DirectGatewayProtocol.configuration; c.timeoutIntervalForRequest = 45; c.httpShouldSetCookies = false; c.httpCookieStorage = nil; return URLSession(configuration: c, delegate: redirect, delegateQueue: nil) }()
     private var saved: [String] {
         (defaults.stringArray(forKey: "origins") ?? []).filter { !CloudConnection.isArchiveOrigin($0) && cloudArchives[$0] == nil }
     }
@@ -2113,7 +2173,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         let inbox = UIBarButtonItem(image: UIImage(systemName: "bell"), style: .plain, target: self, action: #selector(self.inbox)); inbox.accessibilityLabel = MobileStrings.text("通知")
         navigationItem.rightBarButtonItems = [settings, inbox]
     }
-    private func clear() { if cloudView { downloads.pause() };pendingRecentConnection=nil;recentDocumentFailed=false;recentAuthenticated=false;cloudPendingFragment=nil;webNetworkHint=nil;cancelOfflineAuthorization();dropOfflineReader();resetOfflineDocument();pendingEntry=nil;routeTraffic.removeAll();uu.scope = ""; uuAvailability = "checking"; hideEntryProgress();pageReady=false;rollbackPeer();for child in Array(peerViews.keys){child.stopLoading();webViewDidClose(child)};cancelChannelJobs();connectionDeadline?.cancel(); connectionDeadline = nil; updateSystemBars(reset: true); connectionError = nil; pendingStorage = nil; nativeMainNavigation = nil; routeDiscovery?.cancel(); routeDiscovery = nil; cancelSync(); finishUpload(nil); if let folder = mediaUploadDirectory { try? FileManager.default.removeItem(at: folder); mediaUploadDirectory = nil }; stopComputerChecks(); computerStates.removeAll();addressLists.removeAll();computerTitles.removeAll();arrivingVia=nil;deferredRoute=nil; computerNotifications.removeAll(); gatewayMenuTop?.isActive = false; gatewayMenuTop = nil; generation += 1; web?.configuration.userContentController.removeScriptMessageHandler(forName: "liveTask"); web?.stopLoading(); web?.navigationDelegate = nil; web?.uiDelegate = nil; web = nil; for v in page.arrangedSubviews where v !== subtitle { page.removeArrangedSubview(v); v.removeFromSuperview() } }
+    private func clear() { replyReader.stop(); DirectGatewayProtocol.close(directBase); directBase = nil; if cloudView { downloads.pause() };pendingRecentConnection=nil;recentDocumentFailed=false;recentAuthenticated=false;cloudPendingFragment=nil;webNetworkHint=nil;cancelOfflineAuthorization();dropOfflineReader();resetOfflineDocument();pendingEntry=nil;routeTraffic.removeAll();uu.scope = ""; uuAvailability = "checking"; hideEntryProgress();pageReady=false;rollbackPeer();for child in Array(peerViews.keys){child.stopLoading();webViewDidClose(child)};cancelChannelJobs();connectionDeadline?.cancel(); connectionDeadline = nil; updateSystemBars(reset: true); connectionError = nil; pendingStorage = nil; nativeMainNavigation = nil; routeDiscovery?.cancel(); routeDiscovery = nil; cancelSync(); finishUpload(nil); if let folder = mediaUploadDirectory { try? FileManager.default.removeItem(at: folder); mediaUploadDirectory = nil }; stopComputerChecks(); computerStates.removeAll();addressLists.removeAll();computerTitles.removeAll();arrivingVia=nil;deferredRoute=nil; computerNotifications.removeAll(); gatewayMenuTop?.isActive = false; gatewayMenuTop = nil; generation += 1; web?.configuration.userContentController.removeScriptMessageHandler(forName: "liveTask"); web?.stopLoading(); web?.navigationDelegate = nil; web?.uiDelegate = nil; web = nil; for v in page.arrangedSubviews where v !== subtitle { page.removeArrangedSubview(v); v.removeFromSuperview() } }
     @objc func home() {
         cloudRevision += 1; cloudRefreshing = false; cloudRows = nil; cloudPage = nil
         if cloudView || cloudOpening { defaults.set(["home": true], forKey: lastCloudKey); retireCloud(); origin = "" }
@@ -2402,7 +2462,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                         let bindingChanged = previousBinding?.name != cookie.name || previousBinding?.token != cookie.value
                         DeviceBinding.save(address, .init(name: cookie.name, token: cookie.value))
                         self.resumeInbox(address, bindingChanged: bindingChanged)
-                    } else if auth["authenticated"] as? Bool == false {
+                    } else if auth["authenticated"] as? Bool == false, auth["deviceConfirmation"] == nil {
                         self.markOfflineStatus(address, self.rejectedOfflineStatus(auth))
                         DeviceBinding.clear(address)
                     }
@@ -2421,7 +2481,69 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         }
         }
     }
+    private func openDirect(_ web: WKWebView, url: URL, address: String, ticket: Int) {
+        guard GatewayURL.same(url, address) else { return }
+        binding(address) { [weak self, weak web] cookie in
+            guard let self, let web, ticket == self.generation, web === self.web, address == self.origin else { return }
+            var command: [String:Any] = ["op":"directOpen","origin":address]
+            if let hash = url.fragment, hash.range(of:#"^pair=[a-zA-Z0-9_-]{43}(&transfer=local)?$"#,options:.regularExpression) != nil {
+                command["secret"] = String(hash.dropFirst(5).prefix(43))
+            } else if let cookie { command["cookie"] = cookie.name + "=" + cookie.value }
+            else if let saved = DeviceBinding.load(address) { command["cookie"] = saved.cookie }
+            MobileCloud.run(command) { [weak self, weak web] result in
+                let base = (try? result.get())?["base"] as? String
+                guard let self, let web, ticket == self.generation, web === self.web, address == self.origin else {
+                    DirectGatewayProtocol.close(base)
+                    return
+                }
+                guard let base, base.range(of:#"^http://127\.0\.0\.1:[0-9]+/d/[a-f0-9]{32}$"#,options:.regularExpression) != nil,
+                      let target = URL(string:base + url.absoluteString.dropFirst(address.count)) else {
+                    self.showConnectionError(status:nil)
+                    return
+                }
+                self.directBase = base
+                self.documentAddress = base
+                self.loadNative(web, URLRequest(url:target))
+            }
+        }
+    }
+
+    private func rememberDirect(_ base: String, view: WKWebView) {
+        let ticket = generation, address = origin, revision = bindingRevision, token = clipboardToken
+        let document = offlineDocument
+        func current() -> Bool {
+            document == offlineDocument && ticket == generation && revision == bindingRevision && base == directBase && token == clipboardToken &&
+                address == origin && web === view && saved.contains(address) && view.url.map { GatewayURL.same($0, base) } == true
+        }
+        MobileCloud.run(["op":"directCookie","base":base,"origin":address]) { result in
+            guard current(), case .success(let data) = result, let raw = data["cookie"] as? String,
+                  let host = URL(string:address)?.host else { return }
+            let parts = raw.split(separator:"=",maxSplits:1).map(String.init)
+            guard parts.count == 2, DeviceBinding.valid(parts[0]),
+                  parts[1].range(of:#"^[a-zA-Z0-9_-]{32,128}$"#,options:.regularExpression) != nil,
+                  let cookie = HTTPCookie(properties:[.name:parts[0],.value:parts[1],.domain:host,.path:"/",.secure:"TRUE",
+                    .expires:Date().addingTimeInterval(34560000), HTTPCookiePropertyKey("HttpOnly"):"TRUE"]) else { return }
+            WKWebsiteDataStore.default().httpCookieStore.setCookie(cookie) {
+                guard current() else { return }
+                self.defaults.set(parts[0],forKey:"cookieName:" + address)
+                self.directPushDocument = document
+                view.evaluateJavaScript("window.BridgeDirect?.saved()",completionHandler:nil)
+                self.rememberConnection()
+                self.registerNativePush()
+                self.pushOfflineState()
+            }
+        }
+    }
+
     private func loadWithRecovery(_ web: WKWebView, url: URL, address: String, ticket: Int) {
+        if let directBase, GatewayURL.same(url,directBase) {
+            if ticket == generation && self.web === web { loadNative(web, URLRequest(url:url)) }
+            return
+        }
+        if !cloudView && DirectGatewayProtocol.handles(address) {
+            openDirect(web, url:url, address:address, ticket:ticket)
+            return
+        }
         if cloudView { if ticket == generation && self.web === web { loadNative(web, URLRequest(url: url)) }; return }
         Task { @MainActor in
             guard let backup = DeviceBinding.load(address) else { if ticket == generation && self.web === web { loadNative(web, URLRequest(url: url)) }; return }
@@ -2552,7 +2674,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         let connectionName = String(decoding: (try? JSONEncoder().encode(computerName(address))) ?? Data("null".utf8), as: UTF8.self)
         let nativeLanguage = MobileStrings.language
         routeScript=scripts.route
-        let appearanceScript = (scripts.route+"\n"+scripts.appearance).replacingOccurrences(of: "__BRIDGE_CLIPBOARD_TOKEN__", with: clipboardToken).replacingOccurrences(of:"__BRIDGE_ROUTE_BOUND__",with:channelRecord(address)==nil ? "no":"yes").replacingOccurrences(of: "'__BRIDGE_CONNECTION_NAME__'", with: connectionName) + "\ndocument.addEventListener('bridge-authenticated', () => window.prompt('codexbridge-session:" + clipboardToken + "', ''));document.addEventListener('bridge-logged-out', () => window.prompt('codexbridge-logout:" + clipboardToken + "', ''));document.addEventListener('bridge-auth-lost', () => window.prompt('codexbridge-auth-lost:" + clipboardToken + "', ''));"
+        let appearanceScript = (scripts.route+"\n"+scripts.appearance).replacingOccurrences(of: "__BRIDGE_CLIPBOARD_TOKEN__", with: clipboardToken).replacingOccurrences(of:"__BRIDGE_ROUTE_BOUND__",with:channelRecord(address)==nil ? "no":"yes").replacingOccurrences(of: "'__BRIDGE_CONNECTION_NAME__'", with: connectionName) + "\ndocument.addEventListener('bridge-direct-binding', () => window.prompt('codexbridge-session:" + clipboardToken + "', ''));document.addEventListener('bridge-authenticated', () => { if(!window.BridgeDirect?.bound) window.prompt('codexbridge-session:" + clipboardToken + "', ''); });document.addEventListener('bridge-logged-out', () => window.prompt('codexbridge-logout:" + clipboardToken + "', ''));document.addEventListener('bridge-auth-lost', () => window.prompt('codexbridge-auth-lost:" + clipboardToken + "', ''));"
         configuration.userContentController.addUserScript(WKUserScript(source: appearanceScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         #if compiler(>=6.1)
         if #available(iOS 18.4, *) {
@@ -2628,7 +2750,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         }
     }
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-        if webView === web { pageReady = false; recentDocumentFailed = false; recentAuthenticated = false; resetOfflineDocument() }
+        if webView === web { replyReader.stop(); pageReady = false; recentDocumentFailed = false; recentAuthenticated = false; resetOfflineDocument() }
     }
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         guard webView === web, connectionError == nil, let url = webView.url, GatewayURL.same(url, documentAddress) else { return }
@@ -2704,6 +2826,33 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) { guard frame.isMainFrame else { completionHandler(false); return }; let a = UIAlertController(title: nil, message: message, preferredStyle: .alert); a.addAction(UIAlertAction(title: MobileStrings.text("取消"), style: .cancel) { _ in completionHandler(false) }); a.addAction(UIAlertAction(title: MobileStrings.text("确认"), style: .default) { _ in completionHandler(true) }); present(a, animated: true) }
     func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (String?) -> Void) {
         guard webView===web else{completionHandler(nil);return}
+        if prompt == "codexbridge-read-aloud:" + clipboardToken {
+            guard pageReady, connectionError == nil, offlineForeground, frame.isMainFrame,
+                  let source = frame.request.url, GatewayURL.same(source, documentAddress), GatewayURL.apiPath(source, documentAddress) == "/",
+                  let current = webView.url, GatewayURL.same(current, documentAddress), GatewayURL.apiPath(current, documentAddress) == "/",
+                  let value = defaultText else { completionHandler(nil); return }
+            let token = clipboardToken, document = offlineDocument
+            let accepted = replyReader.command(value) { [weak self, weak webView] id, status in
+                guard let self, let webView, self.web === webView, self.offlineForeground, self.pageReady,
+                      self.clipboardToken == token, self.offlineDocument == document,
+                      let page = webView.url, GatewayURL.same(page, self.documentAddress),
+                      GatewayURL.apiPath(page, self.documentAddress) == "/" else { return }
+                // Token is a UUID, id is decimal and status comes from the native delegate.
+                webView.evaluateJavaScript("window.BridgeDeviceReading?.receive('\(token)','\(id)','\(status)')")
+            }
+            completionHandler(accepted ? "queued" : nil)
+            return
+        }
+        if prompt == "codexbridge-download:" + clipboardToken {
+            guard pageReady, connectionError == nil, UIApplication.shared.applicationState == .active, frame.isMainFrame,
+                  cloudConnection?.origin == documentAddress || directBase == documentAddress,
+                  let source = frame.request.url, GatewayURL.same(source, documentAddress), GatewayURL.apiPath(source, documentAddress) == "/",
+                  let current = webView.url, GatewayURL.same(current, documentAddress), GatewayURL.apiPath(current, documentAddress) == "/",
+                  let value = defaultText, value.utf8.count <= 16384, let target = URL(string: value), isArtifact(target)
+            else { completionHandler(nil); return }
+            downloadArtifact(URLRequest(url: target))
+            completionHandler("queued"); return
+        }
         if prompt == "codexbridge-offline:" + clipboardToken {
             guard connectionError == nil, offlineForeground, frame.isMainFrame,
                   let source = frame.request.url, GatewayURL.same(source, documentAddress), GatewayURL.apiPath(source, documentAddress) == "/",
@@ -2840,9 +2989,10 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                   let current = webView.url, GatewayURL.same(current, documentAddress) else { completionHandler(nil); return }
             if #available(iOS 16.2, *) { LiveActivityController.shared.disconnect(origin) }
             retireInboxBaseline(cloudArchive(documentAddress))
-            markOfflineStatus(documentAddress, "loggedOut")
+            markOfflineStatus(cloudArchive(documentAddress), "loggedOut")
             if cloudView { completionHandler("cleared"); home(); return }
             bindingRevision += 1
+            directPushDocument = nil
             clearChannels(origin);DeviceBinding.clear(origin)
             binding(origin) { cookie in if let cookie { WKWebsiteDataStore.default().httpCookieStore.delete(cookie) } }
             completionHandler("cleared"); return
@@ -2862,7 +3012,9 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                   let source = frame.request.url, GatewayURL.same(source, documentAddress),
                   let current = webView.url, GatewayURL.same(current, documentAddress) else { completionHandler(nil); return }
             authLossAttempted = false; recentAuthenticated = true; rememberRecentConnection()
-            rememberConnection(); completionHandler("saved"); return
+            if let directBase { rememberDirect(directBase,view:webView) }
+            else { rememberConnection() }
+            completionHandler("saved"); return
         }
         if prompt == "codexbridge-language:" + clipboardToken {
             guard webView === web, frame.isMainFrame, let source = frame.request.url, GatewayURL.same(source, documentAddress),
@@ -3345,7 +3497,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         }
     }
     @objc private func active() { resumeOfflineReader(); pushOfflineState(foreground: true); if let entry=pendingEntry,entry.interrupted,web==nil,UIApplication.shared.applicationState == .active {openComputer(entry.address,entry.url,userInitiated:false)};watchChannels(); computerNotifications.values.forEach { $0.alpha = 0.5 }; cancelSync(); checkComputers(); foregroundBaselines.removeAll();sync(); showPendingAppUpdate() }
-    @objc private func inactive() { cloudNetworkRecovery?.cancel(); cloudNetworkRecovery = nil; offlineWiFi = false;pushOfflineState(foreground: false);pendingEntry?.interrupted=true;rollbackPeer();cancelChannelJobs();lastChannelProbe=nil;channelSignature="";channelTicket += 1; channelMonitor?.cancel(); channelMonitor = nil;channelCatalogTimer?.invalidate();channelCatalogTimer=nil; routeDiscovery?.cancel(); routeDiscovery = nil; routeAttempted = false; computerNotifications.values.forEach { $0.alpha = 0.5 }; pauseInbox(); downloads.pause(); stopComputerChecks() }
+    @objc private func inactive() { replyReader.stop(); cloudNetworkRecovery?.cancel(); cloudNetworkRecovery = nil; offlineWiFi = false;pushOfflineState(foreground: false);pendingEntry?.interrupted=true;rollbackPeer();cancelChannelJobs();lastChannelProbe=nil;channelSignature="";channelTicket += 1; channelMonitor?.cancel(); channelMonitor = nil;channelCatalogTimer?.invalidate();channelCatalogTimer=nil; routeDiscovery?.cancel(); routeDiscovery = nil; routeAttempted = false; computerNotifications.values.forEach { $0.alpha = 0.5 }; pauseInbox(); downloads.pause(); stopComputerChecks() }
     private func pauseInbox() {
         // A cloud grant has a snapshot endpoint and a change stream, but no
         // long poll. Keep only a verified, already open stream while finishing.
@@ -4114,7 +4266,9 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             return ["name": account.name, "lang": language, "sessions": sessions, "composerWritable": account.status == "valid"]
         }
         guard let id = input["sessionId"] as? String, id.utf8.count <= 4096 else { return nil }
-        return try archive.recordPage(account, session: id, event: input)
+        let page = try archive.recordPage(account, session: id, event: input)
+        if page == nil, input["mode"] as? String == "body", input["fileIndex"] != nil { return [:] }
+        return page
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -4805,7 +4959,11 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     private var pushSupported: Bool { Bundle.main.object(forInfoDictionaryKey: "BridgePushEnabled") as? Bool == true }
     private var pushAddress: String? {
         guard pushSupported, !cloudView, pageReady, saved.contains(origin), let url = web?.url,
-              GatewayURL.same(url, documentAddress), GatewayURL.same(url, origin) else { return nil }
+              GatewayURL.same(url, documentAddress) else { return nil }
+        if let directBase {
+            guard directBase == documentAddress, directPushDocument == offlineDocument,
+                  GatewayURL.apiPath(url, directBase) == "/" else { return nil }
+        } else if !GatewayURL.same(url, origin) { return nil }
         return origin
     }
     private var currentPushToken: String?

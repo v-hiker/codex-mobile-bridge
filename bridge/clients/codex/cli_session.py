@@ -15,6 +15,9 @@ from pathlib import Path, PurePosixPath
 
 from bridge.features.sessions.identity import same_cwd
 from bridge.features.sessions.model import codex_compaction_ready, context_usage, resumable_turn
+from bridge.features.sessions.sleep import record_tool_timing
+from bridge.clients.codex import cli_predictions
+from bridge.clients.codex.composer_predictions import _restricted
 from bridge.clients.codex.app_server import (
     AppServerError, AppServerUnavailable, AppServerReadTimeout, AppServerUnknownResult, AppServerUnsupported, CodexAppServer)
 from bridge.clients.codex.catalog import Catalog, CatalogError, ModelStore, normalize_native_skills
@@ -374,6 +377,7 @@ class CliSessions:
         with self.lock:
             self.joined[thread_id] = self.client.process
             self.metadata[thread_id] = {'connectionToken': str(uuid.uuid4()), 'cwd': cwd, 'modelProvider': thread['modelProvider'],
+                                        'sampleOwner': cli_predictions.bind(self, thread['modelProvider']),
                                         'model': result.get('model'), 'reasoningEffort': result.get('reasoningEffort'),
                                         'serviceTier': result.get('serviceTier'),
                                         'collaborationMode': result.get('collaborationMode'),
@@ -697,6 +701,7 @@ class CliSessions:
             self.attaching.discard(thread_id)
             self.metadata[thread_id] = {'connectionToken': str(uuid.uuid4()), 'model': resumed.get('model'),
                                         'modelProvider': resumed.get('modelProvider'),
+                                        'sampleOwner': cli_predictions.bind(self, resumed.get('modelProvider')),
                                         'cwd': resumed.get('cwd'),
                                         'reasoningEffort': resumed.get('reasoningEffort'),
                                         'serviceTier': resumed.get('serviceTier'),
@@ -780,6 +785,9 @@ class CliSessions:
                         continue
                     if not (turn.get('params') or {}).get('model') and (prior.get('params') or {}).get('model'):
                         turn['params'] = copy.deepcopy(prior['params'])
+                    # thread/read can omit the item event envelope.
+                    if prior.get('_sleepTimings') and prior.get('turnStartedAtMs') == turn.get('turnStartedAtMs'):
+                        turn['_sleepTimings'] = copy.deepcopy(prior['_sleepTimings'])
                 for turn_id, prior in previous_turns.items():
                     if turn_id in updated_turns and turn_id not in read_turn_ids:
                         state['turns'].append(copy.deepcopy(prior))
@@ -1083,12 +1091,7 @@ class CliSessions:
                 lambda method, params: self.client.request(method, params, replay_safe=True),
                 cwd, provider, metadata_request=lambda method, params: self._optional_model_metadata(method, params),
                 environment=environment)
-            models = [{'id': m['model'], 'name': m.get('displayName') or m['model'],
-                       'description': m.get('description', ''),
-                       'efforts': [e['reasoningEffort'] for e in m.get('supportedReasoningEfforts', [])],
-                       'defaultEffort': m.get('defaultReasoningEffort'),
-                       'isDefault': False, 'fastTier': None, 'defaultServiceTier': None}
-                      for m in catalog['models']]
+            models = Catalog.normalize_models(catalog['models'])
             return {'kind': 'models', 'models': models, 'modelSource': 'api',
                     'fastMode': {'allowed': False}, 'modelError': catalog.get('modelError'),
                     'currentModel': state.get('latestModel'),
@@ -1101,13 +1104,7 @@ class CliSessions:
             cursor = raw.get('nextCursor')
             if not cursor:
                 break
-        models = [{'id': m['model'], 'name': m.get('displayName') or m['model'],
-                   'description': m.get('description', ''),
-                   'efforts': [e['reasoningEffort'] for e in m.get('supportedReasoningEfforts', [])],
-                   'defaultEffort': m.get('defaultReasoningEffort'),
-                   'isDefault': m.get('isDefault', False), 'fastTier': Catalog.fast_tier(m),
-                   'defaultServiceTier': m.get('defaultServiceTier')}
-                  for m in native_models if not m.get('hidden') and m.get('model')]
+        models = Catalog.normalize_models(native_models)
         try:
             fast_mode = Catalog.fast_mode(lambda method, params: self.client.request(
                 method, params, replay_safe=True), cwd)
@@ -1232,6 +1229,9 @@ class CliSessions:
             row = {'turnId': turn.get('id'), 'status': turn.get('status'),
                           'turnStartedAtMs': (turn.get('startedAt') or 0) * 1000,
                           'items': turn.get('items') or [], 'error': turn.get('error')}
+            for field in ('itemTimingsById', 'commandExecutionStartedAtMsById', 'completedItemIds'):
+                if isinstance(turn.get(field), dict):
+                    row[field] = turn[field]
             if turn.get('completedAt') is not None:
                 row['turnCompletedAtMs'] = turn['completedAt'] * 1000
             if turn.get('willRetry'):
@@ -1247,6 +1247,9 @@ class CliSessions:
                 'latestReasoningEffort': (thread['reasoningEffort'] if 'reasoningEffort' in thread
                                           else metadata.get('reasoningEffort')),
                 'threadRuntimeStatus': status, 'turns': turns, 'requests': requests}
+        if metadata.get('sampleOwner'):
+            state['_sampleConnection'] = cli_predictions.connection(metadata)
+            state['_restrictedSamples'] = tuple(metadata.get('restrictedSamples', ()))
         if metadata.get('serviceTier') is not None:
             state['latestThreadSettings'] = {'serviceTier': metadata['serviceTier']}
         if metadata.get('permissions'):
@@ -1308,6 +1311,21 @@ class CliSessions:
             joined = thread_id in self.joined
         if not joined:
             return
+        if method == 'turn/moderationMetadata':
+            tid = params.get('turnId')
+            if isinstance(tid, str) and _restricted(params.get('metadata')):
+                with self.lock:
+                    meta = self.metadata.get(thread_id, {})
+                    restricted = meta.setdefault('restrictedSamples', set())
+                    restricted.add(tid)
+                    state = self.states.get(thread_id)
+                    if state and state.get('_sampleConnection'):
+                        state['_restrictedSamples'] = tuple(restricted)
+                        snapshot = copy.deepcopy(state)
+                    else:
+                        return
+                self.on_state(thread_id, snapshot)
+            return
         if method == 'thread/closed' or (method == 'thread/status/changed' and
                 (params.get('status') or {}).get('type') == 'notLoaded'):
             self._invalidate(thread_id)
@@ -1365,6 +1383,7 @@ class CliSessions:
                     state['turns'].append(row)
                 if method == 'turn/started':
                     row.pop('turnCompletedAtMs', None)
+                    row.pop('_sleepTimings', None)
                     model = turn.get('model') or state.get('latestModel')
                     effort = turn.get('reasoningEffort') or state.get('latestReasoningEffort')
                     if model:
@@ -1399,6 +1418,7 @@ class CliSessions:
                 turn = next((item for item in state['turns'] if item['turnId'] == params.get('turnId')), None)
                 if turn and isinstance(params.get('item'), dict):
                     item = params['item']
+                    record_tool_timing(turn, method, params)
                     items = turn['items']
                     for index, existing in enumerate(items):
                         if existing.get('id') == item.get('id'):

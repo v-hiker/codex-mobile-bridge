@@ -17,6 +17,22 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class WindowsOrdinaryLaunchTests(unittest.TestCase):
+    def test_only_turn_reads_negotiate_multipart_receipts(self):
+        client = windows.MetadataClient(self.home, {'generation': 'active'})
+        client.service = Mock()
+        client.service._exchange.return_value = {'result': {'done': True}}
+        with patch.object(windows, '_verify'):
+            for params in ({}, {'includeTurns': False}, {'includeTurns': True}):
+                self.assertEqual(client.request('thread/read', params), {'done': True})
+                args, kwargs = client.service._exchange.call_args
+                requested = params.get('includeTurns') is True
+                self.assertEqual(args[0].get('historyFrames'), 1 if requested else None)
+                self.assertEqual(kwargs['history'], requested)
+            client.service._exchange.side_effect = EOFError()
+            with self.assertRaises(windows.AppServerUnknownResult):
+                client.request('thread/read', {'includeTurns': True})
+            self.assertEqual(client.service._exchange.call_count, 4)
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(dir=ROOT/'.tmp')
         self.addCleanup(temporary.cleanup)
@@ -130,6 +146,36 @@ class WindowsOrdinaryLaunchTests(unittest.TestCase):
                 windows.ordinary_run(path,['app-server'])
             pause.assert_called_once_with(self.home,self.record['applicationUserModelId'])
             share.assert_not_called()
+
+    def test_store_update_with_an_extra_activation_still_yields_for_native_download(self):
+        from bridge.platforms.windows import discovery_ext
+        folder = self.home/'Updated'
+        gui = folder/'app/ChatGPT.exe'
+        gui.parent.mkdir(parents=True)
+        gui.touch()
+        resources = gui.parent/'resources'
+        resources.mkdir()
+        (resources/'app.asar').touch()
+        (resources/'codex.exe').touch()
+        (folder/'AppxManifest.xml').write_text(
+            '<Package xmlns:p="urn:activation"><Applications>'
+            '<Application Id="Tool" Executable="app/ChatGPT.exe" p:Parameters="--another-mode">'
+            '<VisualElements/></Application>'
+            '<Application Id="App" Executable="app/ChatGPT.exe"><VisualElements/></Application>'
+            '</Applications></Package>')
+        inventory = {'packages': [{'Name':'OpenAI.Codex', 'InstallLocation':str(folder),
+                                   'PackageFamilyName':self.config['sandboxFamily']}]}
+        self.parent['image'] = os.path.normcase(str(gui))
+        path = self.invoke()
+        with patch.object(discovery_ext, 'windows_installations', return_value=inventory), \
+                patch('bridge.platforms.windows.discovery.installed_runtime', return_value=None), \
+                patch.object(runtime, 'prepare_store_update') as release, \
+                patch.object(windows, 'run') as share, patch.object(windows, '_write') as write:
+            with self.assertRaises(PermissionError):
+                windows.ordinary_run(path, ['app-server'])
+            release.assert_called_once_with(self.home, self.record['applicationUserModelId'])
+            share.assert_not_called()
+            write.assert_not_called()
 
     def test_store_transition_only_yields_for_verified_package_without_matching_runtime(self):
         entry = self.record['applicationUserModelId']
@@ -260,6 +306,8 @@ class WindowsOrdinaryLaunchTests(unittest.TestCase):
         def read(path):
             return record or self.record if Path(path).name == 'ordinary-launch.json' else selected
         patches = [patch.object(windows, 'directory', return_value=self.root),
+                   patch.object(codex_launch, 'process_application_user_model_id',
+                                return_value=self.record['applicationUserModelId']),
                    patch.object(windows, '_read', side_effect=read),
                    patch.object(windows, 'process_identity', side_effect=lambda pid:
                        self.dispatcher if pid in (os.getppid(),4) else self.parent),
@@ -277,12 +325,59 @@ class WindowsOrdinaryLaunchTests(unittest.TestCase):
             self.assertEqual(call.call_args.args[0],[str(self.cli),'app-server','--new-feature'])
             share.assert_not_called()
 
+    def test_same_image_different_or_unverified_activation_never_owns_the_writer(self):
+        path = self.invoke()
+        for actual in ('OpenAI.Codex_fixture!Alternate', ''):
+            with self.subTest(actual=actual), \
+                    patch.object(codex_launch, 'process_application_user_model_id', return_value=actual) as query, \
+                    patch.object(windows.subprocess, 'CREATE_NO_WINDOW', 0, create=True), \
+                    patch.object(windows.subprocess, 'call', return_value=0) as native, \
+                    patch.object(windows, '_write') as write, patch.object(windows, 'run') as share:
+                self.assertEqual(windows.ordinary_run(path, ['app-server']), 0)
+                query.assert_called_once_with(self.parent['pid'])
+                self.assertEqual(native.call_args.args[0], [str(self.cli), 'app-server'])
+                write.assert_not_called()
+                share.assert_not_called()
+
     def test_selected_app_uses_the_verified_dispatcher_chain(self):
         path = self.invoke()
         with patch.object(runtime, 'desktop_owner', return_value=(self.parent,None)), \
              patch.object(windows, 'run', return_value=0) as share:
             self.assertEqual(windows.ordinary_run(path,['app-server']),0)
             share.assert_called_once_with(path,['app-server'],dispatcher=self.dispatcher)
+
+    def test_staged_windows_generation_requires_the_registered_dispatch_and_a_stopped_writer(self):
+        old = str(self.root/'previous/gateway.exe')
+        new = str(self.root/'current/gateway.exe')
+        config = {**self.config, 'command':[old], 'launcher':old, 'gatewayExecutable':str(self.home/'gateway.exe')}
+        record = {**self.record, **config, 'launcher':new,
+                  'command':[new, 'codex-desktop-launch', '--configuration', str(self.root/'settings.json'), '--']}
+        path = self.invoke(config=config, record=record)
+        with patch.object(runtime, 'directory', return_value=self.root), \
+                patch.object(runtime, 'sys', SimpleNamespace(frozen=True, executable=new, platform='win32')), \
+                patch.object(windows, 'sys', SimpleNamespace(executable=new, stdin=None, stdout=None, stderr=None)), \
+                patch.object(runtime, 'settings', return_value=config), \
+                patch.object(runtime, 'initialization_lock', return_value=nullcontext()), \
+                patch.object(runtime, 'desktop_owner'), patch.object(runtime, 'takeover_disabled', return_value=False), \
+                patch('bridge.clients.codex.desktop_runtime_selection.active_cli', return_value=self.cli) as active, \
+                patch('bridge.clients.codex.desktop_runtime_bundle.verify') as verify, \
+                patch.object(windows.subprocess, 'CREATE_NO_WINDOW', 0, create=True), \
+                patch.object(windows.subprocess, 'call', return_value=0) as native, \
+                patch.object(windows, '_write') as write, patch.object(windows, 'run', return_value=0) as run:
+            self.assertEqual(windows.ordinary_run(path, ['app-server']), 0)
+            native.assert_called_once()
+            run.assert_not_called()
+            write.assert_not_called()
+            active.return_value = None
+            record['command'].append('--unexpected')
+            with self.assertRaises(runtime.DesktopRuntimeOutdated):
+                windows.ordinary_run(path, ['app-server'])
+            write.assert_not_called()
+            record['command'].pop()
+            self.assertEqual(windows.ordinary_run(path, ['app-server']), 0)
+            self.assertEqual(verify.call_args.args[1], Path(new))
+            self.assertEqual(json.loads(write.call_args.args[1]), {**config, 'command':[new], 'launcher':new})
+            run.assert_called_once()
 
     def test_computer_use_caller_passes_through_registered_cli_without_a_writer(self):
         self.parent = {**self.parent, 'image':str(self.home/'sky/codex-computer-use.exe')}

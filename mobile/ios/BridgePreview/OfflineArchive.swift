@@ -85,6 +85,7 @@ final class OfflineArchive {
         CREATE INDEX IF NOT EXISTS turns_legacy_session ON turns(account,session) WHERE suppressed=0 AND content IS NOT NULL AND content<>'';
         CREATE TABLE IF NOT EXISTS archive_deleted(account INTEGER NOT NULL,session TEXT NOT NULL,key TEXT NOT NULL,synced INTEGER NOT NULL,PRIMARY KEY(account,session,key),FOREIGN KEY(account,session) REFERENCES sessions(account,id) ON DELETE CASCADE);
         CREATE TABLE IF NOT EXISTS archive_parts(account INTEGER NOT NULL,session TEXT NOT NULL,key TEXT NOT NULL,offset INTEGER NOT NULL,version TEXT NOT NULL,content TEXT NOT NULL,PRIMARY KEY(account,session,key,offset),FOREIGN KEY(account,session,key) REFERENCES archive_records(account,session,key) ON DELETE CASCADE);
+        CREATE TABLE IF NOT EXISTS archive_patches(account INTEGER NOT NULL,session TEXT NOT NULL,key TEXT NOT NULL,file_index INTEGER NOT NULL,offset INTEGER NOT NULL,version TEXT NOT NULL,content TEXT NOT NULL,PRIMARY KEY(account,session,key,file_index,offset),FOREIGN KEY(account,session,key) REFERENCES archive_records(account,session,key) ON DELETE CASCADE);
         """
         guard sqlite3_exec(connection, schema, nil, nil, nil) == SQLITE_OK else {
             sqlite3_close(connection)
@@ -312,11 +313,22 @@ final class OfflineArchive {
             }
         }
     }
-    func merge(_ previous: Account, event: [String: Any], manual: Bool, legacyScope: String = "") throws {
+    @discardableResult
+    func merge(_ previous: Account, event: [String: Any], manual: Bool, legacyScope: String = "") throws -> [String:Int64] {
+        var retained=[String:Int64]()
         guard let account = try account(id: previous.id), account.status == "valid", event["clearRevision"] as? String == account.clearRevision,
               let session = event["sessionId"] as? String,
               let synced = event["syncedAt"] as? Int64, let turns = event["turns"] as? [[String: Any]] else {
             throw Failure.invalidContent
+        }
+        if let value = event["patch"] {
+            guard let part = value as? [String: Any], let key = part["key"] as? String, let turn = part["turnId"] as? String,
+                  let version = part["version"] as? String, let index = part["fileIndex"] as? Int64, index >= 0,
+                  let offset = part["offset"] as? Int64, offset >= 0, part["available"] as? Bool == true,
+                  let text = part["text"] as? String, !text.isEmpty else { throw Failure.invalidContent }
+            try run("INSERT OR REPLACE INTO archive_patches(account,session,key,file_index,offset,version,content) SELECT account,session,key,?,?,version,? FROM archive_records WHERE account=? AND session=? AND key=? AND turn=? AND version=? AND visible=1",
+                    [index, offset, try encode(part), account.id, session, key, turn, version])
+            return retained
         }
         let complete: Int64 = event["complete"] as? Bool == true ? 1 : 0
         let title = event["title"] as? String ?? ""
@@ -337,7 +349,8 @@ final class OfflineArchive {
                 let time=try rows("SELECT asked FROM turns WHERE account=? AND session=? AND id=?", [account.id,session,id]) { sqlite3_column_int64($0,0) }.first ?? asked
                 try run("UPDATE archive_records SET asked=? WHERE account=? AND session=? AND turn=? AND asked=0",[time,account.id,session,id])
                 for message in (turn["messages"] as? [[String:Any]] ?? []).sorted(by: { recordOrder($0)<recordOrder($1) }) {
-                    try storeRecord(account,session:session,turn:id,asked:time,message:message,synced:synced)
+                    let kept=try storeRecord(account,session:session,turn:id,asked:time,message:message,synced:synced)
+                    if kept>0,let key=message["key"] as? String {retained[key]=kept}
                 }
             }
             if let deleted = event["deletedKeys"] as? [String], !deleted.isEmpty {
@@ -347,6 +360,7 @@ final class OfflineArchive {
                 }
             }
         }
+        return retained
     }
     private var migratingAccounts = Set<Int64>()
     private var migrationFocus=[Int64:String]()
@@ -396,20 +410,23 @@ final class OfflineArchive {
     private func recordOrder(_ message: [String:Any]) -> Double {
         (message["order"] as? NSNumber)?.doubleValue ?? ((message["row"] as? [String:Any])?["order"] as? NSNumber)?.doubleValue ?? 0
     }
+    @discardableResult
     private func storeRecord(_ account: Account, session: String, turn: String, asked: Int64,
-                             message original: [String:Any], synced: Int64) throws {
+                             message original: [String:Any], synced: Int64) throws -> Int64 {
+        var kept: Int64=0
         guard let key=original["key"] as? String, let version=original["version"] as? String, !version.isEmpty else { throw Failure.invalidContent }
         if let deleted=try rows("SELECT synced FROM archive_deleted WHERE account=? AND session=? AND key=?", [account.id,session,key],{sqlite3_column_int64($0,0)}).first {
-            if synced<=deleted {return}
+            if synced<=deleted {return 0}
             try run("DELETE FROM archive_deleted WHERE account=? AND session=? AND key=?", [account.id,session,key])
         }
-        let previous=try rows("SELECT version,synced FROM archive_records WHERE account=? AND session=? AND key=?", [account.id,session,key]) {
-            (text($0,0),sqlite3_column_int64($0,1))
+        let previous=try rows("SELECT version,synced,turn FROM archive_records WHERE account=? AND session=? AND key=?", [account.id,session,key]) {
+            (text($0,0),sqlite3_column_int64($0,1),text($0,2))
         }.first
         var message=original,row=original["row"] as? [String:Any] ?? [:]
         row["key"]=key;row["version"]=version;row["turnId"]=turn
         row["role"]=original["role"] ?? row["role"] ?? "assistant"
         let order=recordOrder(message)
+        let base=message.removeValue(forKey:"reuseBody") as? [String:Any]
         var parts=message.removeValue(forKey:"bodyParts") as? [String:[String:Any]] ?? [:]
         if let part=message.removeValue(forKey:"bodyPart") as? [String:Any], let offset=part["offset"] as? Int64 { parts[String(offset)]=part }
         let value=message["text"] as? String ?? row["text"] as? String ?? ""
@@ -428,7 +445,19 @@ final class OfflineArchive {
         row["text"]=preview;message["text"]=preview;message["row"]=row
         message.removeValue(forKey:"_syncedAt")
         if previous == nil || synced >= previous!.1 {
-            if previous?.0 != version { try run("DELETE FROM archive_parts WHERE account=? AND session=? AND key=?", [account.id,session,key]) }
+            if let previous, previous.0 != version {
+                if let base,base["version"] as? String == previous.0,previous.2==turn,
+                   let before=base["before"] as? Int64,before>0,before%16000==0,
+                   let length=row["bodyChars"] as? Int64,before<length {
+                    let count=try rows("SELECT COUNT(*) FROM archive_parts WHERE account=? AND session=? AND key=? AND version=? AND offset>=0 AND offset<? AND offset%16000=0",
+                                       [account.id,session,key,previous.0,before]) {sqlite3_column_int64($0,0)}.first
+                    if count==before/16000 {kept=before}
+                }
+                try run("DELETE FROM archive_parts WHERE account=? AND session=? AND key=? AND (offset>=? OR offset<0 OR offset%16000<>0 OR version<>?)",
+                        [account.id,session,key,kept,previous.0])
+                if kept>0 {try run("UPDATE archive_parts SET version=? WHERE account=? AND session=? AND key=?", [version,account.id,session,key])}
+                try run("DELETE FROM archive_patches WHERE account=? AND session=? AND key=?", [account.id,session,key])
+            }
             let process = row["kind"] as? String=="processPage" || row["phase"] as? String=="commentary" ||
                 row["interaction"] as? String=="response" || !["assistant","user","error","fileChanges"].contains(row["role"] as? String ?? "")
             let visible: Int64 = row["kind"] as? String=="processPage" || !process ? 1 : 0
@@ -445,7 +474,7 @@ final class OfflineArchive {
             let content=try encode(message)
             try run("INSERT INTO archive_records(account,session,key,turn,asked,position,visible,version,synced,content,bytes) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(account,session,key) DO UPDATE SET turn=excluded.turn,asked=excluded.asked,position=excluded.position,visible=excluded.visible,version=excluded.version,synced=excluded.synced,content=excluded.content,bytes=excluded.bytes",
                     [account.id,session,key,turn,asked,order,visible,version,synced,content,Int64(content.utf8.count)])
-        } else if previous?.0 != version { return }
+        } else if previous?.0 != version { return 0 }
         for (offset,part) in parts {
             guard let position=Int64(offset), position>=0 else { throw Failure.invalidContent }
             let operation = previous != nil && synced < previous!.1 ? "INSERT OR IGNORE" : "INSERT OR REPLACE"
@@ -460,6 +489,7 @@ final class OfflineArchive {
                         [account.id,session,key,position+Int64(start),version,try encode(piece)])
             }
         }
+        return kept
     }
     private func storedRecord(_ account: Account, session: String, key: String, parts: Bool = false) throws -> [String:Any]? {
         guard var message=try rows("""
@@ -483,8 +513,7 @@ final class OfflineArchive {
         let mode=event["mode"] as? String ?? "recent"
         var values:[Any]=[account.id,session,account.epoch],filter="",sort="r.asked DESC,r.turn DESC,r.position DESC,r.key DESC"
         if mode=="body" {
-            guard let key=event["key"] as? String,let version=event["version"] as? String,let offset=event["offset"] as? Int64 else { return nil }
-            return try body(account,event:["sessionId":session,"body":["key":key,"version":version,"offset":offset]])
+            return try body(account,event:["sessionId":session,"body":event])
         }
         if mode=="process" {
             guard let key=event["key"] as? String,let header=try rows("SELECT turn,position FROM archive_records WHERE account=? AND session=? AND key=? AND visible=1",
@@ -531,7 +560,9 @@ final class OfflineArchive {
             }
             if row["kind"] as? String=="processPage" && mode != "process" {
                 var groups=meta["processes"] as! [[String:Any]]
-                groups.append(["key":row["key"]!,"version":row["version"]!,"order":index,"processCursor":row["key"]!]);meta["processes"]=groups
+                var group:[String:Any]=["key":row["key"]!,"version":row["version"]!,"order":index,"processCursor":row["key"]!]
+                group["sleep"]=row["sleep"] as? [String:Any]
+                groups.append(group);meta["processes"]=groups
             } else { output.append(row) }
             turns[turn]=meta
         }
@@ -574,9 +605,10 @@ final class OfflineArchive {
         let bytes = try rows("""
             SELECT (SELECT COALESCE(SUM(bytes),0) FROM archive_records WHERE account=?)+
                    (SELECT COALESCE(SUM(length(CAST(content AS BLOB))),0) FROM archive_parts WHERE account=?)+
+                   (SELECT COALESCE(SUM(length(CAST(content AS BLOB))),0) FROM archive_patches WHERE account=?)+
                    (SELECT COALESCE(SUM(length(CAST(content AS BLOB))),0) FROM turns WHERE account=? AND content IS NOT NULL)+
                    (SELECT COALESCE(SUM(length(data)),0) FROM transfer_chunks WHERE account=?)
-            """, [account.id, account.id, account.id, account.id]) { sqlite3_column_int64($0, 0) }
+            """, [account.id, account.id, account.id, account.id, account.id]) { sqlite3_column_int64($0, 0) }
         return (channel, chats, turns, bytes.first ?? 0)
     }
 
@@ -644,6 +676,11 @@ final class OfflineArchive {
         guard account.status == "valid", let session = event["sessionId"] as? String, let body = event["body"] as? [String: Any],
               let key = body["key"] as? String, let version = body["version"] as? String, let offset = body["offset"] as? Int64 else { return nil }
         guard let message=try storedRecord(account,session:session,key:key),message["version"] as? String==version else { return nil }
+        if let value = body["fileIndex"] {
+            guard let index = value as? Int64 else { return nil }
+            return try rows("SELECT content FROM archive_patches WHERE account=? AND session=? AND key=? AND file_index=? AND offset=? AND version=?",
+                            [account.id, session, key, index, offset, version]) { try decode(text($0, 0)) }.first
+        }
         return try rows("SELECT content FROM archive_parts WHERE account=? AND session=? AND key=? AND offset=? AND version=?",
             [account.id,session,key,offset,version]) { row in
                 var part=try decode(text(row,0));part["key"]=key;part["version"]=version;return part
