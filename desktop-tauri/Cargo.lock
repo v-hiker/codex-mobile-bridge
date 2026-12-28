@@ -567,7 +567,7 @@ dependencies = [
 
 [[package]]
 name = "codex-mobile-bridge"
-version = "2.2.4-preview.1"
+version = "2.2.4-preview.5"
 dependencies = [
  "arboard",
  "base64 0.22.1",

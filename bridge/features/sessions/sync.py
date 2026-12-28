@@ -484,16 +484,12 @@ def process(timeline, *, key, before=None, after=None, limit=20, known=None, ifV
             index = [*reversed(held), *index]
             result['previous'] = group[first]['key'] if first else None
     version = digest([index, result['previous'], result['next']])
-    complete_group = (
-        bool(timeline.meta.get('syncSourceComplete'))
-        if 'syncSourceComplete' in timeline.meta
-        else not (
-            timeline.meta.get('syncPartialHead')
-            and timeline.rows
-            and group[0]['turnId'] == timeline.rows[0]['turnId']
-        )
+    complete_group = not (
+        timeline.meta.get('syncPartialHead')
+        and timeline.rows
+        and group[0]['turnId'] == timeline.rows[0]['turnId']
     )
-    deleted = sorted(set(known or ()) - (timeline.positions.keys() if timeline.meta.get('syncSourceComplete') else group_keys)) if complete_group else []
+    deleted = sorted(set(known or ()) - group_keys) if complete_group else []
     page = _conditional(index, [] if indexOnly else rows, version, known, ifVersion)
     return {**_reply_prefixes(timeline, page, known, prefix),
             **({'indexOnly': True} if indexOnly else {}), 'previous': result['previous'], 'next': result['next'], 'hasEarlier': bool(result['previous']),

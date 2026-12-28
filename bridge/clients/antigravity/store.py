@@ -256,8 +256,15 @@ def parse_timestamp(value):
 
 def local_file_path(uri, *, windows=None):
     """Decode a local file URI once, retaining Windows drive and UNC identity."""
+    if isinstance(uri, str) and (windows or (windows is None and os.name == 'nt')):
+        uri = re.sub(r'^(file://(?:localhost)?/[A-Za-z](?:%3[Aa]|:))$', r'\1/', uri, flags=re.IGNORECASE)
     path = file_uri_path(uri, windows=windows, allow_unc=True)
-    return str(path) if path else ''
+    if not path:
+        return ''
+    text = str(path)
+    if len(text) >= 2 and text[1] == ':' and text[0].isascii():
+        text = text[0].upper() + text[1:]
+    return text
 
 
 def parse_workspace_uris(raw):

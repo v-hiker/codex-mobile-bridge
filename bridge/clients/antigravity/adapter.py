@@ -134,7 +134,14 @@ class Antigravity:
         return candidates
 
     def _hook_session(self, payload):
-        cid = conversation_id(payload)
+        candidates = self._hook_payload_candidates(payload)
+        cid = ''
+        for item in candidates:
+            cid = conversation_id(item) or (
+                item.get('cascadeId').strip() if isinstance(item.get('cascadeId'), str) else ''
+            )
+            if cid:
+                break
         if not cid:
             return None
 
@@ -493,10 +500,7 @@ class Antigravity:
         active, requests, hooked = self._activity(row, live, waiting_state)
         if queued_count is None:
             queued_count = len(self.hooks.get_queued_items(key)) if self.hooks else 0
-        hooked = bool(self.hooks and self.hooks.has_recent_heartbeat(key))
         follow_up_ready = self._hooks_follow_up_ready(key)
-        active = row.get('status') == 'active' or hooked or (cid in active_cids) or bool(requests)
-        permission = self.hooks.permission_mode(key) if self.hooks else 'desktop'
         work_mode = self._settings.get(key, {}).get('workMode')
         collaboration_mode = work_mode if (live and work_mode in ('default', 'plan')) else 'default'
         saved_settings = self._settings.get(key, {})

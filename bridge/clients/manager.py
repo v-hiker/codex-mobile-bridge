@@ -1873,9 +1873,25 @@ class DesktopSessions:
                 has_runtime = bool(
                     hook_state is not None or db_row is not None or ls_state[0] or ls_state[1] > 0
                 )
-                if any(stamps) or has_runtime:
-                    return binding, stamps, runtime_state
-                return None
+                if not any(stamps) and not has_runtime:
+                    return None
+                now = time.monotonic()
+                marker = binding, stamps, live, runtime_state
+                if marker != observed:
+                    observed = marker
+                    delay = 2.5
+                    due = now + delay
+                elif live and now >= due:
+                    if callable(getattr(type(adapter), 'watch_activity', None)):
+                        state = adapter.watch_activity(sid)
+                    else:
+                        state = self.call(provider, 'detail', sid, {'historyLimit': 1}).get('session') or {}
+                    delay = min(10, delay * 2)
+                    due = time.monotonic() + delay
+                    if (state.get('status') in ('active', 'idle') and
+                            (state['status'], bool(state.get('requests'))) != live):
+                        serial += 1
+                return binding, stamps, (runtime_state, serial) if serial else runtime_state
             if not any(stamps):
                 return None
             now = time.monotonic()

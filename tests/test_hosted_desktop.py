@@ -736,7 +736,7 @@ class HostedSessionTests(unittest.TestCase):
             bridge._event({'method': 'thread-composer-prediction-changed', 'sourceClientId': 'fixture',
                 'params': {'conversationId': 't', 'hostId': 'local', 'composerPrediction': hint}})
         publish(self.sessions.predictions.describe('t'))
-        probe, _, _ = bridge.sync_watch_source('t')
+        probe, *_ = bridge.sync_watch_source('t')
         stamp = probe()
         version = bridge.timeline_read('t', sync_mode='watch')['version']
         initial = sync.read(s.sync_timeline, 'recent')
@@ -1376,6 +1376,7 @@ class HostedStaleAndNavigationTests(unittest.TestCase):
             released_cli=SimpleNamespace(set=lambda *a: None),
             ipc=SimpleNamespace(endpoint_changed=lambda: False, hosted=True),
             _attach=fake_attach,
+            _check_desktop_launcher=lambda *a: None,
         )
         full_bridge._ensure_desktop_app_for_navigation = lambda: Bridge._ensure_desktop_app_for_navigation(full_bridge)
         activate_order = []

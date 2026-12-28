@@ -324,7 +324,6 @@ def host_file_links(state, files=()):
         if not value or len(value) > 4096 or any(ord(c) < 32 for c in value):
             continue
         try:
-            cwd = state.get('cwd') or ''
             if value[:5].lower() == 'file:':
                 windows = bool(re.match(r'^[A-Za-z]:[\\/]', cwd) or
                                re.match(r'^file:/{1,3}[A-Za-z](?::|%3a)/', value, re.IGNORECASE))

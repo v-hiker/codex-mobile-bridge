@@ -503,8 +503,26 @@ class WindowsMountPointTraversalTests(unittest.TestCase):
         ]
 
         class FakeNative:
+            image_key = staticmethod(os.path.normcase)
+
             def processes(self, matches):
                 return [row['ProcessId'] for row in rows if matches(row['ExecutablePath'])]
+
+            def process_inventory(self, executables, *, strict=False):
+                result = {Path(path): {'pids': [], 'commands': {}} for path in executables}
+                targets = {}
+                for path, state in result.items():
+                    targets.setdefault(self.image_key(path.resolve()), []).append(state)
+                for row in rows:
+                    try:
+                        for state in targets.get(self.image_key(Path(row['ExecutablePath']).resolve()), ()):
+                            pid = row['ProcessId']
+                            state['pids'].append(pid)
+                            state['commands'][pid] = row['CommandLine']
+                    except OSError:
+                        if strict:
+                            raise
+                return result
 
             def inventory(self, result, match):
                 for row in rows:
@@ -517,8 +535,8 @@ class WindowsMountPointTraversalTests(unittest.TestCase):
         with patch('bridge.clients.desktop_app._native', return_value=FakeNative()), \
                 patch.object(Path, 'resolve', guarded_resolve):
             self.assertEqual(app.processes(), [202])
-            inv = process_inventory([exe])
-            self.assertEqual(inv[exe]['pids'], [202])
+            with self.assertRaises(OSError):
+                process_inventory([exe])
 
     def test_windows_desktop_and_claude_main_pids_ignore_row_oserror(self):
         from bridge.platforms.windows import claude as win_claude
@@ -534,13 +552,8 @@ class WindowsMountPointTraversalTests(unittest.TestCase):
         ]
 
         with patch.object(win_desktop, '_rows', return_value=rows):
-            result = {exe: {'pids': [], 'commands': {}}}
-            def flaky_match(path):
-                if path == bad_path:
-                    raise OSError(22, 'untrusted mount point', path, 448)
-                return result[exe] if path == str(exe) else None
-            win_desktop.inventory(result, flaky_match)
-            self.assertEqual(result[exe]['pids'], [22, 33])
+            inv = win_desktop.process_inventory([exe])
+            self.assertEqual(inv[exe]['pids'], [22, 33])
             self.assertEqual(win_desktop.processes(lambda p: (_ for _ in ()).throw(OSError(22, 'bad', p, 448)) if p == bad_path else p == str(exe)), [22, 33])
 
         orig_resolve = Path.resolve
@@ -559,24 +572,21 @@ class WindowsMountPointTraversalTests(unittest.TestCase):
         import sys
         from bridge.platforms.windows import desktop as win_desktop
 
-        fake_rows = [{'ProcessId': 123, 'ExecutablePath': r'C:\App\Codex.exe'}]
+        fake_paths = {123: r'C:\App\Codex.exe'}
         completed = SimpleNamespace(stdout=json.dumps([{'ProcessId': 123, 'ExecutablePath': r'C:\App\Codex.exe', 'CommandLine': 'Codex.exe'}]))
-        with patch.object(win_desktop.sys, 'platform', 'win32'), \
-                patch.object(win_desktop.os, 'name', 'nt'), \
-                patch.object(win_desktop, '_native_rows', return_value=fake_rows) as native_rows, \
+        with patch.object(win_desktop, '_process_paths', return_value=fake_paths) as process_paths, \
                 patch.object(win_desktop.subprocess, 'run', return_value=completed) as run:
-            self.assertEqual(win_desktop._rows(commands=False), fake_rows)
-            native_rows.assert_called_once()
+            self.assertEqual(win_desktop._rows(commands=False), [{'ProcessId': 123, 'ExecutablePath': r'C:\App\Codex.exe'}])
+            process_paths.assert_called_once()
             run.assert_not_called()
             rows_with_cmd = win_desktop._rows(commands=True)
             self.assertEqual(rows_with_cmd[0]['CommandLine'], 'Codex.exe')
             run.assert_called_once()
 
         if os.name == 'nt' and sys.platform == 'win32':
-            live_rows = win_desktop._native_rows()
-            by_pid = {row['ProcessId']: row['ExecutablePath'] for row in live_rows}
-            self.assertIn(os.getpid(), by_pid)
-            self.assertTrue(by_pid[os.getpid()])
+            live_paths = win_desktop._process_paths()
+            self.assertIn(os.getpid(), live_paths)
+            self.assertTrue(live_paths[os.getpid()])
 
 
 if __name__ == '__main__':

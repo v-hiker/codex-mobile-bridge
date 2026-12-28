@@ -456,15 +456,16 @@ class DesktopProjectionReuseTests(unittest.TestCase):
                 probe, _, _ = DesktopSessions.sync_watch_source(manager, 'deepseek', 'test')
                 fake_now['t'] = 100.5
                 first = probe()
-                # Transcript unchanged, completion settles natively after 1s -> watch detects active -> idle
+                # Transcript unchanged, completion settles natively after 2.5s -> watch detects active -> idle
                 status_holder['status'] = 'idle'
-                fake_now['t'] = 102.0
+                fake_now['t'] = 103.5
                 second = probe()
                 self.assertNotEqual(first, second)
                 self.assertIsNotNone(second[2])
-                # Once settled to idle with unchanged transcript, probe does not poll history_sync again
+                # Once the watcher re-reads the now-idle chat, liveHead settles and probe stops polling history_sync.
+                self.read(manager, 'recent', provider='deepseek')
                 manager.call.reset_mock()
-                fake_now['t'] = 110.0
+                fake_now['t'] = 115.0
                 third = probe()
             self.assertEqual(third, second)
             manager.call.assert_not_called()

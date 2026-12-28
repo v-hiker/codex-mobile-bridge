@@ -255,7 +255,7 @@ class LanDiscoveryTests(unittest.TestCase):
 
     def test_dynamic_listener_updates_responder_addresses(self):
         responder = LanDiscoveryResponder('d' * 32, 8787, enabled=False)
-        root = SimpleNamespace(origins=set(), hosts=set())
+        root = SimpleNamespace(origins=set(), hosts=set(), secure_hosts=set())
         listeners = []
 
         class FakeServer:

@@ -139,7 +139,14 @@ def process_inventory(executables, *, timeout=None, strict=False):
 
 
 def processes(matches):
-    return [int(row['ProcessId']) for row in _rows() if matches(row['ExecutablePath'])]
+    result = []
+    for row in _rows():
+        try:
+            if matches(row['ExecutablePath']):
+                result.append(int(row['ProcessId']))
+        except (KeyError, TypeError, ValueError, OSError):
+            continue
+    return result
 
 
 def commands(pids):
