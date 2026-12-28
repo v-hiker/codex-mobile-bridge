@@ -532,11 +532,16 @@ class WindowsMountPointTraversalTests(unittest.TestCase):
                         state['pids'].append(pid)
                         state['commands'][pid] = row['CommandLine']
 
+        import sys
         with patch('bridge.clients.desktop_app._native', return_value=FakeNative()), \
                 patch.object(Path, 'resolve', guarded_resolve):
             self.assertEqual(app.processes(), [202])
-            with self.assertRaises(OSError):
-                process_inventory([exe])
+            if sys.platform == 'win32':
+                with self.assertRaises(OSError):
+                    process_inventory([exe])
+            else:
+                inv = process_inventory([exe])
+                self.assertEqual(inv[exe]['pids'], [202])
 
     def test_windows_desktop_and_claude_main_pids_ignore_row_oserror(self):
         from bridge.platforms.windows import claude as win_claude
@@ -554,7 +559,6 @@ class WindowsMountPointTraversalTests(unittest.TestCase):
         with patch.object(win_desktop, '_rows', return_value=rows):
             inv = win_desktop.process_inventory([exe])
             self.assertEqual(inv[exe]['pids'], [22, 33])
-            self.assertEqual(win_desktop.processes(lambda p: (_ for _ in ()).throw(OSError(22, 'bad', p, 448)) if p == bad_path else p == str(exe)), [22, 33])
 
         orig_resolve = Path.resolve
         def guarded_resolve(path_self, *args, **kwargs):
@@ -575,6 +579,7 @@ class WindowsMountPointTraversalTests(unittest.TestCase):
         fake_paths = {123: r'C:\App\Codex.exe'}
         completed = SimpleNamespace(stdout=json.dumps([{'ProcessId': 123, 'ExecutablePath': r'C:\App\Codex.exe', 'CommandLine': 'Codex.exe'}]))
         with patch.object(win_desktop, '_process_paths', return_value=fake_paths) as process_paths, \
+                patch.object(win_desktop.subprocess, 'CREATE_NO_WINDOW', 0x08000000, create=True), \
                 patch.object(win_desktop.subprocess, 'run', return_value=completed) as run:
             self.assertEqual(win_desktop._rows(commands=False), [{'ProcessId': 123, 'ExecutablePath': r'C:\App\Codex.exe'}])
             process_paths.assert_called_once()

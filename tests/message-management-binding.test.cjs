@@ -210,7 +210,7 @@ test('antigravity desktop-queue target loads detail.queued and dispatches queue-
   queueActionUrl:'/api/desktop-sessions/antigravity/queue-action',sessionId:'agy-1',
   loadToComposer:text=>{loaded.push(text);return true;}};
  const data=await ui.binding.load(ui.target.scope);
- assert.equal(data.reason,undefined);assert.equal(data.desktopQueue,true);assert.equal(data.nativeQueue,undefined);
+ assert.match(data.reason,/原会话当前已空闲/);assert.equal(data.desktopQueue,true);assert.equal(data.nativeQueue,undefined);
  assert.deepEqual(data.capabilities,{reorder:false,withdraw:true,edit:true,modeSwitch:true,composerEdit:true});
  assert.deepEqual(data.queue.map(r=>[r.id,r.mode,r.text]),[['q-1','queue','follow up'],['q-2','steer','urgent']]);
  await ui.binding.panel.options.switchMode(ui.target.scope,{id:'q-1',mode:'steer'});

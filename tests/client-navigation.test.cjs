@@ -68,6 +68,7 @@ test('Codex initialization uses authenticated client management through relay an
 });
 test('notification settings stay hidden on legacy shared relay but remain available on account Web',()=>{
   const ui=fixture(),classes=new Set();
+  ui.nav.usesMobileCleanFooter=()=>false;ui.nav.usesDesktopCompactSidebar=()=>false;
   ui.nav.switchToggle={hidden:false};ui.nav.settingsNotifications={hidden:false};
   ui.nav.settingsActions={children:[ui.nav.switchToggle,ui.nav.settingsNotifications,{},{}],classList:{toggle(name,enabled){if(enabled)classes.add(name);else classes.delete(name);}}};
   ui.window.BridgeSharedRelay=false;ui.nav.paintSettingsActions();
