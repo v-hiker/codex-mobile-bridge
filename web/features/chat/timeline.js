@@ -134,7 +134,7 @@ class ChatTimeline {
       this.showLatest(answer);
     };
     this.compact=this.compactLayout();
-    this.stopObserving=observeChatViewport(this.viewport,this.container,onScroll,()=>{
+    this.stopObserving=observeChatViewport(this.viewport,this.container,this.onScroll,()=>{
       const compact=this.compactLayout();
       if(this.viewport.clientWidth&&compact!==this.compact){
         this.compact=compact;const ordered=[...this.rows.values()].map(value=>value.row).sort((a,b)=>a.order-b.order);
@@ -285,7 +285,7 @@ class ChatTimeline {
     const gap=offline&&!this.busy&&(this.retryCount||!this.hasMore&&(this.offlineGaps||this.meta?.offlineGaps));
     this.older.hidden=(!this.hasMore&&!gap)||!!this.cached;
     this.older.disabled=!!(this.busy||gap);
-    this.older.dataset.loading=String(!!this.busy);
+    if(this.older.dataset)this.older.dataset.loading=String(!!this.busy);
     this.older.textContent=timelineText(gap
       ?this.rows.size?'本机仅保存了部分历史记录':'此会话尚未保存到本机'
       :chatOlderLabel(this.busy,this.retryCount));

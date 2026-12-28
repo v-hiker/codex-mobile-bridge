@@ -28,8 +28,8 @@ class ChatReadingFeedback {
     if(this.disposed||!this.state)return;
     const text=this.state==='error'?'暂未更新，点击重试':this.hasContent()?'正在刷新…':'正在加载…';
     const label=window.BridgeI18n?.t(text)||text;
-    this.root.dataset.state=this.state;
-    if(this.state==='loading'){
+    if(this.root.dataset)this.root.dataset.state=this.state;
+    if(this.state==='loading'&&typeof document.createElementNS==='function'&&typeof this.button.replaceChildren==='function'){
       const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg');
       svg.setAttribute('viewBox','0 0 16 16');svg.setAttribute('aria-hidden','true');svg.setAttribute('class','chat-reading-spinner');
       const track=document.createElementNS(ns,'circle');
@@ -62,7 +62,7 @@ class ChatReadingFeedback {
     },30000);
   }
   stopTimers(){clearTimeout(this.timer);clearTimeout(this.discovery);this.discovery=null;}
-  finish(){this.stopTimers();this.state=null;delete this.root.dataset.state;this.root.classList.remove('is-visible');}
+  finish(){this.stopTimers();this.state=null;if(this.root.dataset)delete this.root.dataset.state;this.root.classList.remove('is-visible');}
   fail(){this.stopTimers();this.state='error';this.render();}
   dispose(){this.disposed=true;this.stopTimers();this.root.remove();}
 }
