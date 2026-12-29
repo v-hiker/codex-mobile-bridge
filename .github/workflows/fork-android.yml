@@ -35,7 +35,7 @@ jobs:
           trap 'rm -f -- "$keystore"' EXIT
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$keystore"
           unset KEYSTORE_BASE64
-          python3 scripts/build-mobile-android.py --fork --keystore "$keystore" --output-dir dist/mobile-fork
+          python3 scripts/build-mobile-android.py --fork --keystore "$keystore" --cloud-libs .tmp/native-ci/cloud/android-libs --output-dir dist/mobile-fork
       - name: Verify certificate, installed identity and version
         env:
           CERT_SHA256: 97fc6fe2bdf3b6fb1b39f813fcde0b053ac6329a992dcafe7fb7da334d8dc76c
@@ -50,8 +50,8 @@ jobs:
           actual=$(sed -n 's/^Signer #[0-9]\+ certificate SHA-256 digest: //p' "$RUNNER_TEMP/apk-certs.txt")
           test "$actual" = "$CERT_SHA256"
           "$sdk/aapt2" dump badging "$apk" > "$RUNNER_TEMP/apk-badging.txt"
-          python3 - <<'PY'
-          import json, os, re
+          APK_FILE="$apk" python3 - <<'PY'
+          import json, os, re, zipfile
           from pathlib import Path
           from xml.etree import ElementTree
           root = Path(os.environ['GITHUB_WORKSPACE'])
@@ -62,7 +62,11 @@ jobs:
           identity = re.search(r"^package: name='([^']+)' versionCode='(\d+)' versionName='([^']+)'", badging, re.M)
           assert identity and identity.groups() == ('io.github.vhiker.codexbridge', code, version), 'Unexpected APK identity'
           assert "application-label:'Codex Bridge (v-hiker)'" in badging, 'Unexpected launcher label'
-          print('Verified package, versionCode and versionName:', *identity.groups())
+          with zipfile.ZipFile(os.environ['APK_FILE']) as archive:
+              names = {info.filename: info.file_size for info in archive.infolist()}
+          for required in ('assets/cmb-cloud.enabled', 'lib/arm64-v8a/libcmb_cloud.so', 'lib/arm64-v8a/libcmb_cloud_android.so'):
+              assert names.get(required, 0) > 0, f'Missing native cloud entry in APK: {required}'
+          print('Verified package, versionCode, versionName and cloud libs:', *identity.groups())
           PY
           sha256sum "$apk" | tee SHA256SUMS.txt
       - uses: actions/upload-artifact@v4

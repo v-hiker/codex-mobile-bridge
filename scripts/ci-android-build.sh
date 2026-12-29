@@ -15,9 +15,6 @@ curl --fail --location --silent --show-error --retry 4 --retry-delay 15 --retry-
   "$(python3 scripts/build_dependencies.py url android-zxing)" \
   --output "$tools/zxing-core-3.5.3.jar"
 python3 scripts/build_dependencies.py verify android-zxing "$tools/zxing-core-3.5.3.jar"
-if [[ "${1:-}" == --prepare-only ]]; then
-  exit 0
-fi
 rustup toolchain install 1.95.0 --profile minimal --target aarch64-linux-android
 export RUSTUP_TOOLCHAIN=1.95.0
 export CARGO_TARGET_DIR="$PWD/.tmp/native-ci/rust-target"
@@ -32,6 +29,9 @@ test -f "${kotlin_jars[0]}"
 python3 scripts/build-mobile-cloud-prototype.py android --ndk "$ANDROID_HOME/ndk/27.2.12479018" \
   --verifier-aar "$tools/rustls-platform-verifier.aar" --kotlin-jar "${kotlin_jars[0]}" \
   --output-dir .tmp/native-ci/cloud
+if [[ "${1:-}" == --prepare-only ]]; then
+  exit 0
+fi
 export CMB_ANDROID_STORE_PASSWORD=ci-fixture-only
 "$JAVA_HOME/bin/keytool" -genkeypair -keystore "$tools/ci-fixture.p12" \
   -storepass:env CMB_ANDROID_STORE_PASSWORD -keypass:env CMB_ANDROID_STORE_PASSWORD \
